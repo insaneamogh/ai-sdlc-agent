@@ -24,10 +24,6 @@ An AI-native SDLC orchestration system that automates requirement analysis, code
 ### Agent Selection & Pipeline Configuration
 ![Agent Selection](https://raw.githubusercontent.com/insaneamogh/ai-sdlc-agent/main/docs/screenshots/02-agent-selection.png)
 
-### API Documentation (Swagger UI)
-![API Docs](https://raw.githubusercontent.com/insaneamogh/ai-sdlc-agent/main/docs/screenshots/03-api-docs.png)
-
----
 
 ## 📊 State Machine Diagrams
 
