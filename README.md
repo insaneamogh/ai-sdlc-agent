@@ -16,6 +16,19 @@ An AI-native SDLC orchestration system that automates requirement analysis, code
 
 ---
 
+## 📸 Screenshots
+
+### Control Panel — Landing Page
+![Landing Page](https://raw.githubusercontent.com/insaneamogh/ai-sdlc-agent/main/docs/screenshots/01-landing-page.png)
+
+### Agent Selection & Pipeline Configuration
+![Agent Selection](https://raw.githubusercontent.com/insaneamogh/ai-sdlc-agent/main/docs/screenshots/02-agent-selection.png)
+
+### API Documentation (Swagger UI)
+![API Docs](https://raw.githubusercontent.com/insaneamogh/ai-sdlc-agent/main/docs/screenshots/03-api-docs.png)
+
+---
+
 ## 📊 State Machine Diagrams
 
 ### 1. UI State Machine (Frontend Flow)
