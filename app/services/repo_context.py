@@ -1,0 +1,114 @@
+"""Chooses which repository files the agents see.
+
+The whole repository is downloaded once, then files are ranked locally against the
+ticket with BM25 and packed into a character budget.
+"""
+
+import math
+import os
+import re
+from collections import Counter
+from pathlib import Path
+from typing import Dict, List, Optional
+
+IGNORED_DIRS = {
+    ".git", "node_modules", "vendor", "dist", "build", "venv", ".venv", "__pycache__", "target", ".next", "coverage",
+}
+MANIFESTS = {
+    "pyproject.toml", "requirements.txt", "setup.py", "setup.cfg", "package.json", "go.mod", "cargo.toml",
+    "pom.xml", "build.gradle", "gemfile", "composer.json", "tsconfig.json", "pytest.ini", "readme.md",
+}
+NOISE = {"package-lock.json", "yarn.lock", "pnpm-lock.yaml", "poetry.lock", "uv.lock", "cargo.lock", "go.sum"}
+SECRET = re.compile(r"(^\.env($|\.(?!example|sample|template))|\.(pem|key|p12|pfx|keystore)$|^id_(rsa|ed25519|ecdsa)$)", re.I)
+MAX_FILE_BYTES = 200_000
+MAX_FILE_CHARS = 12_000
+MAX_LISTED = 400
+STOP_WORDS = set("a an and are as be by for from in is it of on or should that the then they this to user when with".split())
+
+
+def tokenize(text: str) -> List[str]:
+    text = re.sub(r"([a-z0-9])([A-Z])", r"\1 \2", text)
+    return [w for w in re.findall(r"[a-z][a-z0-9]+", text.lower()) if w not in STOP_WORDS]
+
+
+def is_test(path: str) -> bool:
+    name = path.rsplit("/", 1)[-1]
+    return bool(re.search(r"(^test_|_test\.|\.test\.|\.spec\.|Tests?\.\w+$)", name))
+
+
+class RepoSnapshot:
+    """A local, read-only copy of a repository at one commit."""
+
+    def __init__(self, root: Path):
+        self.root = root
+        self.paths: List[str] = []
+        for folder, dirs, names in os.walk(root):
+            dirs[:] = sorted(d for d in dirs if d not in IGNORED_DIRS)
+            for name in sorted(names):
+                self.paths.append((Path(folder) / name).relative_to(root).as_posix())
+
+    def exists(self, path: str) -> bool:
+        return (self.root / path).exists()
+
+    def mode(self, path: str) -> str:
+        return "100755" if os.access(self.root / path, os.X_OK) else "100644"
+
+    def read(self, path: str) -> Optional[str]:
+        """Text of a file, or None if it is missing, binary, too large or likely a secret."""
+        file = self.root / path
+        if SECRET.search(file.name) or not file.is_file() or file.stat().st_size > MAX_FILE_BYTES:
+            return None
+        try:
+            # Bytes, not text mode: line endings must survive a round trip.
+            return file.read_bytes().decode("utf-8")
+        except UnicodeDecodeError:
+            return None
+
+    def select(self, query: str, budget: int) -> Dict[str, str]:
+        """The most relevant files, as `path -> text`, using at most `budget` characters."""
+        texts = {}
+        for path in self.paths:
+            if path.rsplit("/", 1)[-1].lower() not in NOISE:
+                text = self.read(path)
+                if text:
+                    texts[path] = text
+        scores = bm25(query, texts)
+        ranked = sorted(texts, key=lambda p: (-scores[p], p))
+        # Conventions first: root manifests and the most relevant existing test.
+        first = [p for p in ranked if p.lower() in MANIFESTS] + [p for p in ranked if is_test(p)][:1]
+        chosen: Dict[str, str] = {}
+        for path in dict.fromkeys(first + ranked):
+            limit = min(MAX_FILE_CHARS, 3000) if path.lower() in MANIFESTS else MAX_FILE_CHARS
+            text = texts[path]
+            if len(text) > limit:
+                text = text[:limit] + f"\n[... {len(texts[path]) - limit} more characters not shown ...]"
+            if len(text) <= budget:
+                chosen[path] = text
+                budget -= len(text)
+            if budget < 200:
+                break
+        return chosen
+
+    def listing(self) -> str:
+        shown = self.paths[:MAX_LISTED]
+        rest = len(self.paths) - len(shown)
+        return "\n".join(shown) + (f"\n[... {rest} more files ...]" if rest else "")
+
+
+def bm25(query: str, texts: Dict[str, str]) -> Dict[str, float]:
+    """Okapi BM25 over path and contents; path words count five times."""
+    terms = set(tokenize(query))
+    docs = {p: Counter(tokenize(t) + tokenize(p) * 5) for p, t in texts.items()}
+    lengths = {p: sum(c.values()) for p, c in docs.items()}
+    average = (sum(lengths.values()) / len(lengths) if lengths else 0) or 1
+    scores = {}
+    frequency = {t: sum(1 for c in docs.values() if t in c) for t in terms}
+    for path, counts in docs.items():
+        score = 0.0
+        for term in terms:
+            if counts[term]:
+                idf = math.log(1 + (len(docs) - frequency[term] + 0.5) / (frequency[term] + 0.5))
+                tf = counts[term]
+                score += idf * tf * 2.5 / (tf + 1.5 * (0.25 + 0.75 * lengths[path] / average))
+        scores[path] = score
+    return scores

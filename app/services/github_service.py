@@ -1,403 +1,165 @@
-"""
-GitHub Service Module
+"""GitHub REST client. Public repositories can be read without a token."""
 
-This module provides integration with GitHub API for:
-- Fetching repository information
-- Retrieving PR details and diffs
-- Getting code files for context
-"""
+import base64
+import io
+import re
+import tarfile
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Tuple
+from urllib.parse import quote
 
-from typing import Dict, Any, Optional, List
-from pydantic import BaseModel
 import httpx
+
 from app.config import get_settings
-from app.utils.logger import logger
+from app.errors import NotFoundError, SDLCError, UpstreamError
+from app.schemas.pipeline import ResolvedFile
+
+MAX_ARCHIVE_BYTES = 100 * 1024 * 1024
+MAX_EXTRACTED_BYTES = 500 * 1024 * 1024
+_NAME = r"[A-Za-z0-9_.-]+"
 
 
-class GitHubPR(BaseModel):
-    """Model for a GitHub Pull Request"""
-    number: int
-    title: str
-    description: str
-    state: str
-    author: str
-    base_branch: str
-    head_branch: str
-    files_changed: int = 0
-    additions: int = 0
-    deletions: int = 0
-    diff: Optional[str] = None
+def parse_repo(value: str) -> str:
+    """`owner/repo` from a URL, an SSH address or the short form."""
+    text = re.sub(r"^(https?://[^/]+/|git@[^:]+:)", "", value.strip())
+    match = re.match(rf"^({_NAME})/({_NAME}?)(?:\.git)?(?:/.*)?$", text)
+    if not match or {match[1], match[2]} & {".", "..", ""}:
+        raise SDLCError(f"Not a GitHub repository: {value!r}. Use owner/repo or its URL.")
+    return f"{match[1]}/{match[2]}"
 
 
-class GitHubFile(BaseModel):
-    """Model for a GitHub file"""
-    path: str
-    content: str
-    sha: str
-    size: int
+def parse_reference(value: str) -> Optional[Tuple[str, int]]:
+    """(`owner/repo`, number) from an issue or pull request URL, or `owner/repo#12`."""
+    text = value.strip()
+    match = re.search(rf"/({_NAME}/{_NAME})/(?:pull|issues)/(\d+)", text) or re.match(
+        rf"^({_NAME}/{_NAME})#(\d+)$", text
+    )
+    return (match[1], int(match[2])) if match else None
 
 
 class GitHubService:
-    """
-    Service for interacting with GitHub REST API.
-    
-    This service handles:
-    - Authentication with GitHub
-    - Fetching PR details and diffs
-    - Retrieving repository files
-    
-    Example usage:
-        service = GitHubService()
-        pr = await service.get_pr("org/repo", 42)
-    """
-    
-    def __init__(self):
-        """Initialize the GitHub service with configuration"""
+    def __init__(self, transport: Optional[httpx.AsyncBaseTransport] = None):
         settings = get_settings()
-        self.token = settings.github_token
-        self.base_url = "https://api.github.com"
-        self._client: Optional[httpx.AsyncClient] = None
-        
-        # Check if GitHub is configured
-        self.is_configured = bool(self.token)
-        
-        if not self.is_configured:
-            logger.warning("GitHub service not configured - using mock data")
-    
-    async def _get_client(self) -> httpx.AsyncClient:
-        """Get or create HTTP client"""
-        if self._client is None:
-            headers = {
-                "Accept": "application/vnd.github.v3+json",
-                "User-Agent": "AI-SDLC-Agent"
-            }
-            if self.token:
-                headers["Authorization"] = f"token {self.token}"
-            
-            self._client = httpx.AsyncClient(
-                base_url=self.base_url,
-                headers=headers
-            )
-        return self._client
-    
-    async def close(self):
-        """Close the HTTP client"""
-        if self._client:
-            await self._client.aclose()
-            self._client = None
-    
-    def _parse_repo_url(self, url: str) -> tuple:
-        """
-        Parse GitHub URL to extract owner and repo.
-        
-        Args:
-            url: GitHub URL (e.g., https://github.com/org/repo)
-        
-        Returns:
-            Tuple of (owner, repo)
-        """
-        # Handle various URL formats
-        url = url.rstrip("/")
-        if url.startswith("https://github.com/"):
-            parts = url.replace("https://github.com/", "").split("/")
-        elif url.startswith("git@github.com:"):
-            parts = url.replace("git@github.com:", "").replace(".git", "").split("/")
-        else:
-            parts = url.split("/")
-        
-        if len(parts) >= 2:
-            return parts[0], parts[1]
-        return "", ""
-    
-    async def get_pr(self, repo: str, pr_number: int) -> GitHubPR:
-        """
-        Fetch a Pull Request from GitHub.
-        
-        Args:
-            repo: Repository in format "owner/repo" or full URL
-            pr_number: PR number
-        
-        Returns:
-            GitHubPR with PR details
-        """
-        logger.info(f"Fetching GitHub PR: {repo}#{pr_number}")
-        
-        if not self.is_configured:
-            return self._get_mock_pr(pr_number)
-        
-        # Parse repo if it's a URL
-        if "github.com" in repo:
-            owner, repo_name = self._parse_repo_url(repo)
-            repo = f"{owner}/{repo_name}"
-        
-        try:
-            client = await self._get_client()
-            response = await client.get(f"/repos/{repo}/pulls/{pr_number}")
-            response.raise_for_status()
-
-            data = response.json()
-            return self._parse_pr(data)
-
-        except httpx.HTTPStatusError as e:
-            # Propagate a clear error including status and body
-            status = e.response.status_code if e.response is not None else ""
-            text = e.response.text if e.response is not None else str(e)
-            logger.error(f"Failed to fetch PR {repo}#{pr_number}: {status} {text}")
-            raise Exception(f"GitHub API error fetching PR {repo}#{pr_number}: {status} {text}")
-        except httpx.HTTPError as e:
-            logger.error(f"Failed to fetch PR {repo}#{pr_number}: {e}")
-            raise Exception(f"GitHub HTTP error fetching PR {repo}#{pr_number}: {e}")
-    
-    def _parse_pr(self, data: Dict[str, Any]) -> GitHubPR:
-        """Parse GitHub API response into GitHubPR model"""
-        return GitHubPR(
-            number=data.get("number", 0),
-            title=data.get("title", ""),
-            description=data.get("body", "") or "",
-            state=data.get("state", "unknown"),
-            author=data.get("user", {}).get("login", "unknown"),
-            base_branch=data.get("base", {}).get("ref", "main"),
-            head_branch=data.get("head", {}).get("ref", "feature"),
-            files_changed=data.get("changed_files", 0),
-            additions=data.get("additions", 0),
-            deletions=data.get("deletions", 0)
+        headers = {"Accept": "application/vnd.github+json", "User-Agent": "ai-sdlc-agent"}
+        if settings.github_token:
+            headers["Authorization"] = f"Bearer {settings.github_token}"
+        self._client = httpx.AsyncClient(
+            base_url=settings.github_api_url,
+            headers=headers,
+            timeout=60,
+            follow_redirects=True,
+            transport=transport,
         )
-    
-    def _get_mock_pr(self, pr_number: int) -> GitHubPR:
-        """Return mock PR data for development/testing"""
-        return GitHubPR(
-            number=pr_number,
-            title=f"feat: Implement user authentication #{pr_number}",
-            description="""## Summary
-This PR implements the user authentication feature as described in PROJ-123.
 
-## Changes
-- Added AuthenticationService class
-- Implemented OAuth 2.0 integration
-- Added JWT token management
-- Created login/logout endpoints
+    async def __aenter__(self):
+        return self
 
-## Testing
-- Added unit tests for AuthenticationService
-- Added integration tests for OAuth flow
-- Manual testing completed
+    async def __aexit__(self, *exc):
+        await self._client.aclose()
 
-## Checklist
-- [x] Code follows project style guidelines
-- [x] Tests pass locally
-- [x] Documentation updated""",
-            state="open",
-            author="developer",
-            base_branch="main",
-            head_branch="feature/authentication",
-            files_changed=8,
-            additions=450,
-            deletions=23,
-            diff=self._get_mock_diff()
-        )
-    
-    def _get_mock_diff(self) -> str:
-        """Return mock diff for development"""
-        return """diff --git a/src/auth/service.py b/src/auth/service.py
-new file mode 100644
-index 0000000..1234567
---- /dev/null
-+++ b/src/auth/service.py
-@@ -0,0 +1,50 @@
-+class AuthenticationService:
-+    def __init__(self):
-+        self._users = {}
-+    
-+    async def authenticate(self, email: str, password: str):
-+        # Validate credentials
-+        if not email or not password:
-+            return None
-+        return User(email=email, is_authenticated=True)
-"""
-    
-    async def get_pr_diff(self, repo: str, pr_number: int) -> str:
-        """
-        Get the diff for a Pull Request.
-        
-        Args:
-            repo: Repository in format "owner/repo"
-            pr_number: PR number
-        
-        Returns:
-            Diff as string
-        """
-        logger.info(f"Fetching diff for PR: {repo}#{pr_number}")
-        
-        if not self.is_configured:
-            return self._get_mock_diff()
-        
+    @staticmethod
+    def _check(response: httpx.Response, what: str) -> None:
+        if response.is_success:
+            return
+        if response.status_code == 404:
+            raise NotFoundError(f"{what} not found on GitHub (private repositories need GITHUB_TOKEN).")
+        if response.headers.get("x-ratelimit-remaining") == "0":
+            raise UpstreamError("GitHub rate limit reached. Set GITHUB_TOKEN for a higher limit.")
         try:
-            client = await self._get_client()
-            # Request diff format
-            headers = {"Accept": "application/vnd.github.v3.diff"}
-            response = await client.get(
-                f"/repos/{repo}/pulls/{pr_number}",
-                headers=headers
-            )
-            response.raise_for_status()
+            detail = response.json().get("message", "")
+        except ValueError:
+            detail = ""
+        raise UpstreamError(f"GitHub returned {response.status_code} for {what}. {detail}".strip())
 
-            return response.text
-
-        except httpx.HTTPStatusError as e:
-            status = e.response.status_code if e.response is not None else ""
-            text = e.response.text if e.response is not None else str(e)
-            logger.error(f"Failed to fetch diff for {repo}#{pr_number}: {status} {text}")
-            raise Exception(f"GitHub API error fetching diff for {repo}#{pr_number}: {status} {text}")
-        except httpx.HTTPError as e:
-            logger.error(f"Failed to fetch diff for {repo}#{pr_number}: {e}")
-            raise Exception(f"GitHub HTTP error fetching diff for {repo}#{pr_number}: {e}")
-    
-    async def _get_default_branch(self, repo: str) -> str:
-        """Return the repository default branch name by querying the repo metadata."""
+    async def _request(self, method: str, url: str, what: str, **kwargs) -> httpx.Response:
         try:
-            client = await self._get_client()
-            response = await client.get(f"/repos/{repo}")
-            response.raise_for_status()
-            data = response.json()
-            return data.get("default_branch", "main")
-        except Exception:
-            return "main"
+            response = await self._client.request(method, url, **kwargs)
+        except httpx.HTTPError as exc:
+            raise UpstreamError(f"Could not reach GitHub for {what}: {exc}") from exc
+        self._check(response, what)
+        return response
 
-    async def get_file(
-        self,
-        repo: str,
-        path: str,
-        ref: Optional[str] = None
-    ) -> Optional[GitHubFile]:
-        """
-        Get a file from a repository.
-        
-        Args:
-            repo: Repository in format "owner/repo"
-            path: File path in repository
-            ref: Branch or commit reference
-        
-        Returns:
-            GitHubFile with file content
-        """
-        logger.info(f"Fetching file: {repo}/{path}@{ref}")
-        
-        if not self.is_configured:
-            return GitHubFile(
-                path=path,
-                content="# Mock file content\nprint('Hello, World!')",
-                sha="abc123",
-                size=100
-            )
-        # If ref is not provided, determine the default branch
-        if not ref:
-            ref = await self._get_default_branch(repo)
+    async def default_branch(self, repo: str) -> str:
+        return (await self._request("GET", f"/repos/{repo}", repo)).json()["default_branch"]
+
+    async def get_issue(self, repo: str, number: int) -> Dict[str, Any]:
+        return (await self._request("GET", f"/repos/{repo}/issues/{number}", f"{repo}#{number}")).json()
+
+    async def get_pr(self, repo: str, number: int) -> Dict[str, Any]:
+        what = f"{repo}#{number}"
+        url = f"/repos/{repo}/pulls/{number}"
+        data = (await self._request("GET", url, what)).json()
+        diff = await self._request("GET", url, what, headers={"Accept": "application/vnd.github.diff"})
+        return {
+            "repo": repo,
+            "number": number,
+            "title": data["title"],
+            "description": data.get("body") or "",
+            "state": data["state"],
+            "url": data["html_url"],
+            "diff": diff.text,
+        }
+
+    async def get_file(self, repo: str, path: str) -> Dict[str, Any]:
+        what = f"{repo}/{path}"
+        data = (await self._request("GET", f"/repos/{repo}/contents/{quote(path)}", what)).json()
+        if not isinstance(data, dict) or data.get("type") != "file":
+            raise SDLCError(f"{what} is not a file")
+        content = base64.b64decode(data.get("content", "")).decode("utf-8", errors="replace")
+        return {"path": data["path"], "content": content, "sha": data["sha"], "size": data["size"]}
+
+    async def resolve_commit(self, repo: str, ref: str) -> str:
+        url = f"/repos/{repo}/commits/{quote(ref, safe='')}"
+        return (await self._request("GET", url, f"{repo}@{ref}")).json()["sha"]
+
+    async def download(self, repo: str, sha: str, destination: Path) -> None:
+        """Extract the repository at `sha` into `destination`, within size limits."""
+        buffer = io.BytesIO()
         try:
-            client = await self._get_client()
-            response = await client.get(
-                f"/repos/{repo}/contents/{path}",
-                params={"ref": ref}
-            )
-            response.raise_for_status()
+            async with self._client.stream("GET", f"/repos/{repo}/tarball/{sha}") as response:
+                if not response.is_success:
+                    await response.aread()
+                self._check(response, repo)
+                async for chunk in response.aiter_bytes():
+                    buffer.write(chunk)
+                    if buffer.tell() > MAX_ARCHIVE_BYTES:
+                        raise SDLCError(f"{repo} is too large (over {MAX_ARCHIVE_BYTES >> 20} MB compressed).")
+        except httpx.HTTPError as exc:
+            raise UpstreamError(f"Could not download {repo}: {exc}") from exc
+        buffer.seek(0)
+        extract_archive(buffer, destination)
 
-            data = response.json()
+    async def create_pull_request(
+        self, repo: str, base: str, base_sha: str, branch: str, title: str, body: str, files: List[ResolvedFile]
+    ) -> str:
+        """Commit `files` on a new branch and open a draft pull request. Returns its URL."""
 
-            # Decode base64 content
-            import base64
-            content = base64.b64decode(data.get("content", "")).decode("utf-8")
+        async def post(path: str, payload: dict) -> dict:
+            return (await self._request("POST", f"/repos/{repo}{path}", f"{repo}{path}", json=payload)).json()
 
-            return GitHubFile(
-                path=data.get("path", path),
-                content=content,
-                sha=data.get("sha", ""),
-                size=data.get("size", 0)
-            )
+        commit = (await self._request("GET", f"/repos/{repo}/git/commits/{base_sha}", base_sha)).json()
+        entries = []
+        for file in files:
+            entry: Dict[str, Any] = {"path": file.filepath, "mode": file.mode, "type": "blob"}
+            entry.update({"sha": None} if file.action == "delete" else {"content": file.content})
+            entries.append(entry)
+        tree = await post("/git/trees", {"base_tree": commit["tree"]["sha"], "tree": entries})
+        new_commit = await post("/git/commits", {"message": title, "tree": tree["sha"], "parents": [base_sha]})
+        await post("/git/refs", {"ref": f"refs/heads/{branch}", "sha": new_commit["sha"]})
+        pull = await post("/pulls", {"title": title, "body": body, "head": branch, "base": base, "draft": True})
+        return pull["html_url"]
 
-        except httpx.HTTPStatusError as e:
-            status = e.response.status_code if e.response is not None else ""
-            text = e.response.text if e.response is not None else str(e)
-            logger.error(f"Failed to fetch file {repo}/{path}: {status} {text}")
-            raise Exception(f"GitHub API error fetching file {repo}/{path}: {status} {text}")
-        except httpx.HTTPError as e:
-            logger.error(f"Failed to fetch file {repo}/{path}: {e}")
-            raise Exception(f"GitHub HTTP error fetching file {repo}/{path}: {e}")
-    
-    async def list_files(
-        self,
-        repo: str,
-        path: str = "",
-        ref: Optional[str] = None
-    ) -> List[Dict[str, Any]]:
-        """
-        List files in a repository directory.
-        
-        Args:
-            repo: Repository in format "owner/repo"
-            path: Directory path (empty for root)
-            ref: Branch or commit reference
-        
-        Returns:
-            List of file/directory information
-        """
-        if not self.is_configured:
-            return [
-                {"name": "src", "type": "dir", "path": "src"},
-                {"name": "tests", "type": "dir", "path": "tests"},
-                {"name": "README.md", "type": "file", "path": "README.md"},
-                {"name": "requirements.txt", "type": "file", "path": "requirements.txt"}
-            ]
-        # Resolve ref to default branch when not specified
-        if not ref:
-            ref = await self._get_default_branch(repo)
-        try:
-            client = await self._get_client()
-            response = await client.get(
-                f"/repos/{repo}/contents/{path}",
-                params={"ref": ref}
-            )
-            response.raise_for_status()
 
-            data = response.json()
-            if isinstance(data, list) and len(data) > 0:
-                return [
-                    {
-                        "name": item.get("name"),
-                        "type": item.get("type"),
-                        "path": item.get("path"),
-                        "size": item.get("size", 0)
-                    }
-                    for item in data
-                ]
-
-            # If contents API returned empty or a single file, fall back to the git/trees API for a recursive listing
-            tree_resp = await client.get(f"/repos/{repo}/git/trees/{ref}", params={"recursive": "1"})
-            try:
-                tree_resp.raise_for_status()
-                tree_data = tree_resp.json()
-                tree = tree_data.get("tree", [])
-                # Filter by path prefix if a subpath was requested
-                prefix = path.rstrip('/') + '/' if path else ''
-                items = []
-                for item in tree:
-                    item_path = item.get("path", "")
-                    if prefix and not item_path.startswith(prefix):
-                        continue
-                    # Map git tree types to content types used elsewhere
-                    items.append({
-                        "name": item_path.split('/')[-1],
-                        "type": "file" if item.get("type") == "blob" else "dir",
-                        "path": item_path,
-                        "size": item.get("size", 0)
-                    })
-                return items
-            except httpx.HTTPStatusError:
-                return []
-
-        except httpx.HTTPStatusError as e:
-            status = e.response.status_code if e.response is not None else ""
-            text = e.response.text if e.response is not None else str(e)
-            logger.error(f"Failed to list files in {repo}/{path}: {status} {text}")
-            raise Exception(f"GitHub API error listing files in {repo}/{path}: {status} {text}")
-        except httpx.HTTPError as e:
-            logger.error(f"Failed to list files in {repo}/{path}: {e}")
-            raise Exception(f"GitHub HTTP error listing files in {repo}/{path}: {e}")
+def extract_archive(buffer: io.BytesIO, destination: Path) -> None:
+    """Extract a GitHub tarball without its top-level folder. Links are skipped."""
+    total = 0
+    with tarfile.open(fileobj=buffer, mode="r:gz") as archive:
+        for member in archive:
+            _, _, relative = member.name.partition("/")
+            if not relative or not member.isfile():
+                continue
+            total += member.size
+            if total > MAX_EXTRACTED_BYTES:
+                raise SDLCError("Repository is too large to extract.")
+            member.name = relative
+            archive.extract(member, destination, filter="data")

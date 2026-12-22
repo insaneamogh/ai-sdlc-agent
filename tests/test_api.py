@@ -1,226 +1,137 @@
-"""
-API Tests Module
+"""The API in demo mode: real pipeline and real test execution, bundled model answers."""
 
-This module contains tests for the FastAPI endpoints.
-"""
+import json
 
 import pytest
 from fastapi.testclient import TestClient
+
+from app.llm.demo import DemoClient
 from app.main import app
 
 
-# Create test client
-client = TestClient(app)
+def analyze(client, **body):
+    return client.post("/api/v1/analyze", json={"ticket_id": "PROJ-125", **body})
 
 
-class TestHealthEndpoints:
-    """Tests for health check endpoints"""
-    
-    def test_root_endpoint(self):
-        """Test the root endpoint returns correct response"""
-        response = client.get("/")
-        assert response.status_code == 200
-        data = response.json()
-        assert data["message"] == "AI SDLC Agent is running"
-        assert "version" in data
-        assert data["status"] == "healthy"
-    
-    def test_health_endpoint(self):
-        """Test the health check endpoint"""
-        response = client.get("/health")
-        assert response.status_code == 200
-        data = response.json()
-        assert data["status"] == "healthy"
-    
-    def test_api_health_endpoint(self):
-        """Test the API health endpoint"""
-        response = client.get("/api/v1/health")
-        assert response.status_code == 200
-        data = response.json()
-        assert data["status"] == "healthy"
-        assert data["service"] == "AI SDLC Agent"
+def test_health_and_config(client):
+    assert client.get("/health").json()["status"] == "healthy"
+    config = client.get("/api/v1/config/check").json()
+    assert (config["provider"], config["pr_creation_enabled"]) == ("demo", False)
 
 
-class TestAnalyzeEndpoints:
-    """Tests for analyze endpoints"""
-    
-    def test_analyze_ticket_basic(self):
-        """Test basic ticket analysis"""
-        response = client.post(
-            "/api/v1/analyze",
-            json={
-                "ticket_id": "TEST-123",
-                "action": "analyze_requirements"
-            }
-        )
-        assert response.status_code == 200
-        data = response.json()
-        assert data["ticket_id"] == "TEST-123"
-        assert data["status"] == "completed"
-        assert "requirements" in data
-        assert len(data["requirements"]) > 0
-    
-    def test_analyze_ticket_full_pipeline(self):
-        """Test full pipeline analysis"""
-        response = client.post(
-            "/api/v1/analyze",
-            json={
-                "ticket_id": "TEST-456",
-                "action": "full_pipeline"
-            }
-        )
-        assert response.status_code == 200
-        data = response.json()
-        assert data["ticket_id"] == "TEST-456"
-        assert data["action"] == "full_pipeline"
-        assert "agents" in data
-        # Full pipeline should have multiple agents
-        assert len(data["agents"]) >= 2
-    
-    def test_analyze_ticket_with_github_context(self):
-        """Test analysis with GitHub context"""
-        response = client.post(
-            "/api/v1/analyze",
-            json={
-                "ticket_id": "TEST-789",
-                "action": "generate_code",
-                "github_repo": "https://github.com/org/repo",
-                "github_pr": "https://github.com/org/repo/pull/42"
-            }
-        )
-        assert response.status_code == 200
-        data = response.json()
-        assert data["ticket_id"] == "TEST-789"
-    
-    def test_analyze_manual_ticket(self):
-        """Test manual ticket analysis"""
-        response = client.post(
-            "/api/v1/analyze/manual",
-            json={
-                "ticket": {
-                    "title": "Test Feature",
-                    "description": "Implement a test feature"
-                },
-                "action": "analyze_requirements"
-            }
-        )
-        assert response.status_code == 200
-        data = response.json()
-        assert "MANUAL" in data["ticket_id"]
-        assert data["status"] == "completed"
+def test_full_pipeline_finds_a_bug_repairs_it_and_verifies(client):
+    run = analyze(client).json()
+    assert (run["status"], run["verdict"]) == ("completed", "verified")
+    names = [s["name"] for s in run["agents"]]
+    assert names[-3:] == ["Verifier", "Repair", "Verifier"]
+    assert run["repairs"][0]["files_changed"] == ["rate_limiter.py"]
+    assert "6 passed" in run["verification"]["checks"][-1]["output"]
+    assert run["generated_code"].startswith("diff --git a/rate_limiter.py")
+    assert "test_rate_limiter" in run["generated_tests"]
 
 
-class TestTicketEndpoints:
-    """Tests for ticket endpoints"""
-    
-    def test_get_ticket(self):
-        """Test getting ticket details"""
-        response = client.get("/api/v1/tickets/PROJ-123")
-        assert response.status_code == 200
-        data = response.json()
-        assert data["ticket_id"] == "PROJ-123"
-        assert "title" in data
-        assert "description" in data
-        assert "status" in data
+def test_requirements_only(client):
+    run = analyze(client, action="analyze_requirements").json()
+    assert len(run["requirements"]) == 5
+    assert (run["status"], run["verdict"], run["files"]) == ("completed", None, [])
 
 
-class TestAgentEndpoints:
-    """Tests for agent-related endpoints"""
-    
-    def test_list_agents(self):
-        """Test listing available agents"""
-        response = client.get("/api/v1/agents")
-        assert response.status_code == 200
-        data = response.json()
-        assert "agents" in data
-        assert len(data["agents"]) == 3  # RequirementAnalyzer, CodeGenerator, TestGenerator
-        
-        agent_names = [a["name"] for a in data["agents"]]
-        assert "RequirementAnalyzer" in agent_names
-        assert "CodeGenerator" in agent_names
-        assert "TestGenerator" in agent_names
-    
-    def test_get_request_status(self):
-        """Test getting request status"""
-        response = client.get("/api/v1/status/abc123")
-        assert response.status_code == 200
-        data = response.json()
-        assert data["request_id"] == "abc123"
-        assert "status" in data
+def test_code_without_tests_is_not_called_verified(client):
+    assert analyze(client, action="generate_code").json()["verdict"] == "unverified"
 
 
-class TestValidation:
-    """Tests for input validation"""
-    
-    def test_analyze_missing_ticket_id(self):
-        """Test that missing ticket_id returns error"""
-        response = client.post(
-            "/api/v1/analyze",
-            json={
-                "action": "analyze_requirements"
-            }
-        )
-        assert response.status_code == 422  # Validation error
-    
-    def test_analyze_invalid_action(self):
-        """Test that invalid action returns error"""
-        response = client.post(
-            "/api/v1/analyze",
-            json={
-                "ticket_id": "TEST-123",
-                "action": "invalid_action"
-            }
-        )
-        assert response.status_code == 422  # Validation error
+def test_unknown_ticket_is_an_error_not_a_mock(client):
+    response = analyze(client, ticket_id="NOPE-1")
+    assert response.status_code == 404
+    assert "Jira is not configured" in response.json()["detail"]
 
 
-# ===========================================
-# Async Tests (using pytest-asyncio)
-# ===========================================
-
-@pytest.mark.asyncio
-async def test_async_health_check():
-    """Test async health check"""
-    # This is a placeholder for async tests
-    # In a real scenario, you'd use httpx.AsyncClient
-    assert True
+@pytest.mark.parametrize("body", [{"action": "nonsense"}, {"ticket_id": "  "}])
+def test_invalid_requests(client, body):
+    assert analyze(client, **body).status_code == 422
 
 
-# ===========================================
-# Fixtures
-# ===========================================
-
-@pytest.fixture
-def sample_ticket():
-    """Fixture for a sample ticket"""
-    return {
-        "ticket_id": "SAMPLE-001",
-        "title": "Sample Feature",
-        "description": "This is a sample feature description",
-        "acceptance_criteria": "Given... When... Then..."
-    }
+def test_tests_only_needs_a_repository(client):
+    assert analyze(client, action="generate_tests").status_code == 400
 
 
-@pytest.fixture
-def sample_requirements():
-    """Fixture for sample requirements"""
-    return [
-        {
-            "id": "REQ-001",
-            "type": "functional",
-            "description": "User authentication",
-            "priority": "high"
-        },
-        {
-            "id": "REQ-002",
-            "type": "non-functional",
-            "description": "Response time < 3s",
-            "priority": "medium"
-        }
-    ]
+def test_demo_says_so_for_other_tickets(client):
+    ticket = {"title": "Something else", "description": "Not the sample"}
+    run = client.post("/api/v1/analyze/manual", json={"ticket": ticket}).json()
+    assert run["status"] == "failed"
+    assert "Demo mode only answers" in run["error"]
 
 
-def test_with_sample_ticket(sample_ticket):
-    """Test using sample ticket fixture"""
-    assert sample_ticket["ticket_id"] == "SAMPLE-001"
-    assert "description" in sample_ticket
+def parse_sse(text):
+    return [json.loads(line[6:]) for line in text.splitlines() if line.startswith("data: ")]
+
+
+def test_stream_and_replay(client):
+    events = parse_sse(client.post("/api/v1/analyze/stream", json={"ticket_id": "PROJ-125"}).text)
+    assert events[0]["event"] == "workflow_start"
+    assert events[-1]["event"] == "workflow_complete"
+    assert events[-1]["result"]["verdict"] == "verified"
+    url = f"/api/v1/runs/{events[0]['thread_id']}/events"
+    assert [e["seq"] for e in parse_sse(client.get(url).text)] == [e["seq"] for e in events]
+    resumed = client.get(url, headers={"Last-Event-ID": str(events[-2]["seq"])}).text
+    assert [e["event"] for e in parse_sse(resumed)] == ["workflow_complete"]
+
+
+def test_runs_survive_a_restart():
+    with TestClient(app) as client:
+        run_id = analyze(client).json()["request_id"]
+    with TestClient(app) as client:
+        assert client.get("/api/v1/runs").json()[0]["request_id"] == run_id
+        assert client.get(f"/api/v1/workflow/{run_id}/state").json()["verdict"] == "verified"
+        assert client.get(f"/api/v1/workflow/{run_id}/history").json()["history_count"] > 10
+        patch = client.get(f"/api/v1/runs/{run_id}/patch").text
+        assert patch.count("diff --git") == 2
+
+
+def test_failed_run_resumes_where_it_stopped(client, monkeypatch):
+    original = DemoClient.ask
+
+    async def broken(self, agent, *args, **kwargs):
+        if agent == "TestGenerator":
+            raise RuntimeError("boom")
+        return await original(self, agent, *args, **kwargs)
+
+    monkeypatch.setattr(DemoClient, "ask", broken)
+    run = analyze(client).json()
+    assert run["status"] == "failed" and "boom" in run["error"]
+    assert run["agents"][-1]["status"] == "failed"
+
+    monkeypatch.setattr(DemoClient, "ask", original)
+    run_id = run["request_id"]
+    assert client.post("/api/v1/workflow/resume", json={"thread_id": run_id}).json()["status"] == "running"
+    client.get(f"/api/v1/runs/{run_id}/events")  # returns when the run ends
+    run = client.get(f"/api/v1/runs/{run_id}").json()
+    assert run["verdict"] == "verified"
+    assert [c["agent"] for c in run["model_calls"]].count("RequirementAnalyzer") == 1
+    assert client.post("/api/v1/workflow/resume", json={"thread_id": run_id}).status_code == 409
+
+
+def test_run_cut_off_by_a_crash_becomes_resumable():
+    with TestClient(app) as client:
+        run_id = analyze(client).json()["request_id"]
+        store = app.state.runs.store
+        store.save({**store.get(run_id), "status": "running"})
+    with TestClient(app) as client:
+        assert client.get(f"/api/v1/runs/{run_id}").json()["status"] == "interrupted"
+
+
+def test_unknown_run(client):
+    for path in ("runs/x", "runs/x/events", "status/x", "workflow/x/history", "runs/x/patch"):
+        assert client.get(f"/api/v1/{path}").status_code == 404
+
+
+def test_pull_requests_are_off_by_default(client):
+    run_id = analyze(client).json()["request_id"]
+    assert client.post(f"/api/v1/runs/{run_id}/pull-request").status_code == 409
+
+
+def test_other_endpoints(client):
+    assert len(client.get("/api/v1/agents").json()["agents"]) == 5
+    assert "graph TD" in client.get("/api/v1/workflow/diagram").json()["diagram"]
+    assert client.get("/api/v1/tickets/PROJ-124").json()["source"] == "sample"
+    assert client.get("/api/v1/jira/test").json() == {"configured": False, "connected": False}

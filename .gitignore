@@ -10,7 +10,6 @@
 # Node.js
 node_modules/
 ui/node_modules/
-package-lock.json
 
 # Python Virtual Environment
 venv/
@@ -61,8 +60,8 @@ coverage.xml
 *.py,cover
 .hypothesis/
 
-# Vector Database Data
-chroma_data/
+# Run history
+.sdlc/
 *.db
 
 # Logs

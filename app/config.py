@@ -1,146 +1,64 @@
-"""
-Application Configuration Module
+"""Application settings, loaded from environment variables and `.env`."""
 
-This module handles all configuration settings using Pydantic Settings.
-Settings are loaded from environment variables and .env file.
-"""
-
-from pydantic_settings import BaseSettings
-from pydantic import Field
 from functools import lru_cache
-from typing import Optional
 from pathlib import Path
 
-# Get the project root directory (parent of app/)
-PROJECT_ROOT = Path(__file__).parent.parent
-ENV_FILE_PATH = PROJECT_ROOT / ".env"
+from pydantic import Field
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
 
 
 class Settings(BaseSettings):
-    """
-    Application settings loaded from environment variables.
-    
-    All settings can be overridden by setting the corresponding
-    environment variable (case-insensitive).
-    """
-    
-    # ===========================================
-    # OpenAI Configuration
-    # ===========================================
-    openai_api_key: str = Field(
-        default="",
-        description="OpenAI API key for LLM access"
+    model_config = SettingsConfigDict(
+        env_file=str(PROJECT_ROOT / ".env"), env_file_encoding="utf-8", extra="ignore"
     )
-    openai_model: str = Field(
-        default="gpt-4o",
-        description="OpenAI model to use"
-    )
-    
-    # ===========================================
-    # Jira Configuration
-    # ===========================================
-    jira_url: str = Field(
-        default="",
-        description="Jira instance URL"
-    )
-    jira_email: str = Field(
-        default="",
-        description="Jira account email"
-    )
-    jira_api_token: str = Field(
-        default="",
-        description="Jira API token"
-    )
-    
-    # ===========================================
-    # GitHub Configuration
-    # ===========================================
-    github_token: str = Field(
-        default="",
-        description="GitHub personal access token"
-    )
-    
-    # ===========================================
-    # Application Settings
-    # ===========================================
-    debug: bool = Field(
-        default=True,
-        description="Enable debug mode"
-    )
-    log_level: str = Field(
-        default="INFO",
-        description="Logging level"
-    )
-    
-    # ===========================================
-    # Vector Database Settings
-    # ===========================================
-    chroma_persist_directory: str = Field(
-        default="./chroma_data",
-        description="Directory to persist ChromaDB data"
-    )
-    
-    # ===========================================
-    # API Settings
-    # ===========================================
-    api_title: str = Field(
-        default="AI SDLC Agent",
-        description="API title for documentation"
-    )
-    api_version: str = Field(
-        default="0.1.0",
-        description="API version"
-    )
-    cors_origins: str = Field(
-        default="*",
-        description="CORS allowed origins (comma-separated or '*')"
-    )
-    
-    class Config:
-        """Pydantic configuration"""
-        env_file = str(ENV_FILE_PATH)
-        env_file_encoding = "utf-8"
-        case_sensitive = False
+
+    # Model. Any server that speaks the OpenAI chat-completions API works.
+    llm_provider: str = Field("auto", pattern="^(auto|openai|demo)$")
+    openai_api_key: str = ""
+    openai_base_url: str = ""
+    openai_model: str = "gpt-4o"
+    llm_timeout_seconds: float = 180
+    llm_max_output_tokens: int = 8192
+    # Upper bound on repository text put into one prompt (~4 characters per token).
+    max_context_chars: int = 60_000
+
+    # Ticket sources
+    jira_url: str = ""
+    jira_email: str = ""
+    jira_api_token: str = ""
+    github_token: str = ""
+    github_api_url: str = "https://api.github.com"
+
+    # Verification. Running generated tests executes model-written code on this
+    # machine, so it is opt-in. See "Security" in the README.
+    run_generated_tests: bool = False
+    test_timeout_seconds: int = 60
+    max_repair_attempts: int = 2
+
+    # Lets a user turn a finished run into a draft pull request.
+    enable_pr_creation: bool = False
+
+    data_dir: str = str(PROJECT_ROOT / ".sdlc")
+    debug: bool = False
+    log_level: str = "INFO"
+    api_title: str = "AI SDLC Agent"
+    api_version: str = "1.0.0"
+    cors_origins: str = "http://localhost:5000,http://127.0.0.1:5000"
+
+    @property
+    def provider(self) -> str:
+        """The provider in use: `auto` means OpenAI if configured, else the demo."""
+        if self.llm_provider != "auto":
+            return self.llm_provider
+        return "openai" if self.openai_api_key or self.openai_base_url else "demo"
+
+    @property
+    def jira_configured(self) -> bool:
+        return bool(self.jira_url and self.jira_api_token)
 
 
-@lru_cache()
+@lru_cache
 def get_settings() -> Settings:
-    """
-    Get cached settings instance.
-    
-    Uses lru_cache to ensure settings are only loaded once
-    and reused across the application.
-    
-    Returns:
-        Settings: Application settings instance
-    """
     return Settings()
-
-
-# Convenience function to check if required settings are configured
-def validate_settings() -> dict:
-    """
-    Validate that required settings are configured.
-    
-    Returns:
-        dict: Validation results with status and missing settings
-    """
-    settings = get_settings()
-    missing = []
-    warnings = []
-    
-    # Check required settings
-    if not settings.openai_api_key:
-        missing.append("OPENAI_API_KEY")
-    
-    # Check optional but recommended settings
-    if not settings.jira_url:
-        warnings.append("JIRA_URL (Jira integration disabled)")
-    if not settings.github_token:
-        warnings.append("GITHUB_TOKEN (GitHub integration disabled)")
-    
-    return {
-        "valid": len(missing) == 0,
-        "missing": missing,
-        "warnings": warnings
-    }
