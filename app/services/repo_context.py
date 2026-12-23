@@ -59,6 +59,8 @@ def tokenize(text: str) -> List[str]:
 
 def is_test(path: str) -> bool:
     name = path.rsplit("/", 1)[-1]
+    if "__tests__/" in path and re.search(r"\.[cm]?[jt]sx?$", name):
+        return True
     return bool(re.search(r"(^test_|_test\.|\.test\.|\.spec\.|Tests?\.\w+$)", name))
 
 

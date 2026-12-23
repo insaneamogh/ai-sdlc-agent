@@ -10,6 +10,7 @@ export const STEP_NAMES = {
   TestGenerator: 'Write tests',
   Verifier: 'Verify',
   Repair: 'Repair',
+  Reviser: 'Revise',
 };
 
 const TOOLS = {

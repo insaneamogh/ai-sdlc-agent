@@ -5,7 +5,6 @@ network, the app's files or the user's GitHub account.
 """
 
 import fnmatch
-import re
 import shutil
 import subprocess
 import tempfile
@@ -336,12 +335,14 @@ class Toolbox:
         with tempfile.TemporaryDirectory(prefix="sdlc-test-") as folder:
             copy = Path(folder).resolve()
             shutil.copytree(self.workspace.root, copy, dirs_exist_ok=True, symlinks=True)
-            passed, output, unsupported = run_tests(files, copy, self.mode, self.settings.test_timeout_seconds)
-        note = f"\nNot run, only pytest and node:test are supported: {', '.join(unsupported)}" if unsupported else ""
+            timeout = self.settings.test_timeout_seconds
+            passed, output, unsupported, problems = run_tests(files, copy, self.mode, timeout, self.settings)
+        note = f"\nNot run, because they have no supported runner: {', '.join(unsupported)}" if unsupported else ""
+        note += "".join(f"\nNote: {problem}" for problem in problems)
         title = {True: "All tests passed.", False: "Tests failed.", None: "The tests did not finish."}[passed]
         if passed is None and len(unsupported) == len(files):
             return "No tests ran." + note
-        return f"{title}{note}\n{re.sub(chr(27) + r'[^m]*m', '', output)[-12_000:]}"
+        return f"{title}{note}\n{output[-12_000:]}"
 
 
 class FilePath(BaseModel):

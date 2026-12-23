@@ -32,6 +32,7 @@ STEPS = {
     "generate_tests": "TestGenerator",
     "verify": "Verifier",
     "repair": "Repair",
+    "revise": "Reviser",
 }
 MIN_CONTEXT_CHARS = 4_000
 
@@ -49,6 +50,15 @@ class RunState(TypedDict, total=False):
     verification: Optional[dict]
     repairs: List[dict]
     repair_error: Optional[str]
+    review: bool  # stop after the requirements until the user approves them
+    approved: bool
+    feedback: bool  # the last message of `conversation` is waiting for an answer
+    conversation: List[dict]  # what the user wrote after the first result, and the answers
+    earlier_repairs: int  # repairs from before the last reply, which has its own attempts
+
+
+def waiting_for_approval(state: RunState) -> bool:
+    return bool(state.get("review") and state.get("requirements_spec") and not state.get("approved"))
 
 
 def next_step(state: RunState, max_repairs: int) -> str:
@@ -57,6 +67,10 @@ def next_step(state: RunState, max_repairs: int) -> str:
         return "load_context"
     if not state.get("requirements_spec"):
         return "analyze_requirements"
+    if state.get("feedback"):
+        return "revise" if state["files"] else "analyze_requirements"
+    if waiting_for_approval(state):
+        return END
     if action == "analyze_requirements":
         return END
     if action in ("generate_code", "full_pipeline") and not state.get("code_output"):
@@ -68,7 +82,7 @@ def next_step(state: RunState, max_repairs: int) -> str:
     if (
         state["verification"]["verdict"] == "failed"
         and not state.get("repair_error")
-        and len(state.get("repairs", [])) < max_repairs
+        and len(state.get("repairs", [])) - state.get("earlier_repairs", 0) < max_repairs
     ):
         return "repair"
     return END
@@ -164,15 +178,22 @@ class Pipeline:
         return {"context": context}
 
     async def _analyze_requirements(self, state: RunState) -> Dict[str, Any]:
+        previous, feedback, messages = None, None, state.get("conversation", [])
+        if state.get("feedback"):
+            previous, feedback = RequirementSpec(**state["requirements_spec"]), messages[-1]["text"]
         spec = await self._agent(
             state,
             [],
             lambda work, budget, tools: agents.analyze_requirements(
-                self.llm, state["ticket"], state.get("pull_request"), work, budget, tools
+                self.llm, state["ticket"], state.get("pull_request"), work, budget, tools, previous, feedback
             ),
             writes=False,
         )
-        return {"requirements_spec": spec.model_dump()}
+        update: Dict[str, Any] = {"requirements_spec": spec.model_dump()}
+        if feedback:
+            update["conversation"] = [*messages, {"role": "agent", "text": "I updated the requirements."}]
+            update.update(feedback=False, code_output=None, test_output=None, verification=None, repair_error=None)
+        return update
 
     async def _generate_code(self, state: RunState) -> Dict[str, Any]:
         spec = RequirementSpec(**state["requirements_spec"])
@@ -214,7 +235,9 @@ class Pipeline:
             diagnosis, files = await self._agent(
                 state,
                 before,
-                lambda work, budget, tools: agents.repair(self.llm, spec, before, verification, work, tools),
+                lambda work, budget, tools: agents.repair(
+                    self.llm, spec, before, verification, work, tools, state.get("conversation", [])
+                ),
                 guard=lambda work: agents.repair_guard(before),
             )
         except SDLCError as exc:
@@ -230,8 +253,35 @@ class Pipeline:
             "verification": None,
         }
         if state.get("test_output"):
-            tests = [{**t, "content": new[t["filepath"]]} for t in state["test_output"]["files"]]
+            tests = [{**t, "content": new.get(t["filepath"])} for t in state["test_output"]["files"]]
             update["test_output"] = {**state["test_output"], "files": tests}
+        return update
+
+    async def _revise(self, state: RunState) -> Dict[str, Any]:
+        before = [ResolvedFile(**f) for f in state["files"]]
+        spec = RequirementSpec(**state["requirements_spec"])
+        tests = TestOutput(**state["test_output"]) if state.get("test_output") else None
+        messages = state["conversation"]
+        reply, spec, files, tests = await self._agent(
+            state,
+            before,
+            lambda work, budget, tools: agents.revise(
+                self.llm, state["ticket"], spec, before, tests, messages, work, budget, tools
+            ),
+        )
+        update: Dict[str, Any] = {
+            "feedback": False,
+            "conversation": [*messages, {"role": "agent", "text": reply}],
+            "requirements_spec": spec.model_dump(),
+        }
+        if files != before or update["requirements_spec"] != state["requirements_spec"]:
+            update.update(
+                files=[f.model_dump() for f in files],
+                test_output=tests.model_dump() if tests else None,
+                verification=None,
+                repair_error=None,
+                earlier_repairs=len(state.get("repairs", [])),
+            )
         return update
 
 
@@ -240,6 +290,8 @@ def mermaid() -> str:
     START([Start]) --> CTX[Load repository, build code graph]
     CTX --> REQ[Analyze requirements]
     REQ -->|analyze_requirements| DONE([Done])
+    REQ -.->|if you asked to approve them| WAIT([Waiting for you])
+    WAIT -.-> REQ
     REQ -->|generate_code, full_pipeline| CODE[Generate code]
     REQ -->|generate_tests| TEST[Generate tests]
     CODE -->|full_pipeline| TEST
@@ -247,4 +299,6 @@ def mermaid() -> str:
     TEST --> VERIFY
     VERIFY -->|failed, attempts left| REPAIR[Repair]
     REPAIR --> VERIFY
-    VERIFY -->|verified, unverified or failed| DONE"""
+    VERIFY -->|verified, unverified or failed| DONE
+    DONE -.->|you reply| REVISE[Revise]
+    REVISE --> VERIFY"""

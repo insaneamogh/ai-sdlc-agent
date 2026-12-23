@@ -1,7 +1,8 @@
 import React, { useEffect, useState } from 'react';
-import { ArrowLeft, CheckCircle2, Download, GitPullRequest, Loader2, MinusCircle, RotateCw, Square, XCircle } from 'lucide-react';
+import { ArrowLeft, CheckCircle2, Download, GitPullRequest, Loader2, MessageSquare, MinusCircle, RotateCw, Square, XCircle } from 'lucide-react';
 import { cancelRun, createPullRequest, followRun, patchUrl, resumeRun } from '../api';
 import FileDiff from './Diff';
+import { Approval, Conversation, PullRequest } from './Reply';
 import Trace, { describe, STEP_NAMES } from './Trace';
 import { Alert, Button, Card, count, duration, List, RunBadge, useAction } from './ui';
 
@@ -203,7 +204,8 @@ export default function Run({ runId, user }) {
 
   const publish = () => {
     const warning = run.verdict === 'verified' ? '' : ' This change is NOT verified.';
-    if (window.confirm(`Open a draft pull request on ${run.context.repo}?${warning}`)) {
+    const question = run.pull_request_url ? 'Push these changes to the pull request' : `Open a draft pull request on ${run.context.repo}`;
+    if (window.confirm(`${question}?${warning}`)) {
       change(createPullRequest);
     }
   };
@@ -226,7 +228,8 @@ export default function Run({ runId, user }) {
   const [active, Panel] = tabs.find(([name]) => name === tab) || tabs[0] || [];
   const canPublish =
     user.can_create_pull_requests && run.status === 'completed' && run.files.length > 0 && run.context?.repo &&
-    run.verdict !== 'failed' && !run.pull_request_url;
+    run.verdict !== 'failed' && (!run.pull_request_url || run.pull_request_outdated);
+  const refresh = () => setFollow((n) => n + 1);
 
   return (
     <div className="space-y-6">
@@ -249,7 +252,10 @@ export default function Run({ runId, user }) {
               <Download size={15} /> Patch
             </a>
           )}
-          {canPublish && <Button primary disabled={busy} onClick={publish}><GitPullRequest size={15} /> Open draft PR</Button>}
+          {run.status === 'completed' && run.provider !== 'demo' && (
+            <Button onClick={() => document.getElementById('reply')?.querySelector('textarea')?.focus()}><MessageSquare size={15} /> Reply</Button>
+          )}
+          {canPublish && <Button primary disabled={busy} onClick={publish}><GitPullRequest size={15} /> {run.pull_request_url ? 'Push changes to PR' : 'Open draft PR'}</Button>}
           {run.pull_request_url && <a href={run.pull_request_url} target="_blank" rel="noreferrer" className="text-sm text-orange-400 underline">View pull request</a>}
         </div>
       </div>
@@ -260,6 +266,7 @@ export default function Run({ runId, user }) {
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6 items-start">
         <div className="space-y-6 min-w-0"><Steps run={run} spans={spans} /><Usage run={run} spans={spans} /></div>
         <div className="lg:col-span-2 min-w-0 space-y-4">
+          {run.status === 'waiting' && <Approval run={run} onChange={refresh} />}
           {tabs.length > 0 && (
             <div className="flex flex-wrap gap-1 border-b border-zinc-800" role="tablist">
               {tabs.map(([name]) => (
@@ -271,6 +278,8 @@ export default function Run({ runId, user }) {
             </div>
           )}
           {Panel ? <Panel run={run} spans={spans} /> : run.status === 'running' && <p className="text-zinc-500 text-sm">Results appear here as each step finishes.</p>}
+          {run.pull_request_url && user.can_create_pull_requests && <PullRequest run={run} onChange={refresh} />}
+          <div id="reply"><Conversation run={run} onChange={refresh} /></div>
         </div>
       </div>
     </div>

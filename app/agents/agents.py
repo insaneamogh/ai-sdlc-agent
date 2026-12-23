@@ -1,4 +1,4 @@
-"""The four model-backed steps. Each returns validated data or raises."""
+"""The model-backed steps. Each returns validated data or raises."""
 
 from typing import Dict, List, Optional, Set, Tuple
 
@@ -10,11 +10,14 @@ from app.schemas.pipeline import (
     RepairOutput,
     RequirementSpec,
     ResolvedFile,
+    RevisionOutput,
+    TestFile,
     TestOutput,
     Verification,
 )
 from app.services.changes import finalize, resolve
 from app.services.repo_context import RepoSnapshot, is_test
+from app.services.verifier import check_coverage
 from app.services.workspace import Workspace
 
 # Enough to start from: agents with tools fetch the rest themselves.
@@ -81,10 +84,20 @@ def _require_coverage(spec: RequirementSpec, covered: Set[str], functional_only:
 
 
 async def analyze_requirements(
-    llm: LLMClient, ticket: dict, pull_request: Optional[dict], work: Workspace, budget: int, toolbox: Optional[Toolbox]
+    llm: LLMClient,
+    ticket: dict,
+    pull_request: Optional[dict],
+    work: Workspace,
+    budget: int,
+    toolbox: Optional[Toolbox],
+    previous: Optional[RequirementSpec] = None,
+    feedback: Optional[str] = None,
 ) -> RequirementSpec:
     text = ticket_text(ticket, pull_request)
     user = f"{text}\n\n{repo_text(work.base, text, budget // 3, toolbox)}"
+    if previous and feedback:
+        user += "\n\nYou already wrote the requirements below. The user, whose word is final, wants them changed.\n\n"
+        user += f"{_section('previous', previous.model_dump_json(indent=1))}\n\n{_section('user_message', feedback)}"
     return await llm.ask("RequirementAnalyzer", prompts.REQUIREMENTS, user, RequirementSpec, tools=toolbox)
 
 
@@ -150,6 +163,43 @@ async def generate_tests(
     return output, files
 
 
+def _conversation(messages: List[dict]) -> str:
+    return _section("conversation", "\n\n".join(f"{m['role']}: {m['text']}" for m in messages))
+
+
+def _merge(work: Workspace, files: List[ResolvedFile], changed: Dict[str, Optional[str]]) -> List[ResolvedFile]:
+    """`files` with `changed` (path -> new content, None when deleted) applied."""
+    known = {f.filepath: f for f in files}
+    result = []
+    for path in dict.fromkeys([*known, *changed]):
+        if path not in changed:
+            result.append(known[path])
+            continue
+        content, original = changed[path], work.original(path)
+        if content == original:
+            continue  # back to what the repository has
+        old = known.get(path) or ResolvedFile(
+            filepath=path,
+            action="modify",
+            kind="test" if original is None and is_test(path) else "code",
+            original=original,
+            mode=work.base.mode(path) if original is not None else "100644",
+            purpose="Changed in a later step",
+        )
+        action = "create" if original is None else "delete" if content is None else "modify"
+        result.append(finalize(old.model_copy(update={"content": content, "action": action})))
+    return result
+
+
+def _reported(work: Workspace, output_files: list) -> Dict[str, Optional[str]]:
+    """What the tools changed. The model has to list files by name only if it used them."""
+    changed = {p: work.read(p) if work.exists(p) else None for p in work.tool_changes()}
+    for file in output_files:
+        if file.content is None and file.filepath not in changed:
+            raise ValueError(f"{file.filepath} has no content and was not changed with the tools")
+    return changed
+
+
 async def repair(
     llm: LLMClient,
     spec: RequirementSpec,
@@ -157,22 +207,20 @@ async def repair(
     verification: Verification,
     work: Workspace,
     toolbox: Optional[Toolbox],
+    conversation: List[dict],
 ) -> Tuple[str, List[ResolvedFile]]:
     known = {f.filepath: f for f in files}
-    editable = {p: f for p, f in known.items() if f.content is not None}
+    editable = {p: f.content for p, f in known.items() if f.content is not None}
     failures = "\n\n".join(f"[{c.name}] {c.summary}\n{c.output}" for c in verification.checks if c.status == "failed")
     fixed: Dict[str, Optional[str]] = {}
 
     def check(output: RepairOutput) -> None:
         nonlocal fixed
-        fixed = {p: work.read(p) if work.exists(p) else None for p in work.tool_changes()}
+        fixed = _reported(work, output.files)
         for file in output.files:
-            if file.content is None:
-                if file.filepath not in fixed:
-                    raise ValueError(f"{file.filepath} has no content and was not changed with the tools")
-            elif file.filepath not in editable:
-                raise ValueError(f"{file.filepath} is not part of this change")
-            else:
+            if file.content is not None:
+                if file.filepath not in editable:
+                    raise ValueError(f"{file.filepath} is not part of this change")
                 fixed[file.filepath] = file.content
         deleted = [p for p, text in fixed.items() if text is None and p in known and known[p].kind == "test"]
         if deleted:
@@ -180,33 +228,62 @@ async def repair(
         if all(p in known and known[p].content == text for p, text in fixed.items()):
             raise ValueError("the returned files are identical to the current ones")
 
-    user = "\n\n".join(
-        [
-            requirements_text(spec),
-            _section("change", _files({p: f.content or "" for p, f in editable.items()})),
-            _section("failures", failures),
+    parts = [requirements_text(spec)]
+    if conversation:
+        parts.append(f"What the user asked for since then takes precedence:\n{_conversation(conversation)}")
+    parts += [_section("change", _files(editable)), _section("failures", failures)]
+    output = await llm.ask("Repair", prompts.REPAIR, "\n\n".join(parts), RepairOutput, check, toolbox)
+    return output.diagnosis, _merge(work, files, fixed)
+
+
+async def revise(
+    llm: LLMClient,
+    ticket: dict,
+    spec: RequirementSpec,
+    files: List[ResolvedFile],
+    tests: Optional[TestOutput],
+    conversation: List[dict],
+    work: Workspace,
+    budget: int,
+    toolbox: Optional[Toolbox],
+) -> Tuple[str, RequirementSpec, List[ResolvedFile], Optional[TestOutput]]:
+    """Act on the last message of `conversation`. Returns the answer and the updated results."""
+    result = (spec, files, tests)
+
+    def check(output: RevisionOutput) -> None:
+        nonlocal result
+        changed = _reported(work, output.files)
+        for file in output.files:
+            path = file.filepath
+            if file.content is not None:
+                if path not in changed and path not in work.files and work.exists(path) and work.read(path) is None:
+                    raise ValueError(f"{path} cannot be changed")
+                changed[path] = file.content
+        new_files = _merge(work, files, changed)
+        new_spec = spec
+        if output.requirements:
+            new_spec = RequirementSpec(**{**spec.model_dump(), "requirements": output.requirements})
+        written = [
+            TestFile(filepath=f.filepath, content=f.content) for f in new_files if f.kind == "test" and f.content
         ]
-    )
-    output = await llm.ask("Repair", prompts.REPAIR, user, RepairOutput, check, toolbox)
-    result = []
-    for path in dict.fromkeys([*known, *fixed]):
-        if path not in fixed:
-            result.append(known[path])
-            continue
-        content, original = fixed[path], work.original(path)
-        if content == original:
-            continue  # back to what the repository has
-        old = known.get(path) or ResolvedFile(
-            filepath=path,
-            action="modify",
-            kind="code",
-            original=original,
-            mode=work.base.mode(path) if original is not None else "100644",
-            purpose="Changed to fix a failed check",
-        )
-        action = "create" if original is None else "delete" if content is None else "modify"
-        result.append(finalize(old.model_copy(update={"content": content, "action": action})))
-    return output.diagnosis, result
+        cases = output.tests or (tests.tests if tests else [])
+        new_tests = None
+        if written and cases:
+            base = tests.model_dump() if tests else {"testing_framework": "", "framework_evidence": ""}
+            new_tests = TestOutput(**{**base, "files": written, "tests": cases})
+            coverage = check_coverage(new_spec, new_tests)
+            if coverage.status == "failed":
+                raise ValueError(f"{coverage.summary}. Return the complete list in `tests`")
+        result = (new_spec, new_files, new_tests)
+
+    current = {f.filepath: f.content if f.content is not None else "(deleted)" for f in files}
+    listed = [f"- {t.name}: {', '.join(t.covers_requirements)}" for t in tests.tests] if tests else []
+    parts = [ticket_text(ticket, None), requirements_text(spec), _section("change", _files(current))]
+    if listed:
+        parts.append("Tests of this change:\n" + "\n".join(listed))
+    parts += [repo_text(work.base, conversation[-1]["text"], budget // 2, toolbox), _conversation(conversation)]
+    output = await llm.ask("Reviser", prompts.REVISE, "\n\n".join(parts), RevisionOutput, check, toolbox)
+    return (output.reply, *result)
 
 
 def repair_guard(files: List[ResolvedFile]):

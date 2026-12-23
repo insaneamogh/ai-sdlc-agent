@@ -53,6 +53,18 @@ You are a test engineer. Write automated tests for the requirements against the 
 - If `run_tests` is available, run your tests. Fix mistakes in the tests. When a test is right and the code is
   wrong, keep the test failing: the next step fixes the code. Never bend a test to match a bug."""
 
+REVISE = f"""{SHARED}
+{READING}
+
+You already made a change and the user has read it. Now they reply. Do what the latest message asks, on top of the
+change as it is, and answer in `reply` in a few plain sentences.
+- With editing tools: make the edits, confirm with `check_code` and `run_tests`, and list the files you changed in
+  `files` without content. Otherwise return the complete new content of each file you change or add.
+- If the message is only a question, answer it and leave `files` empty.
+- Feedback from reviewers can be wrong. When you disagree with a point, leave the code and say why.
+- Keep tests in step with the behaviour. When you add, rename or remove test functions, return all of them in `tests`.
+- When the user changes what is required, return all requirements in `requirements`, keeping the ids of the others."""
+
 REPAIR = f"""{SHARED}
 {READING}
 

@@ -5,6 +5,8 @@ it, and its events can be replayed from the store at any time.
 """
 
 import asyncio
+import hashlib
+import json
 import uuid
 from pathlib import Path
 from typing import Any, AsyncIterator, Callable, Dict, List, Optional
@@ -16,10 +18,10 @@ from app.errors import ConflictError, NotFoundError, RateLimitedError, SDLCError
 from app.llm.client import LLMClient
 from app.llm.demo import DemoClient
 from app.llm.providers import Connection
-from app.orchestration.graph import STEPS, Pipeline
+from app.orchestration.graph import STEPS, Pipeline, waiting_for_approval
 from app.orchestration.store import RunStore, now
 from app.schemas.pipeline import ResolvedFile
-from app.services.github_service import GitHubService
+from app.services.github_service import GitHubService, parse_reference
 from app.utils.logger import logger
 
 FINAL_EVENTS = {"workflow_complete", "workflow_error"}
@@ -44,6 +46,8 @@ def _step_result(name: str, state: dict) -> Dict[str, Any]:
         return {"tests": len(state["test_output"]["tests"])}
     if name == "verify":
         return {"verdict": state["verification"]["verdict"]}
+    if name == "revise":
+        return {}
     if state.get("repair_error"):
         return {"error": state["repair_error"]}
     return {"files_changed": len(state["repairs"][-1]["files_changed"])}
@@ -95,6 +99,7 @@ class RunManager:
         pull_request: Optional[dict] = None,
         provider: Optional[str] = None,
         model: Optional[str] = None,
+        review: bool = False,
     ) -> dict:
         self._check_capacity(user)
         connection = self.accounts.connection(user, provider, model)
@@ -117,6 +122,8 @@ class RunManager:
                 "pull_request": pull_request,
                 "files": [],
                 "repairs": [],
+                "review": review and action != "analyze_requirements",
+                "conversation": [],
             },
         }
         self._launch(record, user, connection, resumed=False)
@@ -126,7 +133,32 @@ class RunManager:
         record = self.get(run_id, user)
         if record["status"] not in RESUMABLE:
             raise ConflictError(f"Run {run_id} is {record['status']}; only a run that stopped early can resume.")
-        if run_id in self._tasks:
+        return self._continue(record, user)
+
+    def approve(self, run_id: str, user: dict) -> dict:
+        """Go on from the requirements."""
+        record = self.get(run_id, user)
+        if record["status"] != "waiting":
+            raise ConflictError("This run is not waiting for approval.")
+        record["state"]["approved"] = True
+        return self._continue(record, user)
+
+    def reply(self, run_id: str, user: dict, message: str) -> dict:
+        """Tell the agent what to do differently, or ask it something."""
+        record = self.get(run_id, user)
+        if record["status"] not in ("completed", "waiting"):
+            raise ConflictError(f"This run is {record['status']}. You can reply once it has a result.")
+        if record["provider"] == "demo":
+            raise ConflictError("The demo plays fixed answers. Connect a model to reply.")
+        if run_id in self._publishing:
+            raise ConflictError("The pull request is being written. Try again in a moment.")
+        state = record["state"]
+        state["conversation"] = [*state.get("conversation", []), {"role": "user", "text": message}]
+        state["feedback"] = True
+        return self._continue(record, user)
+
+    def _continue(self, record: dict, user: dict) -> dict:
+        if record["id"] in self._tasks:
             raise ConflictError("This run is still stopping. Try again in a moment.")
         self._check_capacity(user)
         # Before there were accounts, "openai" meant the model configured in .env.
@@ -238,7 +270,7 @@ class RunManager:
                     result = _step_result(name, record["state"])
                     record["steps"][-1].update(status="completed", completed_at=now(), result=result)
                     self._emit(record, "node_complete", node=STEPS[name], result=result)
-            self._finish(record, "completed")
+            self._finish(record, "waiting" if waiting_for_approval(record["state"]) else "completed")
         except asyncio.CancelledError:
             self._stopped(record)
             raise
@@ -256,37 +288,70 @@ class RunManager:
     # -- publishing --------------------------------------------------------
 
     async def publish(self, run_id: str, user: dict) -> dict:
-        """Open a draft pull request with the run's files. Only ever called by a person's click."""
+        """Open a draft pull request with the run's files, or update it. Only ever called by a person's click."""
         record, settings = self.get(run_id, user), self.accounts.settings_for(user)
         if not settings.enable_pr_creation or not settings.github_token:
             raise ConflictError("Connect GitHub in Settings to create pull requests.")
         state, context = record["state"], record["state"].get("context") or {}
         verdict = (state.get("verification") or {}).get("verdict")
-        if record["pull_request_url"]:
-            raise ConflictError(f"This run already has a pull request: {record['pull_request_url']}")
+        url = record["pull_request_url"]
+        if url and not outdated(record):
+            raise ConflictError(f"The pull request already has this change: {url}")
         if record["status"] != "completed" or not state["files"] or not context.get("repo"):
             raise ConflictError("Only a completed run that changed files in a repository can become a pull request.")
         if verdict == "failed":
             raise ConflictError("Verification failed, so this change cannot be published.")
         if run_id in self._publishing:
-            raise ConflictError("A pull request for this run is already being created.")
+            raise ConflictError("A pull request for this run is already being written.")
         self._publishing.add(run_id)
         try:
             ticket = state["ticket"]
+            title = f"{ticket['ticket_id']}: {ticket['title']}"[:200]
+            change = (context["repo"], context["base_sha"], f"ai-sdlc/{run_id}")
+            files = [ResolvedFile(**f) for f in state["files"]]
             async with GitHubService(settings) as github:
-                record["pull_request_url"] = await github.create_pull_request(
-                    context["repo"],
-                    context["base_branch"],
-                    context["base_sha"],
-                    f"ai-sdlc/{run_id}",
-                    f"{ticket['ticket_id']}: {ticket['title']}"[:200],
-                    pull_request_body(record),
-                    [ResolvedFile(**f) for f in state["files"]],
-                )
+                if url:
+                    head = await github.update_branch(*change, record["published"]["head"], f"{title} (revised)", files)
+                else:
+                    record["pull_request_url"], head = await github.create_pull_request(
+                        *change, context["base_branch"], title, pull_request_body(record), files
+                    )
+            record["published"] = {"head": head, "files": _fingerprint(state["files"]), "at": now()}
             self.store.save(record)
         finally:
             self._publishing.discard(run_id)
         return record
+
+    async def feedback(self, run_id: str, user: dict) -> dict:
+        """Review comments and failed checks on the run's pull request since the last push."""
+        record = self.get(run_id, user)
+        if not record["pull_request_url"]:
+            raise ConflictError("This run has no pull request yet.")
+        repo, number = parse_reference(record["pull_request_url"])
+        async with GitHubService(self.accounts.settings_for(user)) as github:
+            return await github.get_feedback(repo, number, record.get("published", {}).get("at", ""))
+
+    async def address(self, run_id: str, user: dict, ids: List[str]) -> dict:
+        """Hand the chosen feedback to the agent. The result waits for another click to be pushed."""
+        items = [item for item in (await self.feedback(run_id, user))["items"] if item["id"] in ids]
+        if not items:
+            raise ConflictError("That feedback is no longer there. Check the pull request again.")
+        parts = ["Address this feedback on the pull request:"]
+        for item in items:
+            place = f" on {item['path']}" + (f" line {item['line']}" if item["line"] else "") if item["path"] else ""
+            parts.append(f"{item['author']}{place}:\n{item['text']}")
+        return self.reply(run_id, user, "\n\n".join(parts))
+
+
+def _fingerprint(files: List[dict]) -> str:
+    content = sorted((f["filepath"], f["mode"], f["content"]) for f in files)
+    return hashlib.sha256(json.dumps(content).encode()).hexdigest()
+
+
+def outdated(record: dict) -> bool:
+    """Whether the run has changes that its pull request does not have yet."""
+    published = record.get("published")
+    return bool(published and published["files"] != _fingerprint(record["state"]["files"]))
 
 
 def pull_request_body(record: dict) -> str:

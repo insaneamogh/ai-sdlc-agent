@@ -20,8 +20,10 @@ A run ends with a verdict you can rely on:
 
 ## Quick start
 
-You need Python 3.11+ and Node 20.19+. On Linux, also install [bubblewrap](https://github.com/containers/bubblewrap)
-(`apt install bubblewrap`), the sandbox that tests run in.
+You need Python 3.11+ and Node 20.19+. Tests run in a sandbox, so also set up one of these:
+
+- **macOS, or any system with Docker:** run `make sandbox` once, after `make install`. It builds the image tests run in.
+- **Linux:** `apt install bubblewrap`.
 
 ```bash
 git clone https://github.com/insaneamogh/ai-sdlc-agent.git
@@ -56,6 +58,8 @@ graph TD
     VERIFY -->|failed, attempts left| REPAIR[Repair]
     REPAIR --> VERIFY
     VERIFY --> REVIEW([Review, patch or draft PR])
+    REVIEW -->|you reply, or a reviewer does| REVISE[Revise]
+    REVISE --> VERIFY
 ```
 
 Each model-backed step is an agent loop. The model starts with an outline of the repository and the best matches for
@@ -80,6 +84,11 @@ the ticket, then calls tools on a private copy until it is done:
   completions. Options a model rejects are dropped, and a model without tool support gets whole files instead.
 - **Verification** is separate from the agent, so it cannot talk its way past it. Existing tests are run before and
   after the change, and only new failures count. The repair step may not edit existing tests.
+- **Your say.** Tick a box to approve or correct the requirements before any code is written. Reply to a finished run to
+  ask for a change or a reason; the result is verified again.
+- **Pull requests.** After opening a draft, **Check for feedback** collects failed checks and review comments from people
+  with write access. The agent works on the ones you pick, and you push the result with another click.
+- **Dependencies.** Packages the repository declares are installed before its tests run, and reused by later runs.
 - **Tracing.** Every model turn and tool call is stored with its input, output, tokens, cache use and time. Watch it
   live or open the timeline later.
 - **Tickets** come from Jira (Cloud or Data Center), a GitHub issue (`owner/repo#12`), a pull request, or are typed in.
@@ -107,6 +116,8 @@ People connect their own model, GitHub and Jira in **Settings**. The server itse
 | `COOKIE_SECURE` | `false` | Set to `true` behind HTTPS |
 | `APP_SECRET_KEY` | created in `DATA_DIR` | Encrypts stored keys. Losing or changing it means connecting again |
 | `RUN_GENERATED_TESTS` | `auto` | `auto`: only in a sandbox. `true`: without one too, for the owner. `false`: never |
+| `SANDBOX` | `auto` | `bubblewrap` or `docker`; `auto` prefers bubblewrap |
+| `INSTALL_DEPENDENCIES` | `true` | Install what a repository declares before running its tests |
 | `MAX_RUN_TOKENS` | `5000000` | Stops a run that uses more |
 | `OPENAI_*`, `GITHUB_TOKEN`, `JIRA_*` | | Credentials for the owner, instead of the Settings page |
 
@@ -118,12 +129,14 @@ People connect their own model, GitHub and Jira in **Settings**. The server itse
   credentials in `.env`, run tests without a sandbox, or connect servers on a private network.
 - **Tests are untrusted code.** In the sandbox they have no network and cannot see the app's files. With
   `RUN_GENERATED_TESTS=true` and no sandbox they have the app's user, files and network, so use that only with
-  repositories and tickets you trust. Docker blocks bubblewrap by default, so this also applies in the container.
+  repositories and tickets you trust. When the app itself runs in Docker it has no sandbox, so this applies there too.
+- **Installing dependencies runs no package code**: only Python wheels, npm packages without install scripts, and Go
+  modules, from their public registries. The code runs later, with the tests, in the sandbox.
 - **On the public internet**, put HTTPS in front, set `COOKIE_SECURE=true`, and block outgoing traffic to your internal
   network: custom server addresses are checked before each use, but DNS answers can change right after.
 - Pull requests are opened only when a person clicks the button, always as drafts, on a new branch.
-- Files that look like secrets (`.env`, private keys) are never sent to the model. Their contents elsewhere are not
-  detected, and traces contain the code the model read.
+- Files that look like secrets (`.env`, private keys) are never sent to the model. Common kinds of keys inside other files
+  are replaced by a placeholder in prompts and traces; passwords and unusual keys are not recognized.
 
 ## API
 
@@ -139,7 +152,11 @@ Interactive docs are at http://localhost:8001/docs. Requests need the session co
 | `GET /api/v1/runs/{id}/trace`, `/trace/{span}` | Model and tool calls, and one of them in full |
 | `GET /api/v1/runs/{id}/patch` | The change, for `git apply` |
 | `POST /api/v1/runs/{id}/cancel` | Stop a run |
-| `POST /api/v1/runs/{id}/pull-request` | Open a draft pull request |
+| `POST /api/v1/runs/{id}/approve` | Approve the requirements, for runs started with `review_requirements` |
+| `POST /api/v1/runs/{id}/reply` | Ask for a change, or ask a question |
+| `POST /api/v1/runs/{id}/pull-request` | Open a draft pull request, or push later changes to it |
+| `GET /api/v1/runs/{id}/pull-request/feedback` | New review comments and failed checks |
+| `POST /api/v1/runs/{id}/pull-request/address` | Let the agent work on chosen feedback |
 | `POST /api/v1/workflow/resume` | Resume a stopped, failed or interrupted run |
 | `POST /api/v1/analyze` | Start a run and wait for the result |
 
@@ -162,9 +179,9 @@ The tests use no network or credentials. They run the pipeline against local sta
 
 ## Limits
 
-- Tests run with the packages installed next to the app. If the target repository needs others, the verdict is
-  *unverified* and names the missing package.
-- Generated and existing tests run with pytest or `node:test`. Other languages get the code graph and syntax checks, but
+- Dependencies are read from the root of the repository. Private registries, git dependencies and Python packages without
+  a wheel are not installed; the verdict is then *unverified* and says why.
+- Tests run with pytest, `node:test`, Jest, Vitest or `go test`, without a network, database or browser. Other languages get the code graph and syntax checks, but
   their runs end *unverified*.
 - Links between symbols come from names and imports, not from a compiler. Uncertain ones are marked as likely.
 - Repositories over 100 MB compressed are refused.

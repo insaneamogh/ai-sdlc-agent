@@ -16,6 +16,7 @@ from app.config import Settings
 from app.errors import SDLCError
 from app.llm.backends import Conversation, Reply, ToolCall, ToolResult, make_backend
 from app.llm.providers import Connection
+from app.llm.redact import redact, refuse_marker
 from app.net import check_url
 from app.utils.logger import logger
 
@@ -71,6 +72,7 @@ class LLMClient:
         system = f"{system}\n\nYour final reply is one JSON object matching this JSON Schema:\n" + json.dumps(
             schema.model_json_schema()
         )
+        user = redact(user)
         conversation = Conversation(system, tools.definitions() if tools else [], json_only=True)
         self.backend.add_user(conversation, user)
         sent, turn, rejected, problem = user, 0, 0, ""
@@ -87,7 +89,9 @@ class LLMClient:
             try:
                 if reply.truncated:
                     raise ValueError("reply was cut off at the output limit; answer more briefly")
-                result = schema.model_validate(extract_json(reply.text))
+                answer = extract_json(reply.text)
+                refuse_marker(answer)
+                result = schema.model_validate(answer)
                 if check:
                     check(result)
                 return result
@@ -95,7 +99,8 @@ class LLMClient:
                 rejected += 1
                 problem = str(exc)
                 logger.warning(f"{agent}: reply {rejected}/{MAX_ATTEMPTS} rejected: {problem[:300]}")
-                sent = f"That reply was rejected:\n{problem[:4000]}\n\nFix this, then send the complete JSON object and nothing else."
+                fix = "Fix this, then send the complete JSON object and nothing else."
+                sent = redact(f"That reply was rejected:\n{problem[:4000]}\n\n{fix}")
                 self.backend.add_user(conversation, sent)
         raise SDLCError(f"{agent}: no usable reply after {MAX_ATTEMPTS} attempts. Last problem: {problem[:1000]}")
 
@@ -125,6 +130,7 @@ class LLMClient:
                 raise ValueError("there are no tools here; send the JSON object")
             if call.arguments is None:
                 raise ValueError("the arguments are not a valid JSON object")
+            refuse_marker(call.arguments)
             # In a thread: tools read files and start processes.
             result = ToolResult(call, await asyncio.to_thread(tools.run, call.name, call.arguments))
         except (ValidationError, ValueError) as exc:
@@ -132,6 +138,7 @@ class LLMClient:
         except Exception as exc:
             logger.exception(f"Tool {call.name} failed")
             result = ToolResult(call, f"Error: the tool failed ({type(exc).__name__}). Try another way.", True)
+        result.content = redact(result.content)
         self.on_span(
             {
                 "kind": "tool",

@@ -28,3 +28,5 @@ basedpyright==1.40.2
 
 # Runs the project's own tests and the tests the agent generates
 pytest==8.3.4
+# Reads the dependencies a repository declares
+packaging>=24

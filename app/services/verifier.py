@@ -13,12 +13,13 @@ from typing import Dict, List, Optional
 from app.codegraph.graph import CodeGraph, FactsCache
 from app.config import Settings
 from app.schemas.pipeline import Check, RequirementSpec, ResolvedFile, TestOutput, Verification
-from app.services.diagnostics import failures, missing_dependency, run_tests, syntax_error, test_commands
+from app.services.diagnostics import TestRun, failures, missing_dependency, run_tests, some_passed, syntax_error
 from app.services.repo_context import RepoSnapshot, is_test
 from app.services.sandbox import MAX_OUTPUT_CHARS, execution_mode, why_off
 from app.services.workspace import Workspace
 
 MAX_EXISTING_TESTS = 60
+UNSUPPORTED = "only pytest, node:test, Jest, Vitest and go test are supported"
 
 
 def check_syntax(files: List[ResolvedFile]) -> Check:
@@ -63,26 +64,36 @@ def _tail(output: str) -> str:
     return re.sub(r"\x1b\[[0-9;]*m", "", output)[-MAX_OUTPUT_CHARS:]
 
 
+WHERE = {"sandbox": "in a sandbox", "docker": "in a container", "host": "on this machine"}
+
+
+def _not_run(run: TestRun, workspace: Path) -> Optional[str]:
+    """Why a failed run says nothing about the change, if that is so."""
+    missing = missing_dependency(run.output, workspace)
+    if missing:
+        return ". ".join([f"dependency '{missing}' is not installed", *run.problems])
+    return ". ".join(run.problems) if run.problems and not some_passed(run.output) else None
+
+
 def check_tests(files: List[ResolvedFile], workspace: Path, mode: str, settings: Settings) -> Check:
-    tests = {f.filepath: f.content or "" for f in files if f.kind == "test"}
+    tests = {f.filepath: f.content for f in files if f.kind == "test" and f.content is not None}
     if not tests:
         return Check(name="tests", status="skipped", summary="No tests were generated for this run")
     if mode == "off":
         return Check(name="tests", status="skipped", summary=f"Not run: {why_off(settings)}")
-    if test_commands(tests)[1]:
-        return Check(name="tests", status="skipped", summary="Not run: only pytest and node:test are supported")
-    timeout = settings.test_timeout_seconds
-    passed, output, _ = run_tests(tests, workspace, mode, timeout)
-    if passed is None:
-        return Check(name="tests", status="failed", summary=f"Timed out after {timeout}s", output=_tail(output))
-    if passed:
-        where = "in a sandbox" if mode == "sandbox" else "on this machine"
-        return Check(name="tests", status="passed", summary=f"The generated tests pass ({where})", output=_tail(output))
-    missing = missing_dependency(output, workspace)
-    if missing:
-        summary = f"Could not run: dependency '{missing}' is not installed here"
-        return Check(name="tests", status="skipped", summary=summary, output=_tail(output))
-    return Check(name="tests", status="failed", summary="The generated tests fail", output=_tail(output))
+    run = run_tests(tests, workspace, mode, settings.test_timeout_seconds, settings)
+    output = _tail(run.output)
+    if run.unsupported:
+        summary = ". ".join([f"Not run: {UNSUPPORTED}", *run.problems])
+        return Check(name="tests", status="skipped", summary=summary, output=output)
+    if run.passed is None:
+        return Check(name="tests", status="failed", summary="Timed out", output=output)
+    if run.passed:
+        return Check(name="tests", status="passed", summary=f"The generated tests pass ({WHERE[mode]})", output=output)
+    reason = _not_run(run, workspace)
+    if reason:
+        return Check(name="tests", status="skipped", summary=f"Could not run: {reason}", output=output)
+    return Check(name="tests", status="failed", summary="The generated tests fail", output=output)
 
 
 def check_regressions(
@@ -100,38 +111,37 @@ def check_regressions(
     name = "existing_tests"
     if mode == "off":
         return Check(name=name, status="skipped", summary=f"Not run: {why_off(settings)}")
-    unsupported = test_commands(tests)[1]
     total = len(tests)
-    tests = dict([item for item in tests.items() if item[0] not in unsupported][:MAX_EXISTING_TESTS])
-    if not tests:
-        return Check(name=name, status="skipped", summary="Not run: only pytest and node:test are supported")
+    tests = dict(list(tests.items())[:MAX_EXISTING_TESTS])
     timeout = settings.test_timeout_seconds * 2
-    passed, output, _ = run_tests(tests, workspace, mode, timeout)
-    if passed is None:
-        return Check(name=name, status="skipped", summary=f"Did not finish in {timeout}s", output=_tail(output))
-    scope = (
-        f"{len(tests)} of {total} existing test files" if len(tests) < total else f"All {total} existing test file(s)"
-    )
-    if passed:
-        # Tests that were left out for lack of a runner stay unchecked, so say so and do not claim a pass.
-        status = "skipped" if unsupported else "passed"
-        return Check(name=name, status=status, summary=f"{scope} ran and pass", output=_tail(output))
+    run = run_tests(tests, workspace, mode, timeout, settings)
+    output = _tail(run.output)
+    if len(run.unsupported) == len(tests):
+        summary = ". ".join([f"Not run: {UNSUPPORTED}", *run.problems])
+        return Check(name=name, status="skipped", summary=summary)
+    if run.passed is None:
+        return Check(name=name, status="skipped", summary="Did not finish in time", output=output)
+    count = len(tests) - len(run.unsupported)
+    scope = f"{count} of {total} existing test files" if count < total else f"All {total} existing test file(s)"
+    if run.passed:
+        # Tests without a runner stay unchecked, so do not claim a pass.
+        status = "skipped" if run.unsupported else "passed"
+        return Check(name=name, status=status, summary=f"{scope} ran and pass", output=output)
     with tempfile.TemporaryDirectory(prefix="sdlc-before-") as folder:
         before = Path(folder).resolve()
         shutil.copytree(repo.root, before, dirs_exist_ok=True, symlinks=True)
-        old = {p: repo.read(p) or "" for p in tests}
-        done, baseline, _ = run_tests(old, before, mode, timeout)
-    broken = sorted(set(failures(output)) - set(failures(baseline)))
-    if broken and done is not None:
+        baseline = run_tests({p: repo.read(p) or "" for p in tests}, before, mode, timeout, settings)
+    broken = sorted(set(failures(run.output)) - set(failures(baseline.output)))
+    if broken and baseline.passed is not None:
         summary = f"{len(broken)} test(s) that passed before now fail: {', '.join(broken[:5])}"
-        return Check(name=name, status="failed", summary=summary, output=_tail(output))
-    ran = re.search(r"\b[1-9]\d* passed|^\s*ok \d+", output, re.MULTILINE)
-    missing = missing_dependency(output, workspace)
-    if ran and done is not None and failures(output) and not missing and not unsupported:
-        summary = f"{scope} ran. {len(failures(output))} fail, and did before the change too"
-        return Check(name=name, status="passed", summary=summary, output=_tail(output))
-    reason = f"dependency '{missing}' is not installed here" if missing else "the test suite does not run here"
-    return Check(name=name, status="skipped", summary=f"Could not be checked: {reason}", output=_tail(output))
+        return Check(name=name, status="failed", summary=summary, output=output)
+    reason = _not_run(run, workspace)
+    known = len(failures(run.output))
+    if known and baseline.passed is not None and some_passed(run.output) and not reason and not run.unsupported:
+        summary = f"{scope} ran. {known} fail, and did before the change too"
+        return Check(name=name, status="passed", summary=summary, output=output)
+    reason = reason or "the test suite does not run here"
+    return Check(name=name, status="skipped", summary=f"Could not be checked: {reason}", output=output)
 
 
 def describe_impact(work: Workspace, files: List[ResolvedFile], cache: Optional[FactsCache]) -> dict:

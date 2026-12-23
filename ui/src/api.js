@@ -54,6 +54,10 @@ export const startRun = (body) => post('/runs', body);
 export const cancelRun = (runId) => post(`/runs/${id(runId)}/cancel`);
 export const resumeRun = (runId) => post('/workflow/resume', { thread_id: runId });
 export const createPullRequest = (runId) => post(`/runs/${id(runId)}/pull-request`);
+export const approveRun = (runId) => post(`/runs/${id(runId)}/approve`);
+export const replyToRun = (runId, message) => post(`/runs/${id(runId)}/reply`, { message });
+export const getFeedback = (runId) => request(`/runs/${id(runId)}/pull-request/feedback`);
+export const addressFeedback = (runId, ids) => post(`/runs/${id(runId)}/pull-request/address`, { ids });
 export const patchUrl = (runId) => `${BASE}/runs/${id(runId)}/patch`;
 
 const EVENTS = ['workflow_start', 'node_start', 'node_complete', 'node_error', 'workflow_complete', 'workflow_error'];

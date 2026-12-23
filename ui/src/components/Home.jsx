@@ -129,6 +129,14 @@ export default function Home({ user, onOpen }) {
             </div>
           </fieldset>
 
+          {form.action !== 'analyze_requirements' && (
+            <label className="flex items-center gap-3 text-sm text-zinc-300 cursor-pointer">
+              <input type="checkbox" className="accent-orange-600" checked={Boolean(form.review_requirements)}
+                onChange={(e) => setForm({ ...form, review_requirements: e.target.checked })} />
+              Let me approve the requirements before any code is written
+            </label>
+          )}
+
           <div className="flex flex-wrap items-end gap-3">
             {!isDemo && (
               <div className="flex-1 min-w-[12rem]">

@@ -4,6 +4,7 @@ import base64
 import io
 import re
 import tarfile
+from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import quote
@@ -11,11 +12,13 @@ from urllib.parse import quote
 import httpx
 
 from app.config import Settings
-from app.errors import NotFoundError, SDLCError, UpstreamError
+from app.errors import ConflictError, NotFoundError, SDLCError, UpstreamError
 from app.schemas.pipeline import ResolvedFile
 
 MAX_ARCHIVE_BYTES = 100 * 1024 * 1024
 MAX_EXTRACTED_BYTES = 500 * 1024 * 1024
+TRUSTED = {"OWNER", "MEMBER", "COLLABORATOR"}
+MAX_FEEDBACK_CHARS = 6_000
 _NAME = r"[A-Za-z0-9_.-]+"
 
 
@@ -133,25 +136,105 @@ class GitHubService:
         buffer.seek(0)
         extract_archive(buffer, destination)
 
-    async def create_pull_request(
-        self, repo: str, base: str, base_sha: str, branch: str, title: str, body: str, files: List[ResolvedFile]
-    ) -> str:
-        """Commit `files` on a new branch and open a draft pull request. Returns its URL."""
+    async def _write(self, method: str, repo: str, path: str, payload: dict) -> dict:
+        return (await self._request(method, f"/repos/{repo}{path}", f"{repo}{path}", json=payload)).json()
 
-        async def post(path: str, payload: dict) -> dict:
-            return (await self._request("POST", f"/repos/{repo}{path}", f"{repo}{path}", json=payload)).json()
-
+    async def _commit(self, repo: str, base_sha: str, parent: str, message: str, files: List[ResolvedFile]) -> str:
+        """A commit with `files` applied to `base_sha`, whatever the parent contains."""
         commit = (await self._request("GET", f"/repos/{repo}/git/commits/{base_sha}", base_sha)).json()
         entries = []
         for file in files:
             entry: Dict[str, Any] = {"path": file.filepath, "mode": file.mode, "type": "blob"}
             entry.update({"sha": None} if file.action == "delete" else {"content": file.content})
             entries.append(entry)
-        tree = await post("/git/trees", {"base_tree": commit["tree"]["sha"], "tree": entries})
-        new_commit = await post("/git/commits", {"message": title, "tree": tree["sha"], "parents": [base_sha]})
-        await post("/git/refs", {"ref": f"refs/heads/{branch}", "sha": new_commit["sha"]})
-        pull = await post("/pulls", {"title": title, "body": body, "head": branch, "base": base, "draft": True})
-        return pull["html_url"]
+        tree = await self._write("POST", repo, "/git/trees", {"base_tree": commit["tree"]["sha"], "tree": entries})
+        payload = {"message": message, "tree": tree["sha"], "parents": [parent]}
+        return (await self._write("POST", repo, "/git/commits", payload))["sha"]
+
+    async def create_pull_request(
+        self, repo: str, base_sha: str, branch: str, base: str, title: str, body: str, files: List[ResolvedFile]
+    ) -> Tuple[str, str]:
+        """Commit `files` on a new branch and open a draft pull request. Returns (its URL, the commit)."""
+        commit = await self._commit(repo, base_sha, base_sha, title, files)
+        await self._write("POST", repo, "/git/refs", {"ref": f"refs/heads/{branch}", "sha": commit})
+        payload = {"title": title, "body": body, "head": branch, "base": base, "draft": True}
+        return (await self._write("POST", repo, "/pulls", payload))["html_url"], commit
+
+    async def update_branch(
+        self, repo: str, base_sha: str, branch: str, head: str, message: str, files: List[ResolvedFile]
+    ) -> str:
+        """Add a commit to `branch`, which must still be at `head`. Returns the commit."""
+        moved = (
+            f"Someone else changed the branch {branch}, so nothing was pushed. Download the patch and apply it there."
+        )
+        current = (await self._request("GET", f"/repos/{repo}/git/ref/heads/{branch}", branch)).json()["object"]["sha"]
+        if current != head:
+            raise ConflictError(moved)
+        commit = await self._commit(repo, base_sha, head, message, files)
+        await self._write("PATCH", repo, f"/git/refs/heads/{branch}", {"sha": commit, "force": False})
+        return commit
+
+    async def get_feedback(self, repo: str, number: int, since: str) -> Dict[str, Any]:
+        """What reviewers with write access wrote after `since`, and the failed checks of the latest commit."""
+
+        async def fetch(path: str) -> Any:
+            return (
+                await self._request("GET", f"/repos/{repo}{path}", f"{repo}{path}", params={"per_page": 100})
+            ).json()
+
+        pull = await fetch(f"/pulls/{number}")
+        items, ignored = [], 0
+        after = datetime.fromisoformat(since) if since else None
+        for path in (f"/pulls/{number}/reviews", f"/pulls/{number}/comments", f"/issues/{number}/comments"):
+            for entry in await fetch(path):
+                written = entry.get("submitted_at") or entry.get("created_at")
+                if not (entry.get("body") or "").strip() or not written:
+                    continue
+                if after and datetime.fromisoformat(written.replace("Z", "+00:00")) < after:
+                    continue
+                if entry.get("author_association") not in TRUSTED:
+                    ignored += 1  # on a public repository anyone can write instructions here
+                    continue
+                item = {"id": f"{path.rsplit('/', 1)[-1]}-{path.split('/')[1]}-{entry['id']}", "kind": "comment"}
+                item.update(author=entry["user"]["login"], text=entry["body"][:MAX_FEEDBACK_CHARS])
+                line = entry.get("line") or entry.get("original_line")
+                items.append({**item, "path": entry.get("path"), "line": line, "url": entry.get("html_url")})
+        pending, checks_read = 0, True
+        try:
+            checks = (await fetch(f"/commits/{pull['head']['sha']}/check-runs"))["check_runs"]
+        except SDLCError:  # a token without access to checks
+            checks, checks_read = [], False
+        for check in checks:
+            pending += check["status"] != "completed"
+            if check.get("conclusion") in ("failure", "timed_out"):
+                output = check.get("output") or {}
+                text = "\n".join(part for part in (output.get("title"), output.get("summary")) if part)
+                log = await self._job_log(repo, check)
+                item = {"id": f"check-{check['id']}", "kind": "check", "author": f"Failed check {check['name']}"}
+                item["text"] = f"{text}\n{log}".strip()[-MAX_FEEDBACK_CHARS:] or "No details"
+                items.append({**item, "path": None, "line": None, "url": check.get("html_url")})
+        state = "merged" if pull.get("merged") else pull["state"]
+        return {
+            "state": state,
+            "items": items,
+            "ignored": ignored,
+            "checks": len(checks),
+            "pending_checks": pending,
+            "checks_read": checks_read,
+        }
+
+    async def _job_log(self, repo: str, check: dict) -> str:
+        """The end of a GitHub Actions log. For Actions, a check has the id of its job."""
+        if (check.get("app") or {}).get("slug") != "github-actions":
+            return ""
+        try:
+            response = await self._request("GET", f"/repos/{repo}/actions/jobs/{check['id']}/logs", "the log")
+        except SDLCError:
+            return ""
+        lines = [re.sub(r"^\S+Z |\x1b\[[0-9;]*m", "", line) for line in response.text.splitlines()]
+        errors = [i for i, line in enumerate(lines) if "##[error]" in line]
+        end = errors[0] + 1 if errors else len(lines)  # cleanup steps follow the error
+        return "\n".join(lines[max(0, end - 80) : end])
 
 
 def extract_archive(buffer: io.BytesIO, destination: Path) -> None:

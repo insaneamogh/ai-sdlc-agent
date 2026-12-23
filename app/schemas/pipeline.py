@@ -117,6 +117,15 @@ class RepairOutput(BaseModel):
     files: List[TestFile] = Field(min_length=1)
 
 
+class RevisionOutput(BaseModel):
+    reply: str = Field(min_length=1, description="Answer to the user: what you changed and why, or the answer")
+    files: List[TestFile] = Field([], description="Every file you changed. Empty if nothing had to change")
+    tests: List[TestCase] = Field([], description="Only when test functions changed: the complete new list")
+    requirements: List[Requirement] = Field(
+        [], description="Only when the user changed what is required: the complete new list"
+    )
+
+
 class ResolvedFile(BaseModel):
     """A change after it was applied to the real file, with a computed diff."""
 

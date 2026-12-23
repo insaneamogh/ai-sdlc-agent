@@ -42,6 +42,7 @@ export const Field = ({ label, hint, children }) => (
 
 const STATES = {
   running: ['Running', Loader2, 'bg-orange-950/70 text-orange-300 border-orange-800'],
+  waiting: ['Needs approval', PauseCircle, 'bg-orange-950/70 text-orange-300 border-orange-800'],
   verified: ['Verified', CheckCircle2, 'bg-emerald-950/70 text-emerald-300 border-emerald-800'],
   unverified: ['Unverified', HelpCircle, 'bg-yellow-950/70 text-yellow-300 border-yellow-800'],
   rejected: ['Verification failed', XCircle, 'bg-red-950/70 text-red-300 border-red-800'],

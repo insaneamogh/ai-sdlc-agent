@@ -51,6 +51,12 @@ class Settings(BaseSettings):
     # machine when there is no sandbox (owner only). false: never.
     run_generated_tests: str = Field("auto", pattern="^(auto|true|false)$")
     test_timeout_seconds: int = 60
+    # auto: bubblewrap if it works here, else Docker if `make sandbox` was run.
+    sandbox: str = Field("auto", pattern="^(auto|bubblewrap|docker)$")
+    sandbox_image: str = "ai-sdlc-sandbox"
+    # Install the packages a repository declares before running its tests.
+    install_dependencies: bool = True
+    install_timeout_seconds: int = 600
     max_repair_attempts: int = 2
 
     # Lets a user turn a finished run into a draft pull request.
@@ -60,7 +66,7 @@ class Settings(BaseSettings):
     debug: bool = False
     log_level: str = "INFO"
     api_title: str = "AI SDLC Agent"
-    api_version: str = "2.0.0"
+    api_version: str = "2.1.0"
     cors_origins: str = "http://localhost:5000,http://127.0.0.1:5000"
 
     # Set per user, never from the environment (see Accounts.settings_for).

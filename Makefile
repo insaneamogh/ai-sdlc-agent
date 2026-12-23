@@ -1,4 +1,4 @@
-.PHONY: install dev build start test
+.PHONY: install dev build start test sandbox
 
 install:
 	python3 -m venv .venv
@@ -22,3 +22,7 @@ start: build
 test:
 	.venv/bin/python -m pytest -q
 	cd ui && npm run build
+
+# The image that tests run in when bubblewrap is not available, such as on a Mac
+sandbox:
+	docker build -t ai-sdlc-sandbox - < sandbox.Dockerfile

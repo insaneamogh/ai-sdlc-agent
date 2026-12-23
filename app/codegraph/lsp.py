@@ -44,7 +44,7 @@ class _Session:
     def __init__(self, command: List[str], root: Path, mode: str):
         self.root = root
         self.process = sandbox.start(
-            command, root, mode, writable=False,
+            command, root, "sandbox" if mode == "sandbox" else "host", writable=False,
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
         )  # fmt: skip
         self.messages: queue.Queue = queue.Queue()

@@ -27,6 +27,7 @@ def isolated_settings(monkeypatch, tmp_path):
     for name in Settings.model_fields:
         monkeypatch.delenv(name.upper(), raising=False)
     monkeypatch.setenv("DATA_DIR", str(tmp_path / "data"))
+    monkeypatch.setenv("SANDBOX", "bubblewrap")  # not a container image that happens to be here
     monkeypatch.setenv("GITHUB_API_URL", "http://127.0.0.1:9")  # never the real one
     get_settings.cache_clear()
     yield
@@ -70,7 +71,7 @@ class FakeServer:
                 self.end_headers()
                 self.wfile.write(data)
 
-            do_GET = do_POST = _serve
+            do_GET = do_POST = do_PATCH = _serve
 
             def log_message(self, *args):
                 pass

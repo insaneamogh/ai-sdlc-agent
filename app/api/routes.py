@@ -12,7 +12,7 @@ from app.api.auth import current_user, user_settings
 from app.config import Settings
 from app.errors import ConflictError, NotFoundError, SDLCError
 from app.orchestration.graph import mermaid
-from app.orchestration.runner import FINAL_EVENTS, RunManager
+from app.orchestration.runner import FINAL_EVENTS, RunManager, outdated
 from app.schemas.pipeline import ActionType
 from app.services.github_service import GitHubService, parse_reference, parse_repo
 from app.services.jira_service import JiraService
@@ -34,6 +34,8 @@ class AnalyzeRequest(BaseModel):
     github_pr: Optional[str] = Field(None, max_length=300, examples=["https://github.com/owner/repo/pull/42"])
     provider: Optional[str] = Field(None, max_length=50, description="A connected provider; your default if empty")
     model: Optional[str] = Field(None, max_length=200, description="Another model of that provider")
+
+    review_requirements: bool = Field(False, description="Wait for approval before writing code")
 
     @model_validator(mode="after")
     def _has_a_source(self):
@@ -64,6 +66,14 @@ class GitHubFileRequest(BaseModel):
     path: str
 
 
+class ReplyRequest(BaseModel):
+    message: str = Field(min_length=1, max_length=20_000)
+
+
+class AddressRequest(BaseModel):
+    ids: List[str] = Field(min_length=1, max_length=200)
+
+
 class ResumeRequest(BaseModel):
     thread_id: str
 
@@ -91,7 +101,9 @@ async def start_run(request: Request, user: dict, body: AnalyzeRequest) -> dict:
         ticket = manual_ticket(f"PR-{pull_request['number']}", pull_request["title"], pull_request["description"], None)
     if body.action == ActionType.GENERATE_TESTS and not repo:
         raise SDLCError("Generating tests on their own needs a repository whose code they test.")
-    return manager(request).start(user, ticket, body.action.value, repo, pull_request, body.provider, body.model)
+    return manager(request).start(
+        user, ticket, body.action.value, repo, pull_request, body.provider, body.model, body.review_requirements
+    )
 
 
 def _duration_ms(step: dict) -> Optional[int]:
@@ -137,7 +149,9 @@ def present(record: dict) -> Dict[str, Any]:
         "repairs": state["repairs"],
         "repair_error": state.get("repair_error"),
         "usage": record.get("usage", {}),
+        "conversation": state.get("conversation", []),
         "pull_request_url": record["pull_request_url"],
+        "pull_request_outdated": outdated(record),
     }
 
 
@@ -260,8 +274,32 @@ async def get_span(run_id: str, span_id: int, request: Request, user: dict = Dep
 
 @router.post("/runs/{run_id}/pull-request")
 async def create_pull_request(run_id: str, request: Request, user: dict = Depends(current_user)):
-    """Open a draft pull request with the run's changes."""
+    """Open a draft pull request with the run's changes, or push later changes to it."""
     return {"url": (await manager(request).publish(run_id, user))["pull_request_url"]}
+
+
+@router.get("/runs/{run_id}/pull-request/feedback")
+async def get_feedback(run_id: str, request: Request, user: dict = Depends(current_user)):
+    """New review comments and failed checks on the run's pull request."""
+    return await manager(request).feedback(run_id, user)
+
+
+@router.post("/runs/{run_id}/pull-request/address", status_code=202)
+async def address_feedback(run_id: str, body: AddressRequest, request: Request, user: dict = Depends(current_user)):
+    """Let the agent work on the chosen feedback. Nothing is pushed until /pull-request is called again."""
+    return present(await manager(request).address(run_id, user, body.ids))
+
+
+@router.post("/runs/{run_id}/approve", status_code=202)
+async def approve(run_id: str, request: Request, user: dict = Depends(current_user)):
+    """Approve the requirements of a waiting run, so that it writes the code."""
+    return present(manager(request).approve(run_id, user))
+
+
+@router.post("/runs/{run_id}/reply", status_code=202)
+async def reply(run_id: str, body: ReplyRequest, request: Request, user: dict = Depends(current_user)):
+    """Ask for something different, or ask a question, about a finished or waiting run."""
+    return present(manager(request).reply(run_id, user, body.message))
 
 
 @router.get("/workflow/diagram")
@@ -277,6 +315,7 @@ async def list_agents():
             {"name": "CodeGenerator", "description": "Implements the requirements as edits to the repository"},
             {"name": "TestGenerator", "description": "Writes tests traced to the requirements"},
             {"name": "Verifier", "description": "Checks syntax, requirement coverage, new and existing tests"},
+            {"name": "Reviser", "description": "Changes the result after a reply or a review"},
             {"name": "Repair", "description": "Fixes changes that failed verification"},
         ]
     }

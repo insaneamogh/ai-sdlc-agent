@@ -164,7 +164,7 @@ def test_hanging_tests_are_stopped(monkeypatch):
 
 
 def test_unsupported_language_is_unverified(monkeypatch):
-    assert run_verify(monkeypatch, "func test_x() {}", path="x_test.go")[0] == "unverified"
+    assert run_verify(monkeypatch, "class XTest { void test_x() {} }", path="XTest.java")[0] == "unverified"
 
 
 def test_commands_do_not_see_credentials(monkeypatch, tmp_path):
