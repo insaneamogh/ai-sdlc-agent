@@ -71,7 +71,7 @@ class RateLimiter:
             del self._counts[client]
 '''
 
-_TESTS = '''from rate_limiter import LIMITS, WINDOW_SECONDS, RateLimiter
+_TESTS = """from rate_limiter import LIMITS, WINDOW_SECONDS, RateLimiter
 
 
 class Clock:
@@ -123,7 +123,7 @@ def test_budget_returns_in_the_next_window():
     assert (blocked.status, blocked.headers["Retry-After"]) == (429, "5")
     clock.now = WINDOW_SECONDS
     assert limiter.check("1.1.1.1").allowed
-'''
+"""
 
 
 def _requirement(id: str, type: str, description: str, priority: str, accept: list, edge: list = ()) -> dict:
@@ -184,21 +184,27 @@ _ANSWERS = {
 
 
 class DemoClient:
-    def __init__(self, on_call: Callable[[dict], None]):
-        self.on_call = on_call
+    def __init__(self, on_span: Callable[[dict], None]):
+        self.on_span = on_span
 
     async def close(self) -> None:
         pass
 
-    async def ask(self, agent: str, system: str, user: str, schema: Type[BaseModel], check: Optional[Callable] = None):
+    async def ask(
+        self, agent: str, system: str, user: str, schema: Type[BaseModel], check: Optional[Callable] = None, tools=None
+    ):
         if schema is RequirementSpec and not re.search(rf"<ticket>\n{DEMO_TICKET}:", user):
             raise SDLCError(
-                f"Demo mode only answers sample ticket {DEMO_TICKET}. Set OPENAI_API_KEY (or OPENAI_BASE_URL) for your own."
+                f"Demo mode only answers sample ticket {DEMO_TICKET}. Connect a model in Settings to run your own."
             )
         result = schema.model_validate(_ANSWERS[schema])
         if check:
             check(result)
-        self.on_call(
-            {"agent": agent, "attempt": 1, "model": "demo", "input_tokens": 0, "output_tokens": 0, "latency_ms": 0}
-        )
+        self.on_span(
+            {
+                "kind": "model", "name": agent, "attempt": 1, "model": "demo", "latency_ms": 0, "failed": False,
+                "input_tokens": 0, "cached_tokens": 0, "output_tokens": 0,
+                "input": f"{system}\n\n{user}", "output": result.model_dump_json(indent=2),
+            }
+        )  # fmt: skip
         return result

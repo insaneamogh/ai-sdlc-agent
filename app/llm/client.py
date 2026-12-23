@@ -1,28 +1,26 @@
-"""Model access.
+"""The agent loop: ask a model, run the tools it calls, and accept only a valid final answer.
 
-One client for any OpenAI-compatible endpoint. It adapts when a server rejects an
-optional parameter, turns malformed JSON or schema violations into a follow-up
-message the model can act on, and records every call (tokens and latency).
+Malformed answers go back to the model with the reason. Every model call and tool call is
+recorded with what went in, what came out, tokens and time.
 """
 
+import asyncio
 import json
 import re
 import time
-from typing import Callable, Dict, List, Optional, Type, TypeVar
+from typing import Callable, List, Optional, Type, TypeVar
 
-import openai
 from pydantic import BaseModel, ValidationError
 
 from app.config import Settings
-from app.errors import SDLCError, UpstreamError
+from app.errors import SDLCError
+from app.llm.backends import Conversation, Reply, ToolCall, ToolResult, make_backend
+from app.llm.providers import Connection
+from app.net import check_url
 from app.utils.logger import logger
 
 T = TypeVar("T", bound=BaseModel)
 MAX_ATTEMPTS = 3
-
-
-class ContextTooLongError(UpstreamError):
-    """The prompt does not fit the model's context window."""
 
 
 def extract_json(text: str) -> dict:
@@ -42,30 +40,20 @@ def extract_json(text: str) -> dict:
     raise ValueError(f"reply is not a valid JSON object: {error or 'no object found'}")
 
 
+def describe_calls(reply: Reply) -> str:
+    calls = "\n".join(f"→ {c.name}({json.dumps(c.arguments, ensure_ascii=False)})" for c in reply.calls)
+    return "\n\n".join(part for part in (reply.text, calls) if part)
+
+
 class LLMClient:
-    def __init__(
-        self,
-        settings: Settings,
-        model: Optional[str] = None,
-        on_call: Optional[Callable[[dict], None]] = None,
-    ):
-        self.model = model or settings.openai_model
-        self.max_output_tokens = settings.llm_max_output_tokens
-        self.on_call = on_call or (lambda call: None)
-        self._options: Dict[str, object] = {
-            "temperature": 0,
-            "response_format": {"type": "json_object"},
-            "max_completion_tokens": self.max_output_tokens,
-        }
-        self._client = openai.AsyncOpenAI(
-            api_key=settings.openai_api_key or "not-needed",
-            base_url=settings.openai_base_url or None,
-            timeout=settings.llm_timeout_seconds,
-            max_retries=2,
-        )
+    def __init__(self, connection: Connection, settings: Settings, on_span: Optional[Callable[[dict], None]] = None):
+        self.connection, self.settings = connection, settings
+        self.on_span = on_span or (lambda span: None)
+        self.tokens = 0
+        self.backend = make_backend(connection, settings.llm_timeout_seconds, settings.llm_max_output_tokens)
 
     async def close(self) -> None:
-        await self._client.close()
+        await self.backend.close()
 
     async def ask(
         self,
@@ -74,79 +62,118 @@ class LLMClient:
         user: str,
         schema: Type[T],
         check: Optional[Callable[[T], None]] = None,
+        tools=None,
     ) -> T:
-        """Ask for `schema`. `check` may raise ValueError to reject a valid-looking reply."""
-        system = f"{system}\n\nReply with one JSON object matching this JSON Schema:\n" + json.dumps(
+        """Work until the model answers with a valid `schema`. `check` may raise ValueError to reject one.
+
+        `tools` is an app.agents.tools.Toolbox, or None for a single question.
+        """
+        system = f"{system}\n\nYour final reply is one JSON object matching this JSON Schema:\n" + json.dumps(
             schema.model_json_schema()
         )
-        messages = [{"role": "system", "content": system}, {"role": "user", "content": user}]
-        problem = ""
-        for attempt in range(1, MAX_ATTEMPTS + 1):
-            text, truncated = await self._complete(agent, attempt, messages)
+        conversation = Conversation(system, tools.definitions() if tools else [], json_only=True)
+        self.backend.add_user(conversation, user)
+        sent, turn, rejected, problem = user, 0, 0, ""
+        while rejected < MAX_ATTEMPTS:
+            turn += 1
+            reply = await self._send(agent, turn, conversation, system if turn == 1 else "", sent)
+            if reply.calls:
+                results = await self._run_tools(reply, tools, turn)
+                self.backend.add_results(conversation, results)
+                sent = "\n\n".join(f"[{r.call.name}]\n{r.content}" for r in results)
+                if turn > self.settings.max_agent_turns + MAX_ATTEMPTS:
+                    raise SDLCError(f"{agent}: stopped after {turn} turns without a final answer.")
+                continue
             try:
-                if truncated:
-                    raise ValueError(
-                        f"reply was cut off at {self.max_output_tokens} output tokens; answer more briefly"
-                    )
-                result = schema.model_validate(extract_json(text))
+                if reply.truncated:
+                    raise ValueError("reply was cut off at the output limit; answer more briefly")
+                result = schema.model_validate(extract_json(reply.text))
                 if check:
                     check(result)
                 return result
             except (ValidationError, ValueError) as exc:
+                rejected += 1
                 problem = str(exc)
-                logger.warning(f"{agent}: reply {attempt}/{MAX_ATTEMPTS} rejected: {problem[:300]}")
-                messages = messages[:2] + [
-                    {"role": "assistant", "content": text or "(empty)"},
-                    {
-                        "role": "user",
-                        "content": f"That reply was rejected:\n{problem[:4000]}\n\n"
-                        "Send the complete corrected JSON object and nothing else.",
-                    },
-                ]
+                logger.warning(f"{agent}: reply {rejected}/{MAX_ATTEMPTS} rejected: {problem[:300]}")
+                sent = f"That reply was rejected:\n{problem[:4000]}\n\nFix this, then send the complete JSON object and nothing else."
+                self.backend.add_user(conversation, sent)
         raise SDLCError(f"{agent}: no usable reply after {MAX_ATTEMPTS} attempts. Last problem: {problem[:1000]}")
 
-    async def _complete(self, agent: str, attempt: int, messages: List[dict]):
+    async def _run_tools(self, reply: Reply, tools, turn: int) -> List[ToolResult]:
+        """Every call gets an answer, in order: a missing one would make the conversation invalid."""
+        results = []
+        left = self.settings.max_agent_turns - turn
+        for call in reply.calls:
+            if reply.truncated:
+                results.append(
+                    ToolResult(call, "Not run: your reply was cut off at the output limit. Make smaller calls.", True)
+                )
+            elif left < 0:
+                results.append(ToolResult(call, "Not run: no turns are left. Send the final JSON object now.", True))
+            else:
+                results.append(await self._run_tool(call, tools))
+        if 0 <= left <= 3:
+            results[
+                -1
+            ].content += f"\n\n[{left} more turns with tools. Finish the work, then send the final JSON object.]"
+        return results
+
+    async def _run_tool(self, call: ToolCall, tools) -> ToolResult:
         started = time.monotonic()
         try:
-            response = await self._create(messages)
-        except openai.AuthenticationError as exc:
-            raise UpstreamError("The model provider rejected the API key. Check OPENAI_API_KEY.") from exc
-        except openai.NotFoundError as exc:
-            raise UpstreamError(f"The model provider does not know model '{self.model}'.") from exc
-        except openai.APIError as exc:
-            raise UpstreamError(f"Model request failed: {exc}") from exc
-        if not response.choices:
-            raise UpstreamError("The model provider returned no choices.")
-        choice, usage = response.choices[0], response.usage
-        self.on_call(
+            if tools is None:
+                raise ValueError("there are no tools here; send the JSON object")
+            if call.arguments is None:
+                raise ValueError("the arguments are not a valid JSON object")
+            # In a thread: tools read files and start processes.
+            result = ToolResult(call, await asyncio.to_thread(tools.run, call.name, call.arguments))
+        except (ValidationError, ValueError) as exc:
+            result = ToolResult(call, f"Error: {exc}"[:4000], True)
+        except Exception as exc:
+            logger.exception(f"Tool {call.name} failed")
+            result = ToolResult(call, f"Error: the tool failed ({type(exc).__name__}). Try another way.", True)
+        self.on_span(
             {
-                "agent": agent,
-                "attempt": attempt,
-                "model": response.model or self.model,
-                "input_tokens": usage.prompt_tokens if usage else None,
-                "output_tokens": usage.completion_tokens if usage else None,
+                "kind": "tool",
+                "name": call.name,
                 "latency_ms": round((time.monotonic() - started) * 1000),
+                "failed": result.failed,
+                "detail": next((v[:120] for v in (call.arguments or {}).values() if isinstance(v, str)), ""),
+                "input": json.dumps(call.arguments, indent=2, ensure_ascii=False),
+                "output": result.content,
             }
         )
-        if choice.message.refusal:
-            raise UpstreamError(f"The model declined the request: {choice.message.refusal}")
-        return choice.message.content or "", choice.finish_reason == "length"
+        return result
 
-    async def _create(self, messages: List[dict]):
-        """Send the request, dropping optional parameters this model or server rejects."""
-        while True:
-            try:
-                return await self._client.chat.completions.create(
-                    model=self.model, messages=messages, **self._options
-                )
-            except (openai.BadRequestError, openai.UnprocessableEntityError) as exc:
-                message = str(exc)
-                if "context_length" in message or "context length" in message or "context window" in message:
-                    raise ContextTooLongError("The prompt does not fit this model's context window.") from exc
-                rejected = next((name for name in self._options if name in message), None)
-                if rejected is None:
-                    raise
-                value = self._options.pop(rejected)
-                if rejected == "max_completion_tokens":
-                    self._options["max_tokens"] = value  # the older name
-                logger.info(f"{self.model} rejected '{rejected}', retrying without it")
+    async def _send(self, agent: str, turn: int, conversation: Conversation, system: str, sent: str) -> Reply:
+        if self.tokens > self.settings.max_run_tokens:
+            raise SDLCError(
+                f"This run used {self.tokens:,} tokens, more than its limit of {self.settings.max_run_tokens:,}. "
+                "Raise MAX_RUN_TOKENS or make the ticket smaller."
+            )
+        if self.connection.provider == "custom":  # checked at every use: names can change where they point
+            await check_url(self.connection.base_url, self.connection.allow_private)
+        started = time.monotonic()
+        span = {"kind": "model", "name": agent, "attempt": turn, "model": self.connection.model}
+        prompt = f"{system}\n\n{'─' * 40}\n\n{sent}" if system else sent
+        try:
+            reply = await self.backend.send(conversation)
+        except SDLCError as exc:
+            latency = round((time.monotonic() - started) * 1000)
+            self.on_span({**span, "latency_ms": latency, "failed": True, "input": prompt, "output": str(exc)})
+            raise
+        self.tokens += (reply.input_tokens or 0) + (reply.output_tokens or 0)
+        self.on_span(
+            {
+                **span,
+                "model": reply.model,
+                "input_tokens": reply.input_tokens,
+                "cached_tokens": reply.cached_tokens,
+                "output_tokens": reply.output_tokens,
+                "latency_ms": round((time.monotonic() - started) * 1000),
+                "failed": False,
+                "input": prompt,
+                "output": describe_calls(reply),
+            }
+        )
+        return reply

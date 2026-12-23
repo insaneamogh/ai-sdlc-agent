@@ -13,13 +13,16 @@ from typing import Any, Callable, Dict, List, Optional, TypedDict
 from langgraph.graph import END, START, StateGraph
 
 from app.agents import agents
+from app.agents.tools import Toolbox
+from app.codegraph.graph import CodeGraph, FactsCache
 from app.config import Settings
 from app.errors import SDLCError
-from app.llm.client import ContextTooLongError
+from app.llm.backends import ContextTooLongError, ToolsUnsupportedError
 from app.schemas.pipeline import RequirementSpec, ResolvedFile, TestOutput, Verification
 from app.services.github_service import GitHubService
 from app.services.repo_context import RepoSnapshot
 from app.services.verifier import verify
+from app.services.workspace import Workspace
 from app.utils.logger import logger
 
 STEPS = {
@@ -74,11 +77,19 @@ def next_step(state: RunState, max_repairs: int) -> str:
 class Pipeline:
     """One execution of the graph. Holds the repository snapshot while it runs."""
 
-    def __init__(self, settings: Settings, llm: Any, github: Callable[[], GitHubService] = GitHubService):
-        self.settings, self.llm, self._github = settings, llm, github
+    def __init__(
+        self,
+        settings: Settings,
+        llm: Any,
+        cache: Optional[FactsCache] = None,
+        demo: bool = False,
+        github: Callable[[Settings], GitHubService] = GitHubService,
+    ):
+        self.settings, self.llm, self.cache, self.demo, self._github = settings, llm, cache, demo, github
         self._folder: Optional[Path] = None
         self._repo: Optional[RepoSnapshot] = None
         self._budget = settings.max_context_chars
+        self._use_tools = not demo
         graph = StateGraph(RunState)
         route = lambda state: next_step(state, settings.max_repair_attempts)  # noqa: E731
         targets = [*STEPS, END]
@@ -100,58 +111,90 @@ class Pipeline:
             return None
         if not self._repo:
             self._folder = Path(tempfile.mkdtemp(prefix="sdlc-repo-"))
-            async with self._github() as github:
+            async with self._github(self.settings) as github:
                 await github.download(context["repo"], context["base_sha"], self._folder)
             self._repo = RepoSnapshot(self._folder)
         return self._repo
 
-    async def _fit(self, call: Callable):
-        """Run an agent call, halving the repository context when the model cannot hold it."""
+    async def _agent(
+        self,
+        state: RunState,
+        files: List[ResolvedFile],
+        call: Callable,
+        writes: bool = True,
+        guard: Optional[Callable] = None,
+    ):
+        """Run `call(workspace, budget, toolbox)` in a fresh working copy.
+
+        Starts over without tools when the model has none, and with less context when it cannot hold it.
+        """
+        repo = await self._snapshot(state)
         while True:
+            work = await asyncio.to_thread(Workspace, repo, files)
             try:
-                return await call(self._budget)
+                toolbox = None
+                if self._use_tools:
+                    share = self._budget / self.settings.max_context_chars
+                    limits = {"max_tool_chars": int(self.settings.max_tool_chars * share)}
+                    settings = self.settings.model_copy(update=limits)
+                    toolbox = Toolbox(work, settings, self.cache, writes, guard and guard(work))
+                    await asyncio.to_thread(getattr, toolbox, "graph")  # indexing would block other runs
+                return await call(work, self._budget, toolbox)
+            except ToolsUnsupportedError as exc:
+                self._use_tools = False
+                logger.info(f"{exc} Continuing without them")
             except ContextTooLongError:
                 if self._budget // 2 < MIN_CONTEXT_CHARS:
                     raise
                 self._budget //= 2
                 logger.info(f"Prompt too long, retrying with {self._budget} characters of context")
+            finally:
+                await asyncio.to_thread(work.close)
 
     async def _load_context(self, state: RunState) -> Dict[str, Any]:
         repo = state.get("github_repo")
-        context = {"repo": repo, "base_branch": None, "base_sha": None, "file_count": 0}
+        context = {"repo": repo, "base_branch": None, "base_sha": None, "file_count": 0, "graph": None}
         if repo:
-            async with self._github() as github:
+            async with self._github(self.settings) as github:
                 context["base_branch"] = await github.default_branch(repo)
                 context["base_sha"] = await github.resolve_commit(repo, context["base_branch"])
             snapshot = await self._snapshot({**state, "context": context})
             context["file_count"] = len(snapshot.paths)
+            context["graph"] = (await asyncio.to_thread(CodeGraph, snapshot, self.cache)).stats()
         return {"context": context}
 
     async def _analyze_requirements(self, state: RunState) -> Dict[str, Any]:
-        repo = await self._snapshot(state)
-        spec = await self._fit(
-            lambda budget: agents.analyze_requirements(
-                self.llm, state["ticket"], state.get("pull_request"), repo, budget
-            )
+        spec = await self._agent(
+            state,
+            [],
+            lambda work, budget, tools: agents.analyze_requirements(
+                self.llm, state["ticket"], state.get("pull_request"), work, budget, tools
+            ),
+            writes=False,
         )
         return {"requirements_spec": spec.model_dump()}
 
     async def _generate_code(self, state: RunState) -> Dict[str, Any]:
-        repo, spec = await self._snapshot(state), RequirementSpec(**state["requirements_spec"])
-        output, files = await self._fit(
-            lambda budget: agents.generate_code(
-                self.llm, state["ticket"], state.get("pull_request"), spec, repo, budget
-            )
+        spec = RequirementSpec(**state["requirements_spec"])
+        output, files = await self._agent(
+            state,
+            [],
+            lambda work, budget, tools: agents.generate_code(
+                self.llm, state["ticket"], state.get("pull_request"), spec, work, budget, tools
+            ),
         )
         return {"code_output": output.model_dump(exclude={"changes"}), "files": [f.model_dump() for f in files]}
 
     async def _generate_tests(self, state: RunState) -> Dict[str, Any]:
-        repo, spec = await self._snapshot(state), RequirementSpec(**state["requirements_spec"])
+        spec = RequirementSpec(**state["requirements_spec"])
         code = [ResolvedFile(**f) for f in state.get("files", [])]
-        if not code and not repo:
+        if not code and not state["context"]["repo"]:
             raise SDLCError("There is no code to test. Provide a repository or choose the full pipeline.")
-        output, files = await self._fit(
-            lambda budget: agents.generate_tests(self.llm, spec, code, repo, budget)
+        output, files = await self._agent(
+            state,
+            code,
+            lambda work, budget, tools: agents.generate_tests(self.llm, spec, code, work, budget, tools),
+            guard=agents.test_guard,
         )
         return {"test_output": output.model_dump(), "files": [f.model_dump() for f in code + files]}
 
@@ -160,20 +203,25 @@ class Pipeline:
         tests = TestOutput(**state["test_output"]) if state.get("test_output") else None
         files = [ResolvedFile(**f) for f in state["files"]]
         spec = RequirementSpec(**state["requirements_spec"])
-        result = await asyncio.to_thread(verify, spec, files, tests, repo, self.settings)
+        result = await asyncio.to_thread(verify, spec, files, tests, repo, self.settings, self.cache, trusted=self.demo)
         return {"verification": result.model_dump()}
 
     async def _repair(self, state: RunState) -> Dict[str, Any]:
         before = [ResolvedFile(**f) for f in state["files"]]
         verification = Verification(**state["verification"])
+        spec = RequirementSpec(**state["requirements_spec"])
         try:
-            diagnosis, files = await agents.repair(
-                self.llm, RequirementSpec(**state["requirements_spec"]), before, verification
+            diagnosis, files = await self._agent(
+                state,
+                before,
+                lambda work, budget, tools: agents.repair(self.llm, spec, before, verification, work, tools),
+                guard=lambda work: agents.repair_guard(before),
             )
         except SDLCError as exc:
             # Keep the change and its failed verdict instead of losing the whole run.
             return {"repair_error": str(exc)}
-        changed = [new.filepath for old, new in zip(before, files) if old.content != new.content]
+        old, new = ({f.filepath: f.content for f in group} for group in (before, files))
+        changed = [p for p in dict.fromkeys([*old, *new]) if p not in old or p not in new or old[p] != new[p]]
         failures = [f"{c.name}: {c.summary}" for c in verification.checks if c.status == "failed"]
         update: Dict[str, Any] = {
             "files": [f.model_dump() for f in files],
@@ -182,15 +230,14 @@ class Pipeline:
             "verification": None,
         }
         if state.get("test_output"):
-            contents = {f.filepath: f.content for f in files if f.kind == "test"}
-            tests = [{**t, "content": contents[t["filepath"]]} for t in state["test_output"]["files"]]
+            tests = [{**t, "content": new[t["filepath"]]} for t in state["test_output"]["files"]]
             update["test_output"] = {**state["test_output"], "files": tests}
         return update
 
 
 def mermaid() -> str:
     return """graph TD
-    START([Start]) --> CTX[Load ticket and repository]
+    START([Start]) --> CTX[Load repository, build code graph]
     CTX --> REQ[Analyze requirements]
     REQ -->|analyze_requirements| DONE([Done])
     REQ -->|generate_code, full_pipeline| CODE[Generate code]

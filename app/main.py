@@ -7,6 +7,8 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 
+from app.accounts import Accounts
+from app.api.account import router as account_router
 from app.api.routes import router
 from app.config import PROJECT_ROOT, get_settings
 from app.errors import SDLCError
@@ -19,11 +21,13 @@ UI_DIR = PROJECT_ROOT / "ui" / "dist"
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     current = get_settings()
-    app.state.runs = RunManager(current)
-    if current.provider == "demo":
-        logger.warning("No model configured: running in demo mode. Set OPENAI_API_KEY to use a real model.")
+    app.state.accounts = Accounts(current)
+    app.state.runs = RunManager(current, app.state.accounts)
+    if app.state.accounts.is_empty:
+        logger.warning("There are no accounts yet. The first person to sign up becomes the owner of this server.")
     yield
     await app.state.runs.shutdown()
+    app.state.accounts.close()
 
 
 settings = get_settings()
@@ -41,15 +45,29 @@ app.add_middleware(
 )
 
 
+@app.middleware("http")
+async def security_headers(request: Request, call_next):
+    response = await call_next(request)
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["Referrer-Policy"] = "same-origin"
+    if not request.url.path.startswith(("/docs", "/redoc")):  # these load their scripts from a CDN
+        response.headers["Content-Security-Policy"] = (
+            "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-ancestors 'none'"
+        )
+    return response
+
+
 @app.exception_handler(SDLCError)
 async def show_error(request: Request, exc: SDLCError):
     return JSONResponse({"detail": str(exc)}, status_code=exc.status_code)
 
 
+app.include_router(account_router, prefix="/api/v1")
 app.include_router(router, prefix="/api/v1")
 
 
 @app.get("/health")
+@app.get("/api/v1/health")
 async def health():
     return {"status": "healthy", "service": "AI SDLC Agent", "version": settings.api_version}
 

@@ -3,6 +3,7 @@
 from typing import Dict, List, Optional, Set, Tuple
 
 from app.agents import prompts
+from app.agents.tools import Toolbox
 from app.llm.client import LLMClient
 from app.schemas.pipeline import (
     CodeOutput,
@@ -13,7 +14,11 @@ from app.schemas.pipeline import (
     Verification,
 )
 from app.services.changes import finalize, resolve
-from app.services.repo_context import RepoSnapshot
+from app.services.repo_context import RepoSnapshot, is_test
+from app.services.workspace import Workspace
+
+# Enough to start from: agents with tools fetch the rest themselves.
+GRAPH_CONTEXT_CHARS = 24_000
 
 
 def _section(tag: str, body: str) -> str:
@@ -35,10 +40,20 @@ def ticket_text(ticket: dict, pull_request: Optional[dict]) -> str:
     return text
 
 
-def repo_text(repo: Optional[RepoSnapshot], query: str, budget: int) -> str:
+def repo_text(repo: Optional[RepoSnapshot], query: str, budget: int, toolbox: Optional[Toolbox] = None) -> str:
+    """With tools, an outline and the best matches from the code graph; otherwise whole files."""
     if not repo:
         return _section("repository", "No repository was provided. This is a new, empty project.")
-    return _section("repository", f"All files:\n{repo.listing()}\n\n{_files(repo.select(query, budget))}")
+    if not toolbox:
+        return _section("repository", f"All files:\n{repo.listing()}\n\n{_files(repo.select(query, budget))}")
+    budget = min(budget, GRAPH_CONTEXT_CHARS)
+    graph = toolbox.graph
+    parts = [
+        f"Outline of the most relevant files ({len(repo.paths)} files in total):\n{graph.outline(query, budget // 4)}",
+        f"Best matches for the ticket:\n{graph.explore(query, budget // 2)}",
+        _files(repo.manifests(budget // 4)),
+    ]
+    return _section("repository", "\n\n".join(p for p in parts if p))
 
 
 def requirements_text(spec: RequirementSpec) -> str:
@@ -66,11 +81,11 @@ def _require_coverage(spec: RequirementSpec, covered: Set[str], functional_only:
 
 
 async def analyze_requirements(
-    llm: LLMClient, ticket: dict, pull_request: Optional[dict], repo: Optional[RepoSnapshot], budget: int
+    llm: LLMClient, ticket: dict, pull_request: Optional[dict], work: Workspace, budget: int, toolbox: Optional[Toolbox]
 ) -> RequirementSpec:
     text = ticket_text(ticket, pull_request)
-    user = f"{text}\n\n{repo_text(repo, text, budget // 3)}"
-    return await llm.ask("RequirementAnalyzer", prompts.REQUIREMENTS, user, RequirementSpec)
+    user = f"{text}\n\n{repo_text(work.base, text, budget // 3, toolbox)}"
+    return await llm.ask("RequirementAnalyzer", prompts.REQUIREMENTS, user, RequirementSpec, tools=toolbox)
 
 
 async def generate_code(
@@ -78,8 +93,9 @@ async def generate_code(
     ticket: dict,
     pull_request: Optional[dict],
     spec: RequirementSpec,
-    repo: Optional[RepoSnapshot],
+    work: Workspace,
     budget: int,
+    toolbox: Optional[Toolbox],
 ) -> Tuple[CodeOutput, List[ResolvedFile]]:
     text = f"{ticket_text(ticket, pull_request)}\n\n{requirements_text(spec)}"
     resolved: List[ResolvedFile] = []
@@ -88,32 +104,45 @@ async def generate_code(
         nonlocal resolved
         covered = {i for c in output.changes for i in c.implements_requirements}
         _require_coverage(spec, covered, False, "implements_requirements")
-        resolved = resolve(output.changes, repo)
+        resolved = resolve(output.changes, work)
 
-    output = await llm.ask(
-        "CodeGenerator", prompts.CODE, f"{text}\n\n{repo_text(repo, text, budget)}", CodeOutput, check
-    )
+    user = f"{text}\n\n{repo_text(work.base, text, budget, toolbox)}"
+    output = await llm.ask("CodeGenerator", prompts.CODE, user, CodeOutput, check, toolbox)
     return output, resolved
 
 
 async def generate_tests(
-    llm: LLMClient, spec: RequirementSpec, code: List[ResolvedFile], repo: Optional[RepoSnapshot], budget: int
+    llm: LLMClient,
+    spec: RequirementSpec,
+    code: List[ResolvedFile],
+    work: Workspace,
+    budget: int,
+    toolbox: Optional[Toolbox],
 ) -> Tuple[TestOutput, List[ResolvedFile]]:
     changed = {f.filepath: f.content for f in code if f.content is not None}
     query = requirements_text(spec) + "\n" + "\n".join(changed)
-    parts = [requirements_text(spec), repo_text(repo, query, budget // 2)]
+    parts = [requirements_text(spec), repo_text(work.base, query, budget // 2, toolbox)]
     if changed:
         parts.append(_section("change", f"Files after the change under test:\n{_files(changed)}"))
 
     def check(output: TestOutput) -> None:
         covered = {i for t in output.tests for i in t.covers_requirements}
         _require_coverage(spec, covered, True, "covers_requirements")
+        written = work.tool_changes()
         paths = [f.filepath for f in output.files]
-        for path in paths:
-            if path in changed or (repo and repo.exists(path)) or paths.count(path) > 1:
+        for file in output.files:
+            path = file.filepath
+            if file.content is None:
+                if path not in written:
+                    raise ValueError(f"test file {path} has no content and was not written with the tools")
+                file.content = work.read(path)
+            elif path in changed or (path not in written and work.exists(path)) or paths.count(path) > 1:
                 raise ValueError(f"test file {path} already exists; choose a new path")
+        forgotten = [p for p in written if p not in paths and work.exists(p)]
+        if forgotten:
+            raise ValueError(f"you also wrote {', '.join(forgotten)}; list it in `files` or delete it")
 
-    output = await llm.ask("TestGenerator", prompts.TESTS, "\n\n".join(parts), TestOutput, check)
+    output = await llm.ask("TestGenerator", prompts.TESTS, "\n\n".join(parts), TestOutput, check, toolbox)
     files = [
         finalize(ResolvedFile(filepath=f.filepath, action="create", kind="test", content=f.content, purpose="Tests"))
         for f in output.files
@@ -122,18 +151,33 @@ async def generate_tests(
 
 
 async def repair(
-    llm: LLMClient, spec: RequirementSpec, files: List[ResolvedFile], verification: Verification
+    llm: LLMClient,
+    spec: RequirementSpec,
+    files: List[ResolvedFile],
+    verification: Verification,
+    work: Workspace,
+    toolbox: Optional[Toolbox],
 ) -> Tuple[str, List[ResolvedFile]]:
-    editable = {f.filepath: f for f in files if f.content is not None}
-    failures = "\n\n".join(
-        f"[{c.name}] {c.summary}\n{c.output}" for c in verification.checks if c.status == "failed"
-    )
+    known = {f.filepath: f for f in files}
+    editable = {p: f for p, f in known.items() if f.content is not None}
+    failures = "\n\n".join(f"[{c.name}] {c.summary}\n{c.output}" for c in verification.checks if c.status == "failed")
+    fixed: Dict[str, Optional[str]] = {}
 
     def check(output: RepairOutput) -> None:
+        nonlocal fixed
+        fixed = {p: work.read(p) if work.exists(p) else None for p in work.tool_changes()}
         for file in output.files:
-            if file.filepath not in editable:
+            if file.content is None:
+                if file.filepath not in fixed:
+                    raise ValueError(f"{file.filepath} has no content and was not changed with the tools")
+            elif file.filepath not in editable:
                 raise ValueError(f"{file.filepath} is not part of this change")
-        if all(editable[f.filepath].content == f.content for f in output.files):
+            else:
+                fixed[file.filepath] = file.content
+        deleted = [p for p, text in fixed.items() if text is None and p in known and known[p].kind == "test"]
+        if deleted:
+            raise ValueError(f"do not delete tests: {', '.join(deleted)}")
+        if all(p in known and known[p].content == text for p, text in fixed.items()):
             raise ValueError("the returned files are identical to the current ones")
 
     user = "\n\n".join(
@@ -143,9 +187,46 @@ async def repair(
             _section("failures", failures),
         ]
     )
-    output = await llm.ask("Repair", prompts.REPAIR, user, RepairOutput, check)
-    fixed = {f.filepath: f.content for f in output.files}
-    result = [
-        finalize(f.model_copy(update={"content": fixed[f.filepath]})) if f.filepath in fixed else f for f in files
-    ]
+    output = await llm.ask("Repair", prompts.REPAIR, user, RepairOutput, check, toolbox)
+    result = []
+    for path in dict.fromkeys([*known, *fixed]):
+        if path not in fixed:
+            result.append(known[path])
+            continue
+        content, original = fixed[path], work.original(path)
+        if content == original:
+            continue  # back to what the repository has
+        old = known.get(path) or ResolvedFile(
+            filepath=path,
+            action="modify",
+            kind="code",
+            original=original,
+            mode=work.base.mode(path) if original is not None else "100644",
+            purpose="Changed to fix a failed check",
+        )
+        action = "create" if original is None else "delete" if content is None else "modify"
+        result.append(finalize(old.model_copy(update={"content": content, "action": action})))
     return output.diagnosis, result
+
+
+def repair_guard(files: List[ResolvedFile]):
+    """Keeps the repair step from editing tests to make them pass."""
+    own = {f.filepath for f in files}
+
+    def refuse(path: str) -> Optional[str]:
+        if is_test(path) and path not in own:
+            return f"{path} is an existing test. Fix the code instead"
+        return None
+
+    return refuse
+
+
+def test_guard(work: Workspace):
+    """The test step writes new test files and nothing else."""
+
+    def refuse(path: str) -> Optional[str]:
+        if work.step_start(path) is not None:
+            return f"{path} is not yours to change. Write tests in new files"
+        return None
+
+    return refuse

@@ -5,12 +5,20 @@ class SDLCError(Exception):
     status_code = 400
 
 
+class AuthError(SDLCError):
+    status_code = 401
+
+
 class NotFoundError(SDLCError):
     status_code = 404
 
 
 class ConflictError(SDLCError):
     status_code = 409
+
+
+class RateLimitedError(SDLCError):
+    status_code = 429
 
 
 class UpstreamError(SDLCError):

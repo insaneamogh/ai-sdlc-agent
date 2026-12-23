@@ -10,7 +10,7 @@ from urllib.parse import quote
 
 import httpx
 
-from app.config import get_settings
+from app.config import Settings
 from app.errors import NotFoundError, SDLCError, UpstreamError
 from app.schemas.pipeline import ResolvedFile
 
@@ -38,8 +38,7 @@ def parse_reference(value: str) -> Optional[Tuple[str, int]]:
 
 
 class GitHubService:
-    def __init__(self, transport: Optional[httpx.AsyncBaseTransport] = None):
-        settings = get_settings()
+    def __init__(self, settings: Settings, transport: Optional[httpx.AsyncBaseTransport] = None):
         headers = {"Accept": "application/vnd.github+json", "User-Agent": "ai-sdlc-agent"}
         if settings.github_token:
             headers["Authorization"] = f"Bearer {settings.github_token}"
@@ -62,9 +61,11 @@ class GitHubService:
         if response.is_success:
             return
         if response.status_code == 404:
-            raise NotFoundError(f"{what} not found on GitHub (private repositories need GITHUB_TOKEN).")
+            raise NotFoundError(f"{what} not found on GitHub (private repositories need a GitHub token with access).")
+        if response.status_code == 401:
+            raise UpstreamError("GitHub rejected the token. Check it in Settings.")
         if response.headers.get("x-ratelimit-remaining") == "0":
-            raise UpstreamError("GitHub rate limit reached. Set GITHUB_TOKEN for a higher limit.")
+            raise UpstreamError("GitHub rate limit reached. Connect GitHub in Settings for a higher limit.")
         try:
             detail = response.json().get("message", "")
         except ValueError:
@@ -78,6 +79,9 @@ class GitHubService:
             raise UpstreamError(f"Could not reach GitHub for {what}: {exc}") from exc
         self._check(response, what)
         return response
+
+    async def whoami(self) -> str:
+        return (await self._request("GET", "/user", "Your account")).json()["login"]
 
     async def default_branch(self, repo: str) -> str:
         return (await self._request("GET", f"/repos/{repo}", repo)).json()["default_branch"]

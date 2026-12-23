@@ -1,22 +1,27 @@
 # AI SDLC Agent
 
-Give it a ticket. It works out the requirements, writes the code and the tests, checks the result, repairs what
-fails, and hands you a diff to review or a draft pull request.
+A coding agent harness for any model. Give it a ticket: it explores your repository, writes the code and the tests,
+runs them, repairs what fails, and hands you a diff to review or a draft pull request.
+
+Everyone signs up and brings their own key: Anthropic, OpenAI, Google Gemini, OpenRouter, xAI, DeepSeek, Mistral,
+Groq, Together AI, or any OpenAI-compatible server such as Ollama or vLLM.
 
 A run ends with a verdict you can rely on:
 
 | Verdict | Meaning |
 |---|---|
-| **verified** | The files parse, every functional requirement has a test, and the tests ran and passed |
+| **verified** | The files parse, every functional requirement has a test, the new tests pass, and no existing test broke |
 | **unverified** | Something could not be checked. The run says what and why |
 | **failed** | A check failed and the repair attempts did not fix it. It cannot be published |
 
 ![Start a run](docs/screenshots/01-landing-page.png)
 ![A verified run](docs/screenshots/02-verified-run.png)
+![The trace of a run](docs/screenshots/03-trace.png)
 
 ## Quick start
 
-You need Python 3.11+ and Node 20.19+.
+You need Python 3.11+ and Node 20.19+. On Linux, also install [bubblewrap](https://github.com/containers/bubblewrap)
+(`apt install bubblewrap`), the sandbox that tests run in.
 
 ```bash
 git clone https://github.com/insaneamogh/ai-sdlc-agent.git
@@ -25,12 +30,9 @@ make install
 make dev
 ```
 
-Open http://localhost:5000 and choose **Run the demo**. It needs no API key: the model's answers for one sample
-ticket are bundled, and everything else is real. The first version of the code has a bug, the generated tests catch
-it, and the repair step fixes it.
-
-To work on your own tickets, copy `.env.example` to `.env`, set `OPENAI_API_KEY` and restart. Any server with an
-OpenAI-compatible API works; set `OPENAI_BASE_URL` and `OPENAI_MODEL`, for example for Ollama or vLLM.
+Open http://localhost:5000 and create an account. The first account becomes the owner of the server. Then paste a key
+and choose a model, or skip that and choose **Run the demo**. The demo's model answers are bundled and everything else
+is real: the first version of the code has a bug, the generated tests catch it, and the repair step fixes it.
 
 Other ways to run it:
 
@@ -39,83 +41,112 @@ make start            # one process: API and built UI on http://localhost:8001
 docker compose up     # the same, in a container
 ```
 
-On Windows, use WSL or Docker.
+On Windows, use WSL or Docker. A forgotten password is reset on the server with
+`python -m app.accounts reset-password EMAIL`.
 
 ## How it works
 
 ```mermaid
 graph TD
-    START([Ticket]) --> CTX[Load ticket and repository]
+    START([Ticket]) --> CTX[Load repository, build code graph]
     CTX --> REQ[Analyze requirements]
-    REQ --> CODE[Generate code]
-    CODE --> TEST[Generate tests]
+    REQ --> CODE[Write code]
+    CODE --> TEST[Write tests]
     TEST --> VERIFY{Verify}
     VERIFY -->|failed, attempts left| REPAIR[Repair]
     REPAIR --> VERIFY
     VERIFY --> REVIEW([Review, patch or draft PR])
 ```
 
+Each model-backed step is an agent loop. The model starts with an outline of the repository and the best matches for
+the ticket, then calls tools on a private copy until it is done:
+
+| Tools | Purpose |
+|---|---|
+| `explore`, `impact` | Source of the relevant symbols with their callers and callees; everything a change may affect |
+| `search`, `read_file`, `list_files` | For what is not a symbol |
+| `replace_symbol`, `edit_file`, `write_file`, `delete_file` | Precise edits. `replace_symbol` swaps one function or class and leaves every other byte alone |
+| `check_code` | Syntax, then new type and name errors from a language server |
+| `run_tests` | The tests that reach the change, in the sandbox |
+
+- **Code graph.** Tree-sitter parses Python, JavaScript, TypeScript, Go, Java, Rust, C, C++, C#, Ruby and PHP into
+  symbols linked by calls, inheritance and imports. One `explore` call replaces many searches and file reads. Files are
+  parsed once per content, so a new commit only costs what changed. The idea follows Google's
+  [SpannerCG](https://github.com/cloudspannerecosystem/spannercg), but this graph is local and needs no database. If you
+  run SpannerCG, set `SPANNERCG_COMMAND` and agents can also query your organization's shared graph.
+- **Language server.** Python is checked with basedpyright. `typescript-language-server`, `gopls` and `rust-analyzer`
+  are used when they are installed and the sandbox is available. Only errors the change introduced are reported.
+- **Models.** Claude uses Anthropic's own API with adaptive reasoning and prompt caching; the others use chat
+  completions. Options a model rejects are dropped, and a model without tool support gets whole files instead.
+- **Verification** is separate from the agent, so it cannot talk its way past it. Existing tests are run before and
+  after the change, and only new failures count. The repair step may not edit existing tests.
+- **Tracing.** Every model turn and tool call is stored with its input, output, tokens, cache use and time. Watch it
+  live or open the timeline later.
 - **Tickets** come from Jira (Cloud or Data Center), a GitHub issue (`owner/repo#12`), a pull request, or are typed in.
-  A ticket that cannot be found is an error; nothing is made up.
-- **Repository context.** The repository is downloaded once at a fixed commit. Files are ranked against the ticket
-  with BM25 and packed into a budget, which shrinks when the model cannot hold it.
-- **Changes** to existing files are search/replace edits that must match exactly once. Diffs are computed from the
-  result, so the patch always applies to that commit.
-- **Model replies** are validated against a schema. A bad reply goes back to the model with the reason, up to 3 times.
-- **Verification** checks syntax (Python, JSON, JavaScript), requirement coverage, and runs pytest or `node:test`.
-- **Run history** is in SQLite: every step, event and model call with its tokens and time. A failed or interrupted
-  run resumes at the step it stopped at.
+- **Runs** are durable. Closing the browser does not stop them, and a stopped, failed or interrupted run resumes at the
+  step it had reached.
 
 | Folder | Contents |
 |---|---|
-| `app/agents` | Prompts and the four model-backed steps |
-| `app/orchestration` | LangGraph workflow, background runner, run store |
-| `app/services` | GitHub, Jira, repository context, applying changes, verification |
-| `app/llm` | Model client and demo provider |
-| `app/api` | HTTP API |
+| `app/agents` | Prompts, the model-backed steps, and the tools |
+| `app/codegraph` | Parsing, the symbol graph, the language server client |
+| `app/llm` | Provider catalog, both wire formats, the agent loop, the demo |
+| `app/orchestration` | LangGraph workflow, background runner, run and trace store |
+| `app/services` | GitHub, Jira, workspace, sandbox, verification |
+| `app/accounts.py`, `app/api` | Accounts and encrypted credentials, HTTP API |
 | `ui` | React UI |
 
 ## Configuration
 
-All settings are environment variables or lines in `.env`. `.env.example` lists the rest.
+People connect their own model, GitHub and Jira in **Settings**. The server itself needs no configuration;
+`.env.example` lists every option. The ones that matter most:
 
 | Variable | Default | Purpose |
 |---|---|---|
-| `OPENAI_API_KEY` | | Model access. Without it or a base URL, the app is in demo mode |
-| `OPENAI_BASE_URL` | OpenAI | Another OpenAI-compatible server |
-| `OPENAI_MODEL` | `gpt-4o` | Default model; can be changed per run |
-| `GITHUB_TOKEN` | | Private repositories, higher rate limit, pull requests |
-| `JIRA_URL`, `JIRA_EMAIL`, `JIRA_API_TOKEN` | | Jira tickets |
-| `RUN_GENERATED_TESTS` | `false` | Run generated tests. Needed for a **verified** verdict with a real model |
-| `ENABLE_PR_CREATION` | `false` | Show the button that opens a draft pull request |
+| `ALLOW_SIGNUP` | `true` | `false` closes sign-up after the first account |
+| `COOKIE_SECURE` | `false` | Set to `true` behind HTTPS |
+| `APP_SECRET_KEY` | created in `DATA_DIR` | Encrypts stored keys. Losing or changing it means connecting again |
+| `RUN_GENERATED_TESTS` | `auto` | `auto`: only in a sandbox. `true`: without one too, for the owner. `false`: never |
+| `MAX_RUN_TOKENS` | `5000000` | Stops a run that uses more |
+| `OPENAI_*`, `GITHUB_TOKEN`, `JIRA_*` | | Credentials for the owner, instead of the Settings page |
 
 ## Security
 
-- **`RUN_GENERATED_TESTS=true` executes code a model wrote, and code from the target repository.** It runs with a
-  timeout and without the app's environment variables, but it is not a sandbox: it has the app's user, files and
-  network. Turn it on only for repositories and tickets you trust, preferably in the container.
-- **The API has no login.** Anyone who can reach it can use your model key and read what your GitHub token can read.
-  Keep it on localhost or put an authenticating proxy in front.
+- **Keys** are encrypted at rest, sent only to their provider, and never returned by the API or written to a trace.
+  Whoever can read both the database and the secret key on the server can decrypt them.
+- **The first account is the owner.** Create it before others can reach the server. Only the owner can use the
+  credentials in `.env`, run tests without a sandbox, or connect servers on a private network.
+- **Tests are untrusted code.** In the sandbox they have no network and cannot see the app's files. With
+  `RUN_GENERATED_TESTS=true` and no sandbox they have the app's user, files and network, so use that only with
+  repositories and tickets you trust. Docker blocks bubblewrap by default, so this also applies in the container.
+- **On the public internet**, put HTTPS in front, set `COOKIE_SECURE=true`, and block outgoing traffic to your internal
+  network: custom server addresses are checked before each use, but DNS answers can change right after.
 - Pull requests are opened only when a person clicks the button, always as drafts, on a new branch.
-- Files that look like secrets (`.env`, private keys) are never sent to the model.
+- Files that look like secrets (`.env`, private keys) are never sent to the model. Their contents elsewhere are not
+  detected, and traces contain the code the model read.
 
 ## API
 
-Interactive docs are at http://localhost:8001/docs.
+Interactive docs are at http://localhost:8001/docs. Requests need the session cookie from `/auth/login`.
 
 | Endpoint | Purpose |
 |---|---|
+| `POST /api/v1/auth/signup`, `/auth/login`, `/auth/logout` | Accounts |
+| `POST /api/v1/providers/{id}/models`, `PUT /api/v1/providers/{id}` | Check a key, connect a model |
 | `POST /api/v1/runs` | Start a run and return at once |
 | `GET /api/v1/runs`, `GET /api/v1/runs/{id}` | Recent runs, one run |
 | `GET /api/v1/runs/{id}/events` | Follow a run (server-sent events, works with `EventSource`) |
+| `GET /api/v1/runs/{id}/trace`, `/trace/{span}` | Model and tool calls, and one of them in full |
 | `GET /api/v1/runs/{id}/patch` | The change, for `git apply` |
+| `POST /api/v1/runs/{id}/cancel` | Stop a run |
 | `POST /api/v1/runs/{id}/pull-request` | Open a draft pull request |
-| `POST /api/v1/workflow/resume` | Resume a failed or interrupted run |
+| `POST /api/v1/workflow/resume` | Resume a stopped, failed or interrupted run |
 | `POST /api/v1/analyze` | Start a run and wait for the result |
-| `POST /api/v1/analyze/stream` | Start a run and stream its events |
 
 ```bash
-curl -s localhost:8001/api/v1/analyze -H 'Content-Type: application/json' \
+curl -s -c cookies.txt localhost:8001/api/v1/auth/login -H 'Content-Type: application/json' \
+  -d '{"email": "you@example.com", "password": "your password"}'
+curl -s -b cookies.txt localhost:8001/api/v1/analyze -H 'Content-Type: application/json' \
   -d '{"ticket_id": "PROJ-125", "action": "full_pipeline"}'
 ```
 
@@ -127,12 +158,15 @@ curl -s localhost:8001/api/v1/analyze -H 'Content-Type: application/json' \
 make test
 ```
 
-The tests use no network or credentials. They run the pipeline against local stand-ins for the model and GitHub APIs.
+The tests use no network or credentials. They run the pipeline against local stand-ins for the OpenAI, Anthropic and GitHub APIs.
 
 ## Limits
 
 - Tests run with the packages installed next to the app. If the target repository needs others, the verdict is
   *unverified* and names the missing package.
+- Generated and existing tests run with pytest or `node:test`. Other languages get the code graph and syntax checks, but
+  their runs end *unverified*.
+- Links between symbols come from names and imports, not from a compiler. Uncertain ones are marked as likely.
 - Repositories over 100 MB compressed are refused.
 - One server process. Runs are not shared between several.
 

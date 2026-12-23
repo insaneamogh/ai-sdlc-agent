@@ -6,8 +6,9 @@ from urllib.parse import quote
 
 import httpx
 
-from app.config import get_settings
+from app.config import Settings, get_settings
 from app.errors import NotFoundError, SDLCError, UpstreamError
+from app.net import check_url
 
 
 def adf_to_text(node: Any) -> str:
@@ -49,10 +50,11 @@ def acceptance_criteria(fields: dict, names: dict, description: str) -> Optional
 
 
 class JiraService:
-    def __init__(self, transport: Optional[httpx.AsyncBaseTransport] = None):
-        settings = get_settings()
+    def __init__(self, settings: Settings, transport: Optional[httpx.AsyncBaseTransport] = None):
         if not settings.jira_configured:
-            raise SDLCError("Jira is not configured. Set JIRA_URL and JIRA_API_TOKEN.")
+            raise SDLCError("Jira is not connected. Add it in Settings.")
+        self._url = settings.jira_url
+        self._allow_private = settings.is_owner or settings.jira_url == get_settings().jira_url
         self.is_cloud = "atlassian.net" in settings.jira_url
         headers, auth = {"Accept": "application/json"}, None
         if settings.jira_email:
@@ -64,6 +66,7 @@ class JiraService:
         )
 
     async def __aenter__(self):
+        await check_url(self._url, self._allow_private)
         return self
 
     async def __aexit__(self, *exc):
@@ -77,13 +80,16 @@ class JiraService:
         if response.status_code == 404:
             raise NotFoundError(f"{what} not found in Jira, or this account cannot see it.")
         if response.status_code in (401, 403):
-            raise UpstreamError("Jira refused the credentials. Check JIRA_EMAIL and JIRA_API_TOKEN.")
+            raise UpstreamError("Jira refused the credentials. Check the email address and token.")
         if not response.is_success:
             raise UpstreamError(f"Jira returned {response.status_code} for {what}.")
         try:
             return response.json()
         except ValueError as exc:
-            raise UpstreamError("Jira did not return JSON. Check JIRA_URL.") from exc
+            raise UpstreamError("Jira did not return JSON. Check its address.") from exc
+
+    async def whoami(self) -> str:
+        return (await self._get("/rest/api/2/myself", "Your account")).get("displayName") or ""
 
     async def server_info(self) -> dict:
         # /myself needs valid credentials; /serverInfo answers anonymously.

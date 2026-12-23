@@ -1,11 +1,29 @@
-import React from 'react';
-import { AlertTriangle, CheckCircle2, HelpCircle, Loader2, PauseCircle, XCircle } from 'lucide-react';
+import React, { useCallback, useState } from 'react';
+import { AlertTriangle, CheckCircle2, HelpCircle, Loader2, PauseCircle, StopCircle, XCircle } from 'lucide-react';
+
+/** Runs one async action at a time and keeps its error for display. */
+export function useAction() {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState(null);
+  const run = useCallback(async (action) => {
+    setBusy(true);
+    setError(null);
+    try {
+      await action();
+    } catch (e) {
+      setError(e.message);
+    } finally {
+      setBusy(false);
+    }
+  }, []);
+  return { busy, error, setError, run };
+}
 
 export const Card = ({ title, aside, children, className = '' }) => (
-  <section className={`bg-zinc-900/50 border border-zinc-800 rounded-xl p-5 ${className}`}>
+  <section className={`bg-zinc-900/60 border border-zinc-800 rounded-2xl p-5 shadow-lg shadow-black/20 ${className}`}>
     {title && (
-      <div className="flex items-center justify-between gap-4 mb-4">
-        <h3 className="font-semibold text-zinc-200">{title}</h3>
+      <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 mb-4">
+        <h2 className="font-semibold text-zinc-100">{title}</h2>
         {aside}
       </div>
     )}
@@ -13,13 +31,23 @@ export const Card = ({ title, aside, children, className = '' }) => (
   </section>
 );
 
+export const Field = ({ label, hint, children }) => (
+  <label className="block">
+    <span className="block text-sm font-medium text-zinc-300 mb-1.5">
+      {label} {hint && <span className="font-normal text-zinc-500">{hint}</span>}
+    </span>
+    {children}
+  </label>
+);
+
 const STATES = {
-  running: ['Running', Loader2, 'bg-orange-950 text-orange-300 border-orange-800'],
-  verified: ['Verified', CheckCircle2, 'bg-emerald-950 text-emerald-300 border-emerald-800'],
-  unverified: ['Unverified', HelpCircle, 'bg-yellow-950 text-yellow-300 border-yellow-800'],
-  rejected: ['Verification failed', XCircle, 'bg-red-950 text-red-300 border-red-800'],
-  failed: ['Failed', XCircle, 'bg-red-950 text-red-300 border-red-800'],
+  running: ['Running', Loader2, 'bg-orange-950/70 text-orange-300 border-orange-800'],
+  verified: ['Verified', CheckCircle2, 'bg-emerald-950/70 text-emerald-300 border-emerald-800'],
+  unverified: ['Unverified', HelpCircle, 'bg-yellow-950/70 text-yellow-300 border-yellow-800'],
+  rejected: ['Verification failed', XCircle, 'bg-red-950/70 text-red-300 border-red-800'],
+  failed: ['Failed', XCircle, 'bg-red-950/70 text-red-300 border-red-800'],
   interrupted: ['Interrupted', PauseCircle, 'bg-zinc-800 text-zinc-300 border-zinc-700'],
+  cancelled: ['Stopped', StopCircle, 'bg-zinc-800 text-zinc-300 border-zinc-700'],
   completed: ['Completed', CheckCircle2, 'bg-zinc-800 text-zinc-300 border-zinc-700'],
 };
 
@@ -37,7 +65,7 @@ export const RunBadge = ({ run }) => {
 };
 
 export const Alert = ({ children }) => (
-  <div role="alert" className="flex items-start gap-3 bg-red-950/40 border border-red-800 rounded-xl p-4 text-sm text-red-200">
+  <div role="alert" className="flex items-start gap-3 bg-red-950/40 border border-red-900 rounded-xl p-3.5 text-sm text-red-200">
     <AlertTriangle size={16} className="mt-0.5 shrink-0" />
     <div className="min-w-0 break-words">{children}</div>
   </div>
@@ -58,3 +86,12 @@ export const List = ({ items }) => (
     {items.map((item, i) => <li key={i}>{item}</li>)}
   </ul>
 );
+
+export const duration = (ms) => {
+  if (ms == null) return '';
+  if (ms < 1000) return `${Math.round(ms)} ms`;
+  if (ms < 60_000) return `${(ms / 1000).toFixed(1)} s`;
+  return `${Math.floor(ms / 60_000)} min ${Math.round((ms % 60_000) / 1000)} s`;
+};
+
+export const count = (n) => (n < 10_000 ? n.toLocaleString() : n < 1e6 ? `${(n / 1000).toFixed(1)}k` : `${(n / 1e6).toFixed(2)}M`);

@@ -1,7 +1,7 @@
-"""Chooses which repository files the agents see.
+"""A repository on disk, and the choice of whole files for models that cannot use tools.
 
-The whole repository is downloaded once, then files are ranked locally against the
-ticket with BM25 and packed into a character budget.
+The repository is downloaded once. Files are ranked against the ticket with BM25 and
+packed into a character budget.
 """
 
 import math
@@ -12,18 +12,44 @@ from pathlib import Path
 from typing import Dict, List, Optional
 
 IGNORED_DIRS = {
-    ".git", "node_modules", "vendor", "dist", "build", "venv", ".venv", "__pycache__", "target", ".next", "coverage",
+    ".git",
+    "node_modules",
+    "vendor",
+    "dist",
+    "build",
+    "venv",
+    ".venv",
+    "__pycache__",
+    "target",
+    ".next",
+    "coverage",
 }
 MANIFESTS = {
-    "pyproject.toml", "requirements.txt", "setup.py", "setup.cfg", "package.json", "go.mod", "cargo.toml",
-    "pom.xml", "build.gradle", "gemfile", "composer.json", "tsconfig.json", "pytest.ini", "readme.md",
+    "pyproject.toml",
+    "requirements.txt",
+    "setup.py",
+    "setup.cfg",
+    "package.json",
+    "go.mod",
+    "cargo.toml",
+    "pom.xml",
+    "build.gradle",
+    "gemfile",
+    "composer.json",
+    "tsconfig.json",
+    "pytest.ini",
+    "readme.md",
 }
 NOISE = {"package-lock.json", "yarn.lock", "pnpm-lock.yaml", "poetry.lock", "uv.lock", "cargo.lock", "go.sum"}
-SECRET = re.compile(r"(^\.env($|\.(?!example|sample|template))|\.(pem|key|p12|pfx|keystore)$|^id_(rsa|ed25519|ecdsa)$)", re.I)
+SECRET = re.compile(
+    r"(^\.env($|\.(?!example|sample|template))|\.(pem|key|p12|pfx|keystore)$|^id_(rsa|ed25519|ecdsa)$)", re.I
+)
 MAX_FILE_BYTES = 200_000
 MAX_FILE_CHARS = 12_000
 MAX_LISTED = 400
-STOP_WORDS = set("a an and are as be by for from in is it of on or should that the then they this to user when with".split())
+STOP_WORDS = set(
+    "a an and are as be by for from in is it of on or should that the then they this to user when with".split()
+)
 
 
 def tokenize(text: str) -> List[str]:
@@ -87,6 +113,16 @@ class RepoSnapshot:
                 budget -= len(text)
             if budget < 200:
                 break
+        return chosen
+
+    def manifests(self, budget: int) -> Dict[str, str]:
+        """The start of the root manifests: they name the stack and its dependencies."""
+        chosen = {}
+        for path in self.paths:
+            text = self.read(path) if path.lower() in MANIFESTS else None
+            if text and budget > 0:
+                chosen[path] = text[: min(1500, budget)]
+                budget -= len(chosen[path])
         return chosen
 
     def listing(self) -> str:

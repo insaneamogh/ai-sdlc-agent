@@ -3,10 +3,10 @@
 import json
 
 import pytest
-from fastapi.testclient import TestClient
 
 from app.llm.demo import DemoClient
 from app.main import app
+from tests.conftest import signed_in
 
 
 def analyze(client, **body):
@@ -15,8 +15,8 @@ def analyze(client, **body):
 
 def test_health_and_config(client):
     assert client.get("/health").json()["status"] == "healthy"
-    config = client.get("/api/v1/config/check").json()
-    assert (config["provider"], config["pr_creation_enabled"]) == ("demo", False)
+    me = client.get("/api/v1/me").json()
+    assert (me["is_owner"], me["default_provider"], me["can_create_pull_requests"]) == (True, "demo", False)
 
 
 def test_full_pipeline_finds_a_bug_repairs_it_and_verifies(client):
@@ -78,9 +78,9 @@ def test_stream_and_replay(client):
 
 
 def test_runs_survive_a_restart():
-    with TestClient(app) as client:
+    with signed_in() as client:
         run_id = analyze(client).json()["request_id"]
-    with TestClient(app) as client:
+    with signed_in() as client:
         assert client.get("/api/v1/runs").json()[0]["request_id"] == run_id
         assert client.get(f"/api/v1/workflow/{run_id}/state").json()["verdict"] == "verified"
         assert client.get(f"/api/v1/workflow/{run_id}/history").json()["history_count"] > 10
@@ -107,16 +107,17 @@ def test_failed_run_resumes_where_it_stopped(client, monkeypatch):
     client.get(f"/api/v1/runs/{run_id}/events")  # returns when the run ends
     run = client.get(f"/api/v1/runs/{run_id}").json()
     assert run["verdict"] == "verified"
-    assert [c["agent"] for c in run["model_calls"]].count("RequirementAnalyzer") == 1
+    trace = client.get(f"/api/v1/runs/{run_id}/trace").json()
+    assert [c["name"] for c in trace].count("RequirementAnalyzer") == 1
     assert client.post("/api/v1/workflow/resume", json={"thread_id": run_id}).status_code == 409
 
 
 def test_run_cut_off_by_a_crash_becomes_resumable():
-    with TestClient(app) as client:
+    with signed_in() as client:
         run_id = analyze(client).json()["request_id"]
         store = app.state.runs.store
         store.save({**store.get(run_id), "status": "running"})
-    with TestClient(app) as client:
+    with signed_in() as client:
         assert client.get(f"/api/v1/runs/{run_id}").json()["status"] == "interrupted"
 
 

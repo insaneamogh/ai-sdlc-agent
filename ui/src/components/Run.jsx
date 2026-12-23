@@ -1,17 +1,9 @@
 import React, { useEffect, useState } from 'react';
-import { ArrowLeft, CheckCircle2, Download, GitPullRequest, Loader2, MinusCircle, RotateCw, XCircle } from 'lucide-react';
-import { createPullRequest, followRun, patchUrl, resumeRun } from '../api';
+import { ArrowLeft, CheckCircle2, Download, GitPullRequest, Loader2, MinusCircle, RotateCw, Square, XCircle } from 'lucide-react';
+import { cancelRun, createPullRequest, followRun, patchUrl, resumeRun } from '../api';
 import FileDiff from './Diff';
-import { Alert, Button, Card, List, RunBadge } from './ui';
-
-const STEP_NAMES = {
-  ContextLoader: 'Load repository',
-  RequirementAnalyzer: 'Analyze requirements',
-  CodeGenerator: 'Generate code',
-  TestGenerator: 'Generate tests',
-  Verifier: 'Verify',
-  Repair: 'Repair',
-};
+import Trace, { describe, STEP_NAMES } from './Trace';
+import { Alert, Button, Card, count, duration, List, RunBadge, useAction } from './ui';
 
 const ICONS = {
   passed: [CheckCircle2, 'text-emerald-400'],
@@ -26,28 +18,67 @@ const StateIcon = ({ state }) => {
   return <Icon size={17} aria-label={state} className={`shrink-0 ${style}`} />;
 };
 
-const seconds = (ms) => (ms == null ? '' : ms < 1000 ? `${ms} ms` : `${(ms / 1000).toFixed(1)} s`);
+const ONE = { files: 'file', requirements: 'requirement', tests: 'test', symbols: 'symbol', files_changed: 'file changed' };
 
-function Steps({ run }) {
+const outcome = (result) => {
+  if (!result || result.error) return '';
+  return Object.entries(result).map(([k, v]) => (k === 'verdict' ? v : `${v} ${v === 1 ? ONE[k] || k : k.replace('_', ' ')}`)).join(', ');
+};
+
+function Steps({ run, spans }) {
   return (
-    <Card title="Steps">
-      <ol className="space-y-3">
+    <Card title="Progress">
+      <ol>
         {run.agents.map((step, i) => {
           const rejected = step.result?.verdict === 'failed' || step.result?.error;
           const unsure = step.result?.verdict === 'unverified';
+          const recent = step.status === 'running' ? spans.filter((s) => s.step === i).slice(-4) : [];
           return (
-            <li key={i} className="flex items-center gap-3 text-sm">
+            <li key={i} className="relative flex gap-3 pb-5 last:pb-0">
+              {i < run.agents.length - 1 && <span className="absolute left-2 top-6 bottom-1 w-px bg-zinc-800" />}
               <StateIcon state={rejected ? 'failed' : unsure ? 'skipped' : step.status} />
-              <span className="text-zinc-200 flex-1">{STEP_NAMES[step.name]}</span>
-              <span className="text-zinc-500 text-xs text-right">
-                {step.result && !step.result.error &&
-                  Object.entries(step.result).map(([k, v]) => (k === 'verdict' ? v : `${v} ${k.replace('_', ' ')}`)).join(', ')}
-                {step.duration_ms != null && ` · ${seconds(step.duration_ms)}`}
-              </span>
+              <div className="min-w-0 flex-1 -mt-0.5">
+                <p className="flex justify-between gap-3 text-sm text-zinc-200">
+                  {STEP_NAMES[step.name]} <span className="text-xs text-zinc-500 tabular-nums">{duration(step.duration_ms)}</span>
+                </p>
+                <p className="text-xs text-zinc-500">{outcome(step.result)}</p>
+                {step.status === 'running' && (
+                  <ul className="mt-1.5 space-y-1 text-xs text-zinc-400" aria-live="polite">
+                    {recent.map((s) => <li key={s.id} className="truncate">{describe(s)}</li>)}
+                    <li className="text-orange-300/80 animate-pulse">Working…</li>
+                  </ul>
+                )}
+              </div>
             </li>
           );
         })}
       </ol>
+    </Card>
+  );
+}
+
+function Usage({ run, spans }) {
+  const sum = (key) => spans.reduce((total, s) => total + (s[key] || 0), 0);
+  const input = sum('input_tokens');
+  const spent = run.agents.reduce((total, step) => total + (step.duration_ms || 0), 0);
+  const facts = [
+    ['Time', duration(spent)],
+    ['Model turns', spans.filter((s) => s.kind === 'model').length],
+    ['Tool calls', spans.filter((s) => s.kind === 'tool').length],
+    ['Input tokens', input ? `${count(input)}${sum('cached_tokens') ? ` (${Math.round((100 * sum('cached_tokens')) / input)}% cached)` : ''}` : '0'],
+    ['Output tokens', count(sum('output_tokens'))],
+    run.context?.graph && ['Code graph', `${count(run.context.graph.symbols)} symbols`],
+  ].filter(Boolean);
+  return (
+    <Card>
+      <dl className="grid grid-cols-2 gap-4">
+        {facts.map(([label, value]) => (
+          <div key={label}>
+            <dt className="text-xs text-zinc-500">{label}</dt>
+            <dd className="text-sm text-zinc-200 tabular-nums">{value}</dd>
+          </div>
+        ))}
+      </dl>
     </Card>
   );
 }
@@ -97,6 +128,13 @@ function Changes({ run }) {
   );
 }
 
+const CHECK_NAMES = {
+  syntax: 'Syntax',
+  requirement_coverage: 'Every requirement has a test',
+  tests: 'New tests',
+  existing_tests: 'Existing tests',
+};
+
 function Verification({ run }) {
   return (
     <div className="space-y-4">
@@ -105,7 +143,7 @@ function Verification({ run }) {
           <div className="flex items-start gap-3">
             <StateIcon state={check.status} />
             <div className="min-w-0 flex-1">
-              <h3 className="text-sm font-medium text-zinc-200">{check.name.replace('_', ' ')}</h3>
+              <h3 className="text-sm font-medium text-zinc-200">{CHECK_NAMES[check.name] || check.name}</h3>
               <p className="text-sm text-zinc-400">{check.summary}</p>
               {check.output && (
                 <pre className="mt-3 p-3 bg-zinc-950 rounded-lg text-xs text-zinc-400 overflow-auto max-h-80">{check.output}</pre>
@@ -114,6 +152,7 @@ function Verification({ run }) {
           </div>
         </Card>
       ))}
+      {run.verification?.impact && <Impact impact={run.verification.impact} />}
       {run.repair_error && <Alert>Repair gave up: {run.repair_error}</Alert>}
       {run.repairs.map((repair, i) => (
         <Card key={i} title={`Repair ${i + 1}`}>
@@ -127,76 +166,66 @@ function Verification({ run }) {
   );
 }
 
-function ModelCalls({ run }) {
+function Impact({ impact }) {
+  const groups = [['Changed', impact.changed], ['May be affected', impact.dependents], ['Tests that reach it', impact.tests]];
+  if (!groups.some(([, items]) => items?.length)) return null;
   return (
-    <Card>
-      <div className="overflow-x-auto">
-        <table className="w-full text-sm text-left">
-          <thead className="text-xs text-zinc-500">
-            <tr>{['Step', 'Attempt', 'Model', 'Input tokens', 'Output tokens', 'Time'].map((h) => <th key={h} className="pb-2 pr-4 font-medium">{h}</th>)}</tr>
-          </thead>
-          <tbody className="text-zinc-300">
-            {run.model_calls.map((c, i) => (
-              <tr key={i} className="border-t border-zinc-800">
-                {[STEP_NAMES[c.agent], c.attempt, c.model, c.input_tokens ?? 'unknown', c.output_tokens ?? 'unknown', seconds(c.latency_ms)].map((v, j) => (
-                  <td key={j} className="py-2 pr-4">{v}</td>
-                ))}
-              </tr>
-            ))}
-          </tbody>
-        </table>
+    <Card title="Impact">
+      <div className="space-y-4">
+        {groups.map(([label, items]) => items?.length > 0 && (
+          <div key={label}>
+            <h3 className="text-xs text-zinc-500 mb-1.5">{label}</h3>
+            <ul className="flex flex-wrap gap-1.5">
+              {items.slice(0, 30).map((item) => <li key={item} className="font-mono text-xs bg-zinc-800/80 rounded px-2 py-1 break-all">{item}</li>)}
+              {items.length > 30 && <li className="text-xs text-zinc-500 py-1">and {items.length - 30} more</li>}
+            </ul>
+          </div>
+        ))}
       </div>
     </Card>
   );
 }
 
-export default function Run({ runId, config }) {
+export default function Run({ runId, user }) {
   const [run, setRun] = useState(null);
-  const [error, setError] = useState(null);
+  const [spans, setSpans] = useState([]);
+  const [loadError, setLoadError] = useState(null);
   const [follow, setFollow] = useState(0);
   const [tab, setTab] = useState(null);
-  const [busy, setBusy] = useState(false);
+  const { busy, error, run: act } = useAction();
 
-  useEffect(() => followRun(runId, setRun, (e) => setError(e.message)), [runId, follow]);
+  useEffect(() => followRun(runId, setRun, setSpans, (e) => setLoadError(e.message)), [runId, follow]);
 
-  const act = async (action) => {
-    setBusy(true);
-    setError(null);
-    try {
-      await action();
-      setFollow((n) => n + 1);
-    } catch (e) {
-      setError(e.message);
-    } finally {
-      setBusy(false);
-    }
-  };
+  const change = (action) => act(async () => {
+    await action(runId);
+    setFollow((n) => n + 1);
+  });
 
   const publish = () => {
     const warning = run.verdict === 'verified' ? '' : ' This change is NOT verified.';
     if (window.confirm(`Open a draft pull request on ${run.context.repo}?${warning}`)) {
-      act(() => createPullRequest(runId));
+      change(createPullRequest);
     }
   };
 
   const back = (
     <a href="#/" className="inline-flex items-center gap-2 text-sm text-zinc-400 hover:text-zinc-200">
-      <ArrowLeft size={15} /> All runs
+      <ArrowLeft size={15} /> Runs
     </a>
   );
   if (!run) {
-    return <div className="space-y-4">{back}{error ? <Alert>{error}</Alert> : <p className="text-zinc-500">Loading…</p>}</div>;
+    return <div className="space-y-4">{back}{loadError ? <Alert>{loadError}</Alert> : <p className="text-zinc-500">Loading…</p>}</div>;
   }
 
   const tabs = [
     run.requirements.length > 0 && ['Requirements', Requirements],
     run.files.length > 0 && ['Changes', Changes],
     run.verification && ['Verification', Verification],
-    run.model_calls.length > 0 && ['Model calls', ModelCalls],
+    run.agents.length > 0 && ['Trace', Trace],
   ].filter(Boolean);
   const [active, Panel] = tabs.find(([name]) => name === tab) || tabs[0] || [];
   const canPublish =
-    config?.pr_creation_enabled && run.status === 'completed' && run.files.length > 0 && run.context?.repo &&
+    user.can_create_pull_requests && run.status === 'completed' && run.files.length > 0 && run.context?.repo &&
     run.verdict !== 'failed' && !run.pull_request_url;
 
   return (
@@ -211,8 +240,9 @@ export default function Run({ runId, config }) {
         </div>
         <div className="flex flex-wrap items-center gap-3">
           <RunBadge run={run} />
-          {['failed', 'interrupted'].includes(run.status) && (
-            <Button primary disabled={busy} onClick={() => act(() => resumeRun(runId))}><RotateCw size={15} /> Resume</Button>
+          {run.status === 'running' && <Button disabled={busy} onClick={() => change(cancelRun)}><Square size={13} /> Stop</Button>}
+          {['failed', 'interrupted', 'cancelled'].includes(run.status) && (
+            <Button primary disabled={busy} onClick={() => change(resumeRun)}><RotateCw size={15} /> Resume</Button>
           )}
           {run.files.length > 0 && run.status !== 'running' && (
             <a href={patchUrl(runId)} className="inline-flex items-center gap-2 px-4 py-2.5 rounded-lg text-sm font-medium bg-zinc-800 hover:bg-zinc-700">
@@ -224,11 +254,11 @@ export default function Run({ runId, config }) {
         </div>
       </div>
 
-      {error && <Alert>{error}</Alert>}
+      {(error || loadError) && <Alert>{error || loadError}</Alert>}
       {run.error && <Alert>{run.error}</Alert>}
 
-      <div className="grid lg:grid-cols-3 gap-6 items-start">
-        <Steps run={run} />
+      <div className="grid grid-cols-1 lg:grid-cols-3 gap-6 items-start">
+        <div className="space-y-6 min-w-0"><Steps run={run} spans={spans} /><Usage run={run} spans={spans} /></div>
         <div className="lg:col-span-2 min-w-0 space-y-4">
           {tabs.length > 0 && (
             <div className="flex flex-wrap gap-1 border-b border-zinc-800" role="tablist">
@@ -240,7 +270,7 @@ export default function Run({ runId, config }) {
               ))}
             </div>
           )}
-          {Panel ? <Panel run={run} /> : run.status === 'running' && <p className="text-zinc-500 text-sm">Results appear here as each step finishes.</p>}
+          {Panel ? <Panel run={run} spans={spans} /> : run.status === 'running' && <p className="text-zinc-500 text-sm">Results appear here as each step finishes.</p>}
         </div>
       </div>
     </div>

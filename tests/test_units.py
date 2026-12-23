@@ -12,7 +12,9 @@ from app.services.changes import resolve, unified_diff
 from app.services.github_service import extract_archive, parse_reference, parse_repo
 from app.services.jira_service import acceptance_criteria, adf_to_text
 from app.services.repo_context import RepoSnapshot
-from app.services.verifier import run_command, verify
+from app.services.sandbox import run_command
+from app.services.verifier import verify
+from app.services.workspace import Workspace
 
 
 def change(path, action="create", **kwargs):
@@ -39,18 +41,20 @@ def test_unsafe_paths_are_rejected(path):
 def test_edits_must_match_exactly_once(repo):
     for search in ("missing", "user"):
         with pytest.raises(ValueError, match="edit 1"):
-            resolve([change("src/login.py", "modify", edits=[{"search": search, "replace": "x"}])], repo)
+            resolve([change("src/login.py", "modify", edits=[{"search": search, "replace": "x"}])], Workspace(repo, []))
 
 
 def test_cannot_overwrite_or_touch_secrets(repo):
     with pytest.raises(ValueError, match="already exists"):
-        resolve([change("src/login.py", content="x")], repo)
+        resolve([change("src/login.py", content="x")], Workspace(repo, []))
     with pytest.raises(ValueError, match="cannot be changed"):
-        resolve([change(".env", "modify", edits=[{"search": "hunter2", "replace": "x"}])], repo)
+        resolve([change(".env", "modify", edits=[{"search": "hunter2", "replace": "x"}])], Workspace(repo, []))
 
 
 def test_line_endings_are_kept(repo):
-    file = resolve([change("crlf.txt", "modify", edits=[{"search": "one\ntwo", "replace": "one\n2"}])], repo)[0]
+    file = resolve(
+        [change("crlf.txt", "modify", edits=[{"search": "one\ntwo", "replace": "one\n2"}])], Workspace(repo, [])
+    )[0]
     assert file.content == "one\r\n2\r\n"
 
 

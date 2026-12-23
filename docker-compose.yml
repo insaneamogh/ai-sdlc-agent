@@ -1,7 +1,7 @@
 services:
   app:
     build: .
-    # Local only: the API has no login. Put an authenticating proxy in front before exposing it.
+    # Local only. Create the owner's account first, then put HTTPS in front before exposing it.
     ports: ["127.0.0.1:8001:8001"]
     env_file:
       - path: .env

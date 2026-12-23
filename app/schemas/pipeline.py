@@ -2,7 +2,7 @@
 
 from enum import Enum
 from pathlib import PurePosixPath
-from typing import Annotated, List, Literal, Optional
+from typing import Annotated, Dict, List, Literal, Optional
 
 from pydantic import AfterValidator, BaseModel, Field, model_validator
 
@@ -62,7 +62,9 @@ class FileEdit(BaseModel):
 
 class CodeChange(BaseModel):
     filepath: RepoPath
-    action: Literal["create", "modify", "delete"]
+    action: Literal["edited", "create", "modify", "delete"] = Field(
+        description="edited: already changed with the editing tools"
+    )
     content: Optional[str] = None
     edits: List[FileEdit] = []
     purpose: str
@@ -88,7 +90,7 @@ class CodeOutput(BaseModel):
 class TestFile(BaseModel):
     __test__ = False
     filepath: RepoPath
-    content: str = Field(min_length=1)
+    content: Optional[str] = Field(None, min_length=1, description="Leave out when written with the tools")
 
 
 class TestCase(BaseModel):
@@ -143,3 +145,4 @@ class Verification(BaseModel):
 
     verdict: Literal["verified", "unverified", "failed"]
     checks: List[Check]
+    impact: Dict[str, List[str]] = {}

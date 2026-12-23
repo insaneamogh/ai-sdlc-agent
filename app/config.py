@@ -10,19 +10,35 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 
 
 class Settings(BaseSettings):
-    model_config = SettingsConfigDict(
-        env_file=str(PROJECT_ROOT / ".env"), env_file_encoding="utf-8", extra="ignore"
-    )
+    model_config = SettingsConfigDict(env_file=str(PROJECT_ROOT / ".env"), env_file_encoding="utf-8", extra="ignore")
 
-    # Model. Any server that speaks the OpenAI chat-completions API works.
+    # A model for the owner's account, without going through the settings page.
+    # Everyone else connects their own (see app/accounts.py).
     llm_provider: str = Field("auto", pattern="^(auto|openai|demo)$")
     openai_api_key: str = ""
     openai_base_url: str = ""
     openai_model: str = "gpt-4o"
-    llm_timeout_seconds: float = 180
-    llm_max_output_tokens: int = 8192
+
+    llm_timeout_seconds: float = 600
+    llm_max_output_tokens: int = 16_384
     # Upper bound on repository text put into one prompt (~4 characters per token).
     max_context_chars: int = 60_000
+    # Bounds of one agent step, and of one run.
+    max_agent_turns: int = 40
+    max_tool_chars: int = 400_000
+    max_run_tokens: int = 5_000_000
+    max_active_runs: int = 3
+
+    # Accounts. The first account is the owner; it alone can use the credentials in this file.
+    allow_signup: bool = True
+    share_server_credentials: bool = False
+    session_days: int = 30
+    cookie_secure: bool = False
+    # Encrypts stored keys. When empty, one is created in DATA_DIR.
+    app_secret_key: str = ""
+
+    # A SpannerCG installation the owner's agents may query, e.g. "spannercg"
+    spannercg_command: str = ""
 
     # Ticket sources
     jira_url: str = ""
@@ -31,9 +47,9 @@ class Settings(BaseSettings):
     github_token: str = ""
     github_api_url: str = "https://api.github.com"
 
-    # Verification. Running generated tests executes model-written code on this
-    # machine, so it is opt-in. See "Security" in the README.
-    run_generated_tests: bool = False
+    # Running tests executes model-written code. auto: only in a sandbox. true: on this
+    # machine when there is no sandbox (owner only). false: never.
+    run_generated_tests: str = Field("auto", pattern="^(auto|true|false)$")
     test_timeout_seconds: int = 60
     max_repair_attempts: int = 2
 
@@ -44,15 +60,11 @@ class Settings(BaseSettings):
     debug: bool = False
     log_level: str = "INFO"
     api_title: str = "AI SDLC Agent"
-    api_version: str = "1.0.0"
+    api_version: str = "2.0.0"
     cors_origins: str = "http://localhost:5000,http://127.0.0.1:5000"
 
-    @property
-    def provider(self) -> str:
-        """The provider in use: `auto` means OpenAI if configured, else the demo."""
-        if self.llm_provider != "auto":
-            return self.llm_provider
-        return "openai" if self.openai_api_key or self.openai_base_url else "demo"
+    # Set per user, never from the environment (see Accounts.settings_for).
+    is_owner: bool = Field(True, validation_alias="_is_owner")
 
     @property
     def jira_configured(self) -> bool:

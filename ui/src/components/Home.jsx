@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
-import { Play } from 'lucide-react';
+import { ArrowRight, Play } from 'lucide-react';
 import { listRuns, startRun } from '../api';
-import { Alert, Button, Card, RunBadge } from './ui';
+import { Alert, Button, Card, Field, RunBadge } from './ui';
 
 const ACTIONS = [
   ['full_pipeline', 'Full pipeline', 'Requirements, code and tests, then verify and repair'],
@@ -10,22 +10,10 @@ const ACTIONS = [
   ['generate_tests', 'Requirements and tests', 'Tests for code that is already in the repository'],
 ];
 
-const INPUT =
-  'w-full bg-zinc-950 border border-zinc-700 rounded-lg px-3 py-2.5 text-sm text-zinc-100 placeholder:text-zinc-500 focus:border-orange-500';
-
-const Field = ({ label, hint, children }) => (
-  <label className="block">
-    <span className="block text-sm font-medium text-zinc-300 mb-1.5">
-      {label} {hint && <span className="font-normal text-zinc-500">{hint}</span>}
-    </span>
-    {children}
-  </label>
-);
-
-export default function Home({ config, onOpen }) {
+export default function Home({ user, onOpen }) {
   const [typed, setTyped] = useState(false);
   const [form, setForm] = useState({ action: 'full_pipeline' });
-  const [runs, setRuns] = useState([]);
+  const [runs, setRuns] = useState(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(null);
 
@@ -33,6 +21,8 @@ export default function Home({ config, onOpen }) {
     listRuns().then(setRuns).catch((e) => setError(e.message));
   }, []);
 
+  const providers = Object.entries(user.providers);
+  const isDemo = !providers.length;
   const set = (key) => (event) => setForm({ ...form, [key]: event.target.value });
 
   const start = async (body) => {
@@ -53,24 +43,29 @@ export default function Home({ config, onOpen }) {
   };
 
   return (
-    <div className="max-w-2xl mx-auto space-y-6">
+    <div className="grid lg:grid-cols-[minmax(0,1fr)_22rem] gap-8 items-start">
+      <div className="space-y-6 min-w-0">
       <div>
-        <h1 className="text-3xl font-bold text-white">From ticket to checked change</h1>
-        <p className="mt-2 text-zinc-400">
-          The agent works out the requirements, writes code and tests, and verifies the result before you review it.
+        <h1 className="text-3xl sm:text-4xl font-bold tracking-tight">From ticket to checked change</h1>
+        <p className="mt-3 text-zinc-400 max-w-xl">
+          The agent reads your repository, writes the code and its tests, runs them, and fixes what fails. You review the result.
         </p>
       </div>
 
-      {config?.provider === 'demo' && (
-        <Card title="Demo mode" aside={
-          <Button primary disabled={busy} onClick={() => start({ ticket_id: config.demo_ticket })}>
-            <Play size={15} /> Run the demo
-          </Button>
-        }>
-          <p className="text-sm text-zinc-400">
-            No model is configured. The demo plays a bundled answer for sample ticket {config.demo_ticket}; its tests
-            really run. Set OPENAI_API_KEY in .env and restart to work on your own tickets.
-          </p>
+      {isDemo && (
+        <Card className="border-orange-900/70 bg-gradient-to-br from-orange-950/50 to-zinc-900/60">
+          <div className="flex flex-wrap items-center gap-4">
+            <div className="flex-1 min-w-[15rem]">
+              <h2 className="font-semibold">Connect a model to work on your own tickets</h2>
+              <p className="mt-1 text-sm text-zinc-400">
+                Until then, the demo plays a bundled answer for sample ticket {user.demo_ticket}. Its tests really run.
+              </p>
+            </div>
+            <div className="flex flex-wrap gap-2">
+              <a href="#/welcome" className="inline-flex items-center gap-2 px-4 py-2.5 rounded-lg text-sm font-medium bg-orange-700 hover:bg-orange-600">Connect a model <ArrowRight size={15} /></a>
+              <Button disabled={busy} onClick={() => start({ ticket_id: user.demo_ticket })}><Play size={15} /> Run the demo</Button>
+            </div>
+          </div>
         </Card>
       )}
 
@@ -95,27 +90,27 @@ export default function Home({ config, onOpen }) {
           {typed ? (
             <>
               <Field label="Title">
-                <input className={INPUT} required value={form.title || ''} onChange={set('title')} />
+                <input className="input" required value={form.title || ''} onChange={set('title')} />
               </Field>
               <Field label="Description">
-                <textarea className={INPUT} required rows={5} value={form.description || ''} onChange={set('description')} />
+                <textarea className="input" required rows={5} value={form.description || ''} onChange={set('description')} />
               </Field>
               <Field label="Acceptance criteria" hint="(optional)">
-                <textarea className={INPUT} rows={3} value={form.acceptance_criteria || ''} onChange={set('acceptance_criteria')} />
+                <textarea className="input" rows={3} value={form.acceptance_criteria || ''} onChange={set('acceptance_criteria')} />
               </Field>
             </>
           ) : (
-            <Field label="Ticket" hint={config?.jira_configured ? '(Jira key or GitHub issue)' : '(GitHub issue, or a sample: PROJ-123 to PROJ-127)'}>
-              <input className={INPUT} required={!form.github_pr} placeholder="PROJ-125 or owner/repo#12" value={form.ticket_id || ''} onChange={set('ticket_id')} />
+            <Field label="Ticket" hint={user.jira ? '(Jira key or GitHub issue)' : '(GitHub issue, or a sample: PROJ-123 to PROJ-127)'}>
+              <input className="input" required={!form.github_pr} placeholder="PROJ-125 or owner/repo#12" value={form.ticket_id || ''} onChange={set('ticket_id')} />
             </Field>
           )}
 
           <div className="grid sm:grid-cols-2 gap-5">
             <Field label="GitHub repository" hint="(optional)">
-              <input className={INPUT} placeholder="owner/repo" value={form.github_repo || ''} onChange={set('github_repo')} />
+              <input className="input" placeholder="owner/repo" value={form.github_repo || ''} onChange={set('github_repo')} />
             </Field>
             <Field label="Related pull request" hint="(optional)">
-              <input className={INPUT} placeholder="owner/repo#42 or URL" value={form.github_pr || ''} onChange={set('github_pr')} />
+              <input className="input" placeholder="owner/repo#42 or URL" value={form.github_pr || ''} onChange={set('github_pr')} />
             </Field>
           </div>
 
@@ -123,7 +118,7 @@ export default function Home({ config, onOpen }) {
             <legend className="text-sm font-medium text-zinc-300 mb-2">What to do</legend>
             <div className="grid sm:grid-cols-2 gap-2">
               {ACTIONS.map(([value, label, hint]) => (
-                <label key={value} className={`flex gap-3 p-3 rounded-lg border cursor-pointer ${form.action === value ? 'border-orange-600 bg-orange-950/30' : 'border-zinc-800 hover:border-zinc-600'}`}>
+                <label key={value} className={`flex gap-3 p-3 rounded-xl border cursor-pointer transition-colors ${form.action === value ? 'border-orange-600 bg-orange-950/30' : 'border-zinc-800 hover:border-zinc-600'}`}>
                   <input type="radio" name="action" value={value} checked={form.action === value} onChange={set('action')} className="mt-1 accent-orange-600" />
                   <span>
                     <span className="block text-sm text-zinc-200">{label}</span>
@@ -135,10 +130,12 @@ export default function Home({ config, onOpen }) {
           </fieldset>
 
           <div className="flex flex-wrap items-end gap-3">
-            {config?.provider !== 'demo' && (
+            {!isDemo && (
               <div className="flex-1 min-w-[12rem]">
-                <Field label="Model" hint="(optional)">
-                  <input className={INPUT} placeholder={config?.model} value={form.model || ''} onChange={set('model')} />
+                <Field label="Model">
+                  <select className="input" value={form.provider || user.default_provider} onChange={set('provider')}>
+                    {providers.map(([id, p]) => <option key={id} value={id}>{p.name}: {p.model}</option>)}
+                  </select>
                 </Field>
               </div>
             )}
@@ -149,25 +146,25 @@ export default function Home({ config, onOpen }) {
         </Card>
       </form>
 
-      {runs.length > 0 && (
-        <Card title="Recent runs">
-          <ul className="divide-y divide-zinc-800">
-            {runs.map((run) => (
-              <li key={run.request_id}>
-                <a href={`#/runs/${run.request_id}`} className="flex items-center gap-4 py-3 hover:bg-zinc-800/40">
-                  <span className="min-w-0 flex-1">
-                    <span className="block text-sm text-zinc-200 truncate">{run.ticket.title}</span>
-                    <span className="block text-xs text-zinc-500">
-                      {run.ticket_id} · {run.model} · {new Date(run.started_at).toLocaleString()}
-                    </span>
-                  </span>
+      </div>
+      <Card title="Recent runs">
+        {runs?.length === 0 && <p className="text-sm text-zinc-500">Your runs will appear here.</p>}
+        <ul className="-mx-2 space-y-1">
+          {runs?.map((run) => (
+            <li key={run.request_id}>
+              <a href={`#/runs/${run.request_id}`} className="block rounded-lg px-2 py-2.5 hover:bg-zinc-800/60">
+                <span className="flex items-start justify-between gap-3">
+                  <span className="text-sm text-zinc-200 line-clamp-2">{run.ticket.title}</span>
                   <RunBadge run={run} />
-                </a>
-              </li>
-            ))}
-          </ul>
-        </Card>
-      )}
+                </span>
+                <span className="block mt-1 text-xs text-zinc-500 truncate">
+                  {run.ticket_id} · {run.model} · {new Date(run.started_at).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })}
+                </span>
+              </a>
+            </li>
+          ))}
+        </ul>
+      </Card>
     </div>
   );
 }

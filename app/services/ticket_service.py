@@ -3,7 +3,7 @@
 import json
 from typing import List, Optional
 
-from app.config import PROJECT_ROOT, get_settings
+from app.config import PROJECT_ROOT, Settings
 from app.errors import NotFoundError
 from app.services.github_service import GitHubService, parse_reference
 from app.services.jira_service import JiraService
@@ -15,11 +15,11 @@ def sample_tickets() -> List[dict]:
     return [{**{k: t.get(k) for k in keys}, "source": "sample"} for t in data["tickets"]]
 
 
-async def find_ticket(ticket_id: str) -> dict:
+async def find_ticket(ticket_id: str, settings: Settings) -> dict:
     """GitHub issue reference, then Jira, then the bundled samples when Jira is not set up."""
     reference = parse_reference(ticket_id)
     if reference:
-        async with GitHubService() as github:
+        async with GitHubService(settings) as github:
             issue = await github.get_issue(*reference)
         return {
             "ticket_id": f"{reference[0]}#{reference[1]}",
@@ -29,8 +29,8 @@ async def find_ticket(ticket_id: str) -> dict:
             "status": issue["state"],
             "source": "github",
         }
-    if get_settings().jira_configured:
-        async with JiraService() as jira:
+    if settings.jira_configured:
+        async with JiraService(settings) as jira:
             return await jira.get_ticket(ticket_id)
     for ticket in sample_tickets():
         if ticket["ticket_id"].lower() == ticket_id.strip().lower():

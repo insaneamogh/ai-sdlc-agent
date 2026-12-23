@@ -2,6 +2,7 @@ import io
 import json
 import tarfile
 import threading
+from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
@@ -26,14 +27,27 @@ def isolated_settings(monkeypatch, tmp_path):
     for name in Settings.model_fields:
         monkeypatch.delenv(name.upper(), raising=False)
     monkeypatch.setenv("DATA_DIR", str(tmp_path / "data"))
+    monkeypatch.setenv("GITHUB_API_URL", "http://127.0.0.1:9")  # never the real one
     get_settings.cache_clear()
     yield
     get_settings.cache_clear()
 
 
+LOGIN = {"email": "ada@example.com", "password": "correct horse"}
+
+
+@contextmanager
+def signed_in(login=LOGIN):
+    """A client for the app, signed in as `login`. The first account is the owner."""
+    with TestClient(app) as c:
+        if c.post("/api/v1/auth/login", json=login).status_code != 200:
+            assert c.post("/api/v1/auth/signup", json=login).status_code == 201
+        yield c
+
+
 @pytest.fixture
 def client():
-    with TestClient(app) as c:
+    with signed_in() as c:
         yield c
 
 
@@ -41,13 +55,14 @@ class FakeServer:
     """Answers with `handler(method, path, headers, body) -> (status, headers, bytes)`."""
 
     def __init__(self, handler):
-        self.requests = []
+        self.requests, self.headers = [], []
         outer = self
 
         class Handler(BaseHTTPRequestHandler):
             def _serve(self):
                 body = self.rfile.read(int(self.headers.get("Content-Length") or 0))
                 outer.requests.append((self.command, self.path, json.loads(body) if body else None))
+                outer.headers.append(dict(self.headers))
                 status, headers, data = handler(*outer.requests[-1][:2], self.headers, outer.requests[-1][2])
                 self.send_response(status)
                 for key, value in {**headers, "Content-Length": str(len(data))}.items():
@@ -73,20 +88,33 @@ def reply_json(value, status=200):
     return status, {"Content-Type": "application/json"}, json.dumps(value).encode()
 
 
+class Calls(list):
+    """A model reply that calls tools: a list of (name, arguments)."""
+
+
 @pytest.fixture
 def model_server(monkeypatch):
     """An OpenAI-compatible server. Put replies (dict, str or (status, error)) in `.replies`."""
     replies = []
 
     def handle(method, path, headers, body):
+        if path.endswith("/models"):
+            ids = {"test-model": 1, "text-embedding-9": 3, "newer-model": 2}
+            return reply_json({"data": [{"id": i, "created": c} for i, c in ids.items()]})
         reply = replies.pop(0)
         if isinstance(reply, tuple):
             return reply_json({"error": {"message": reply[1], "type": "invalid_request_error"}}, reply[0])
-        content = reply if isinstance(reply, str) else json.dumps(reply)
+        if isinstance(reply, Calls):
+            message = {"role": "assistant", "content": None, "tool_calls": [
+                {"id": f"call_{i}", "type": "function", "function": {"name": n, "arguments": json.dumps(a)}}
+                for i, (n, a) in enumerate(reply)
+            ]}  # fmt: skip
+        else:
+            message = {"role": "assistant", "content": reply if isinstance(reply, str) else json.dumps(reply)}
         return reply_json(
             {
                 "id": "x", "object": "chat.completion", "created": 0, "model": body["model"],
-                "choices": [{"index": 0, "finish_reason": "stop", "message": {"role": "assistant", "content": content}}],
+                "choices": [{"index": 0, "finish_reason": "stop", "message": message}],
                 "usage": {"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15},
             }
         )  # fmt: skip
@@ -116,11 +144,18 @@ def github_server(monkeypatch):
         if method == "POST":
             return reply_json({"sha": "b" * 40, "html_url": "https://github.com/acme/shop/pull/7"}, 201)
         return {
+            "/user": lambda: reply_json({"login": "ada"}),
             "/repos/acme/shop": lambda: reply_json({"default_branch": "main"}),
             "/repos/acme/shop/commits/main": lambda: reply_json({"sha": SHA}),
             f"/repos/acme/shop/git/commits/{SHA}": lambda: reply_json({"tree": {"sha": "c" * 40}}),
-            f"/repos/acme/shop/tarball/{SHA}": lambda: (200, {"Content-Type": "application/x-gzip"}, tarball(REPO_FILES)),
-            "/repos/acme/shop/issues/12": lambda: reply_json({"title": "Add discounts", "body": "Support a discount.", "state": "open"}),
+            f"/repos/acme/shop/tarball/{SHA}": lambda: (
+                200,
+                {"Content-Type": "application/x-gzip"},
+                tarball(REPO_FILES),
+            ),
+            "/repos/acme/shop/issues/12": lambda: reply_json(
+                {"title": "Add discounts", "body": "Support a discount.", "state": "open"}
+            ),
         }.get(path, lambda: reply_json({"message": "Not Found"}, 404))()
 
     server = FakeServer(handle)

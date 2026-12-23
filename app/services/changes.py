@@ -4,7 +4,7 @@ import difflib
 from typing import List, Optional
 
 from app.schemas.pipeline import CodeChange, FileEdit, ResolvedFile
-from app.services.repo_context import RepoSnapshot
+from app.services.workspace import Workspace
 
 
 def unified_diff(path: str, before: Optional[str], after: Optional[str], mode: str = "100644") -> str:
@@ -53,39 +53,47 @@ def apply_edits(path: str, text: str, edits: List[FileEdit]) -> str:
     return text.replace("\n", "\r\n") if crlf else text
 
 
-def resolve(changes: List[CodeChange], repo: Optional[RepoSnapshot]) -> List[ResolvedFile]:
+def resolve(changes: List[CodeChange], workspace: Workspace) -> List[ResolvedFile]:
     """Turn proposed changes into final files. Raises ValueError the model can act on."""
     resolved, seen = [], set()
+    by_tools = workspace.tool_changes()
     for change in changes:
         path = change.filepath
         if path in seen:
             raise ValueError(f"{path} is listed twice; combine its changes")
         seen.add(path)
-        exists = bool(repo and repo.exists(path))
-        original, content, mode = None, change.content, "100644"
-        if change.action == "create":
-            if exists:
+        exists = workspace.exists(path)
+        current = workspace.read(path) if exists else None
+        if change.action == "edited" or (change.action == "delete" and not exists and path in by_tools):
+            if path not in by_tools:
+                raise ValueError(f"{path} is listed as edited, but no tool changed it")
+            content = current
+        elif change.action == "create":
+            if exists and path not in by_tools:
                 raise ValueError(f"{path} already exists; use action 'modify' with 'edits'")
+            content = change.content
         else:
-            original = repo.read(path) if exists else None
-            if original is None:
+            if current is None:
                 raise ValueError(f"{path} cannot be changed: it is not a readable text file in the repository")
-            mode = repo.mode(path)
-            content = None if change.action == "delete" else apply_edits(path, original, change.edits)
-            if content == original:
-                raise ValueError(f"{path}: the edits change nothing")
+            content = None if change.action == "delete" else apply_edits(path, current, change.edits)
+        original = workspace.original(path)
+        if content == original:
+            raise ValueError(f"{path}: the edits change nothing")
         resolved.append(
             finalize(
                 ResolvedFile(
                     filepath=path,
-                    action=change.action,
+                    action="create" if original is None else "delete" if content is None else "modify",
                     kind="code",
                     original=original,
                     content=content,
-                    mode=mode,
+                    mode=workspace.base.mode(path) if original is not None else "100644",
                     purpose=change.purpose,
                     implements_requirements=change.implements_requirements,
                 )
             )
         )
+    forgotten = [p for p in by_tools if p not in seen]
+    if forgotten:
+        raise ValueError(f"you also changed {', '.join(forgotten)}; list every changed file with action 'edited'")
     return resolved

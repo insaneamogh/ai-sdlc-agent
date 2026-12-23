@@ -41,7 +41,7 @@ export default function FileDiff({ file, open: initiallyOpen }) {
   const Chevron = open ? ChevronDown : ChevronRight;
 
   return (
-    <div className="border border-zinc-800 rounded-xl overflow-hidden">
+    <div className="border border-zinc-800 rounded-2xl overflow-hidden">
       <div className="flex items-center gap-3 bg-zinc-900 px-4 py-2.5">
         <button type="button" aria-expanded={open} onClick={() => setOpen(!open)} className="flex items-center gap-2 min-w-0 flex-1 text-left">
           <Chevron size={16} className="text-zinc-500 shrink-0" />
