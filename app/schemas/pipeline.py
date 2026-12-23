@@ -30,6 +30,7 @@ class ActionType(str, Enum):
     GENERATE_CODE = "generate_code"
     GENERATE_TESTS = "generate_tests"
     FULL_PIPELINE = "full_pipeline"
+    REVIEW_PULL_REQUEST = "review_pull_request"
 
 
 class Requirement(BaseModel):
@@ -124,6 +125,53 @@ class RevisionOutput(BaseModel):
     requirements: List[Requirement] = Field(
         [], description="Only when the user changed what is required: the complete new list"
     )
+
+
+Severity = Literal["critical", "high", "medium", "low"]
+
+
+class Finding(BaseModel):
+    id: str = Field(pattern=r"^F\d+$", description="F1, F2, ...")
+    title: str = Field(min_length=5, max_length=200)
+    severity: Severity
+    category: Literal["bug", "security", "regression", "missing_requirement", "performance", "tests", "maintainability"]
+    path: RepoPath
+    line: Optional[int] = Field(None, ge=1, description="Line in the file as it is after the change")
+    explanation: str = Field(description="What is wrong and why")
+    failure: str = Field(description="Concrete input or situation, and the wrong result")
+    evidence: Literal["reproduced", "traced"] = Field(
+        description="reproduced: a test or check you ran shows it. traced: you followed the code that leads to it"
+    )
+    suggestion: str = Field("", description="How to fix it")
+
+
+class ReviewOutput(BaseModel):
+    summary: str = Field(description="What the pull request does and whether it achieves it, in 2 to 4 sentences")
+    findings: List[Finding] = []
+
+    @model_validator(mode="after")
+    def _unique(self):
+        if len({f.id for f in self.findings}) != len(self.findings):
+            raise ValueError("finding ids must be unique")
+        return self
+
+
+class Judgement(BaseModel):
+    id: str
+    holds: bool
+    severity: Severity
+    reason: str
+
+
+class CheckedFindings(BaseModel):
+    judgements: List[Judgement]
+
+
+class Review(BaseModel):
+    verdict: Literal["clean", "comments", "changes_requested"]
+    summary: str
+    findings: List[Finding]
+    dismissed: List[Dict[str, str]] = []
 
 
 class ResolvedFile(BaseModel):

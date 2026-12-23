@@ -44,6 +44,8 @@ class Settings(BaseSettings):
     jira_url: str = ""
     jira_email: str = ""
     jira_api_token: str = ""
+    clickup_token: str = ""
+    clickup_api_url: str = "https://api.clickup.com/api/v2"
     github_token: str = ""
     github_api_url: str = "https://api.github.com"
 
@@ -66,11 +68,12 @@ class Settings(BaseSettings):
     debug: bool = False
     log_level: str = "INFO"
     api_title: str = "AI SDLC Agent"
-    api_version: str = "2.1.0"
+    api_version: str = "2.2.0"
     cors_origins: str = "http://localhost:5000,http://127.0.0.1:5000"
 
     # Set per user, never from the environment (see Accounts.settings_for).
     is_owner: bool = Field(True, validation_alias="_is_owner")
+    mcp_servers: list = Field([], validation_alias="_mcp_servers")
 
     @property
     def jira_configured(self) -> bool:

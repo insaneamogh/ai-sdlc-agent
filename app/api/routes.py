@@ -16,25 +16,32 @@ from app.orchestration.runner import FINAL_EVENTS, RunManager, outdated
 from app.schemas.pipeline import ActionType
 from app.services.github_service import GitHubService, parse_reference, parse_repo
 from app.services.jira_service import JiraService
-from app.services.ticket_service import find_ticket, manual_ticket, sample_tickets
+from app.services.ticket_service import find_ticket, manual_ticket, open_work, resolve, sample_tickets
 
 # Everything here needs a signed-in user, except /health in app/main.py.
 router = APIRouter(dependencies=[Depends(current_user)])
 
 
 class AnalyzeRequest(BaseModel):
-    """A ticket by id, or typed in as title and description, or taken from a pull request."""
+    """What to work on: `input` takes anything, the other fields say it explicitly."""
 
+    input: Optional[str] = Field(
+        None,
+        max_length=100_000,
+        description="A Jira, ClickUp or GitHub link or id, a pull request, or the task in your own words",
+        examples=["https://github.com/owner/repo/pull/42"],
+    )
     ticket_id: Optional[str] = Field(None, max_length=300, examples=["PROJ-125", "owner/repo#12"])
     title: Optional[str] = Field(None, max_length=500)
     description: Optional[str] = Field(None, max_length=100_000)
     acceptance_criteria: Optional[str] = Field(None, max_length=50_000)
-    action: ActionType = ActionType.FULL_PIPELINE
+    action: Optional[ActionType] = Field(
+        None, description="By default a pull request is reviewed, and anything else goes through the full pipeline"
+    )
     github_repo: Optional[str] = Field(None, max_length=300, examples=["owner/repo"])
-    github_pr: Optional[str] = Field(None, max_length=300, examples=["https://github.com/owner/repo/pull/42"])
+    github_pr: Optional[str] = Field(None, max_length=300, description="Work on top of this pull request, or review it")
     provider: Optional[str] = Field(None, max_length=50, description="A connected provider; your default if empty")
     model: Optional[str] = Field(None, max_length=200, description="Another model of that provider")
-
     review_requirements: bool = Field(False, description="Wait for approval before writing code")
 
     @model_validator(mode="after")
@@ -42,9 +49,17 @@ class AnalyzeRequest(BaseModel):
         for name, value in self:
             if isinstance(value, str) and not isinstance(value, ActionType):
                 setattr(self, name, value.strip() or None)
-        if not (self.ticket_id or self.title or self.github_pr):
-            raise ValueError("Provide ticket_id, title or github_pr")
+        if not (self.input or self.ticket_id or self.title or self.github_pr):
+            raise ValueError("Provide input, ticket_id, title or github_pr")
         return self
+
+
+class ResolveRequest(BaseModel):
+    input: str = Field(min_length=1, max_length=100_000)
+
+
+class FindingsRequest(BaseModel):
+    ids: List[str] = Field(min_length=1, max_length=200)
 
 
 class TicketInput(BaseModel):
@@ -85,24 +100,46 @@ def manager(request: Request) -> RunManager:
 async def start_run(request: Request, user: dict, body: AnalyzeRequest) -> dict:
     settings = request.app.state.accounts.settings_for(user)
     repo = parse_repo(body.github_repo) if body.github_repo else None
-    pull_request = None
+    ticket = pull = linked = None
+    if body.input:
+        found = await resolve(body.input, settings)
+        ticket, pull = found["ticket"], found["pull_request"]
+        # A pull request or issue says where the code is. A link inside a ticket is only a hint.
+        certain = pull or ticket["source"] == "github"
+        repo = found["repo"] if certain and not repo else repo or found["repo"]
     if body.github_pr:
         reference = parse_reference(body.github_pr)
         if not reference:
             raise SDLCError("Not a pull request. Use its URL or owner/repo#12.")
         async with GitHubService(settings) as github:
-            pull_request = await github.get_pr(*reference)
-        repo = repo or reference[0]
+            pull = await github.find_pull(*reference)
+        if not pull:
+            raise NotFoundError(f"{body.github_pr} is not a pull request, or your GitHub token cannot see it.")
     if body.title:
         ticket = manual_ticket(body.ticket_id, body.title, body.description or "", body.acceptance_criteria)
     elif body.ticket_id:
         ticket = await find_ticket(body.ticket_id, settings)
-    else:
-        ticket = manual_ticket(f"PR-{pull_request['number']}", pull_request["title"], pull_request["description"], None)
-    if body.action == ActionType.GENERATE_TESTS and not repo:
+    explicit = ticket if not body.input else None
+    if not ticket:
+        ticket = manual_ticket(f"PR-{pull['number']}", pull["title"], pull["description"], None)
+    action = body.action or (ActionType.REVIEW_PULL_REQUEST if pull else ActionType.FULL_PIPELINE)
+    base = None
+    if action == ActionType.REVIEW_PULL_REQUEST:
+        if not pull:
+            raise SDLCError("Reviewing needs a pull request. Paste its link.")
+        if explicit:  # the ticket says what the pull request should do
+            linked, ticket = explicit, manual_ticket(f"PR-{pull['number']}", pull["title"], pull["description"], None)
+        repo = pull["repo"]
+    elif pull:
+        repo = repo or pull["repo"]
+        if repo == pull["repo"] and pull["state"] == "open":
+            base = {"branch": None if pull["fork"] else pull["head_branch"], "sha": pull["head_sha"]}
+        async with GitHubService(settings) as github:
+            pull = {**pull, "diff": await github.pull_diff(pull["repo"], pull["number"])}
+    if action == ActionType.GENERATE_TESTS and not repo:
         raise SDLCError("Generating tests on their own needs a repository whose code they test.")
     return manager(request).start(
-        user, ticket, body.action.value, repo, pull_request, body.provider, body.model, body.review_requirements
+        user, ticket, action.value, repo, pull, body.provider, body.model, body.review_requirements, base, linked
     )
 
 
@@ -125,7 +162,9 @@ def present(record: dict) -> Dict[str, Any]:
         "ticket": state["ticket"],
         "action": state["action"],
         "status": record["status"],
-        "verdict": (state.get("verification") or {}).get("verdict"),
+        "verdict": (state.get("review_result") or {}).get("verdict")
+        if state["action"] == ActionType.REVIEW_PULL_REQUEST
+        else (state.get("verification") or {}).get("verdict"),
         "error": record["error"],
         "provider": record["provider"],
         "model": record["model"],
@@ -150,6 +189,11 @@ def present(record: dict) -> Dict[str, Any]:
         "repair_error": state.get("repair_error"),
         "usage": record.get("usage", {}),
         "conversation": state.get("conversation", []),
+        "review": state.get("review_result"),
+        "review_url": record.get("review_url"),
+        "reviewed": {k: v for k, v in (state.get("pull_request") or {}).items() if k != "diff"} or None,
+        "linked_ticket": state.get("linked_ticket"),
+        "other_files": state.get("other_files", []),
         "pull_request_url": record["pull_request_url"],
         "pull_request_outdated": outdated(record),
     }
@@ -189,6 +233,42 @@ async def analyze_stream(body: AnalyzeRequest, request: Request, user: dict = De
     return stream(manager(request), record["id"])
 
 
+@router.post("/resolve")
+async def resolve_input(body: ResolveRequest, request: Request, user: dict = Depends(current_user)):
+    """What a pasted link, id or text refers to, and the repository it is probably about."""
+    found = await resolve(body.input, request.app.state.accounts.settings_for(user))
+    if not found["repo"]:
+        found["repo"] = manager(request).usual_repo(user, found["ticket"]["ticket_id"])
+        found["repo_is_guess"] = bool(found["repo"])
+    return found
+
+
+@router.get("/work")
+async def list_open_work(settings: Settings = Depends(user_settings)):
+    """Your open tickets in Jira, ClickUp and GitHub, and pull requests that wait for your review."""
+    return await open_work(settings)
+
+
+@router.get("/repositories")
+async def list_repositories(settings: Settings = Depends(user_settings)) -> List[str]:
+    if not settings.github_token:
+        return []
+    async with GitHubService(settings) as github:
+        return await github.repositories()
+
+
+@router.post("/runs/{run_id}/fix", status_code=202)
+async def fix_findings(run_id: str, body: FindingsRequest, request: Request, user: dict = Depends(current_user)):
+    """Start a new run that fixes the chosen problems of a review. Answers with the new run."""
+    return present(manager(request).fix(run_id, user, body.ids))
+
+
+@router.post("/runs/{run_id}/post-review")
+async def post_review(run_id: str, body: FindingsRequest, request: Request, user: dict = Depends(current_user)):
+    """Post the chosen problems as review comments on the pull request."""
+    return present(await manager(request).post_review(run_id, user, body.ids))
+
+
 @router.post("/runs", status_code=202)
 async def create_run(body: AnalyzeRequest, request: Request, user: dict = Depends(current_user)):
     """Start the pipeline and return at once. Follow it with /runs/{id}/events."""
@@ -200,8 +280,8 @@ async def list_runs(
     request: Request, limit: int = Query(20, ge=1, le=100), user: dict = Depends(current_user)
 ) -> List[dict]:
     keys = ("request_id", "ticket_id", "ticket", "action", "status", "verdict", "model", "started_at", "completed_at")
-    runs = [present(record) for record in manager(request).store.recent(user["id"], limit)]
-    return [{key: run[key] for key in keys} for run in runs]
+    runs = [(present(r), r["state"].get("github_repo")) for r in manager(request).store.recent(user["id"], limit)]
+    return [{**{key: run[key] for key in keys}, "repo": repo} for run, repo in runs]
 
 
 @router.get("/runs/{run_id}")
@@ -315,6 +395,7 @@ async def list_agents():
             {"name": "CodeGenerator", "description": "Implements the requirements as edits to the repository"},
             {"name": "TestGenerator", "description": "Writes tests traced to the requirements"},
             {"name": "Verifier", "description": "Checks syntax, requirement coverage, new and existing tests"},
+            {"name": "Reviewer", "description": "Finds problems in a pull request, then tries to refute each one"},
             {"name": "Reviser", "description": "Changes the result after a reply or a review"},
             {"name": "Repair", "description": "Fixes changes that failed verification"},
         ]

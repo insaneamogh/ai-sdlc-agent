@@ -43,15 +43,32 @@ def ticket_text(ticket: dict, pull_request: Optional[dict]) -> str:
     return text
 
 
+GUIDES = ("AGENTS.md", "CLAUDE.md", "CONTRIBUTING.md", ".github/copilot-instructions.md", ".cursorrules")
+
+
+def guidelines(repo: RepoSnapshot, budget: int = 8_000) -> str:
+    """What the team wrote down for contributors. Style and structure advice, for the model to weigh."""
+    found = {}
+    for path in GUIDES:
+        text = repo.read(path) if path in repo.paths else None
+        if text and budget > 200:
+            found[path] = text[: min(5_000, budget)]
+            budget -= len(found[path])
+    intro = "The project's own guidelines for contributors. Follow what they say about style, structure and tests:\n"
+    return intro + _files(found) if found else ""
+
+
 def repo_text(repo: Optional[RepoSnapshot], query: str, budget: int, toolbox: Optional[Toolbox] = None) -> str:
     """With tools, an outline and the best matches from the code graph; otherwise whole files."""
     if not repo:
         return _section("repository", "No repository was provided. This is a new, empty project.")
     if not toolbox:
-        return _section("repository", f"All files:\n{repo.listing()}\n\n{_files(repo.select(query, budget))}")
+        parts = [guidelines(repo), f"All files:\n{repo.listing()}", _files(repo.select(query, budget))]
+        return _section("repository", "\n\n".join(p for p in parts if p))
     budget = min(budget, GRAPH_CONTEXT_CHARS)
     graph = toolbox.graph
     parts = [
+        guidelines(repo),
         f"Outline of the most relevant files ({len(repo.paths)} files in total):\n{graph.outline(query, budget // 4)}",
         f"Best matches for the ticket:\n{graph.explore(query, budget // 2)}",
         _files(repo.manifests(budget // 4)),

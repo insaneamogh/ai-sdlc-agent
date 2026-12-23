@@ -11,6 +11,8 @@ export const STEP_NAMES = {
   Verifier: 'Verify',
   Repair: 'Repair',
   Reviser: 'Revise',
+  Examiner: 'Run checks',
+  Reviewer: 'Review',
 };
 
 const TOOLS = {
@@ -21,7 +23,7 @@ const TOOLS = {
 
 /** What a model or tool call did, in a few words. */
 export const describe = (span) =>
-  span.kind === 'model' ? `Model turn ${span.attempt}` : `${TOOLS[span.name] || span.name}${span.detail && span.detail !== '*' ? ` ${span.detail}` : ''}`;
+  span.kind === 'model' ? `Model turn ${span.attempt}` : `${TOOLS[span.name] || `Used ${span.name.replace('__', ': ')}`}${span.detail && span.detail !== '*' ? ` ${span.detail}` : ''}`;
 
 const time = (iso) => new Date(iso).getTime();
 

@@ -43,7 +43,7 @@ def test_code_without_tests_is_not_called_verified(client):
 def test_unknown_ticket_is_an_error_not_a_mock(client):
     response = analyze(client, ticket_id="NOPE-1")
     assert response.status_code == 404
-    assert "Jira is not configured" in response.json()["detail"]
+    assert "neither Jira nor ClickUp" in response.json()["detail"]
 
 
 @pytest.mark.parametrize("body", [{"action": "nonsense"}, {"ticket_id": "  "}])
@@ -132,7 +132,7 @@ def test_pull_requests_are_off_by_default(client):
 
 
 def test_other_endpoints(client):
-    assert len(client.get("/api/v1/agents").json()["agents"]) == 6
+    assert len(client.get("/api/v1/agents").json()["agents"]) == 7
     assert "graph TD" in client.get("/api/v1/workflow/diagram").json()["diagram"]
     assert client.get("/api/v1/tickets/PROJ-124").json()["source"] == "sample"
     assert client.get("/api/v1/jira/test").json() == {"configured": False, "connected": False}

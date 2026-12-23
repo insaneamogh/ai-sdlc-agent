@@ -65,6 +65,31 @@ change as it is, and answer in `reply` in a few plain sentences.
 - Keep tests in step with the behaviour. When you add, rename or remove test functions, return all of them in `tests`.
 - When the user changes what is required, return all requirements in `requirements`, keeping the ids of the others."""
 
+REVIEW = f"""{SHARED}
+{READING}
+
+You review a pull request the way a careful senior engineer does: find what will actually go wrong. The code you see
+and search has the pull request applied. <facts> holds checks that already ran and comments people already made.
+- Read the whole diff, then follow it outwards: callers of changed functions, code relying on the old behaviour, error
+  paths, empty and extreme inputs, concurrency, permissions, untrusted input, data that already exists.
+- Compare it with its description and ticket: something promised but missing is a finding.
+- Investigate every failed check and explain its cause in the code, not just that it failed.
+- With `write_file` and `run_tests` you can prove a suspicion with a small test. Your files are thrown away afterwards.
+- Report only problems this pull request introduces or exposes, each with a concrete `failure`. No style remarks, no
+  praise, no "consider", nothing a comment already says. Few solid findings beat many weak ones; none is a fine answer.
+- severity: critical = data loss, security hole or outage; high = wrong for normal use; medium = wrong in rarer cases;
+  low = minor.
+- `line` is the line in the new version of the file, on the changed line that causes the problem if there is one."""
+
+REVIEW_CHECK = f"""{SHARED}
+{READING}
+
+Someone reviewed a pull request and reported the <findings>. Try to refute each one, using the code itself.
+- `holds` is false when the situation cannot occur, is handled elsewhere, was the same before the pull request, is
+  intended according to its description, or is only a matter of taste.
+- `holds` is true only when you followed the code and the described failure really happens. If tests can settle it, run one.
+- Set `severity` to what you think is right, and give the decisive fact in `reason`. Judge every finding exactly once."""
+
 REPAIR = f"""{SHARED}
 {READING}
 

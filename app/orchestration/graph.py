@@ -13,14 +13,18 @@ from typing import Any, Callable, Dict, List, Optional, TypedDict
 from langgraph.graph import END, START, StateGraph
 
 from app.agents import agents
+from app.agents.review import review
 from app.agents.tools import Toolbox
 from app.codegraph.graph import CodeGraph, FactsCache
 from app.config import Settings
 from app.errors import SDLCError
 from app.llm.backends import ContextTooLongError, ToolsUnsupportedError
+from app.llm.mcp import Connectors
 from app.schemas.pipeline import RequirementSpec, ResolvedFile, TestOutput, Verification
 from app.services.github_service import GitHubService
+from app.services.pull_review import changed_files, examine
 from app.services.repo_context import RepoSnapshot
+from app.services.ticket_service import linked_ticket
 from app.services.verifier import verify
 from app.services.workspace import Workspace
 from app.utils.logger import logger
@@ -33,6 +37,8 @@ STEPS = {
     "verify": "Verifier",
     "repair": "Repair",
     "revise": "Reviser",
+    "examine": "Examiner",
+    "review": "Reviewer",
 }
 MIN_CONTEXT_CHARS = 4_000
 
@@ -54,6 +60,10 @@ class RunState(TypedDict, total=False):
     approved: bool
     feedback: bool  # the last message of `conversation` is waiting for an answer
     conversation: List[dict]  # what the user wrote after the first result, and the answers
+    base: Optional[dict]  # {branch, sha} to start from instead of the default branch
+    linked_ticket: Optional[dict]  # what a reviewed pull request is for
+    other_files: List[str]  # changed files a review cannot show, such as images
+    review_result: Optional[dict]
     earlier_repairs: int  # repairs from before the last reply, which has its own attempts
 
 
@@ -65,6 +75,10 @@ def next_step(state: RunState, max_repairs: int) -> str:
     action = state["action"]
     if not state.get("context"):
         return "load_context"
+    if action == "review_pull_request":
+        if not state.get("verification"):
+            return "examine"
+        return END if state.get("review_result") else "review"
     if not state.get("requirements_spec"):
         return "analyze_requirements"
     if state.get("feedback"):
@@ -104,6 +118,7 @@ class Pipeline:
         self._repo: Optional[RepoSnapshot] = None
         self._budget = settings.max_context_chars
         self._use_tools = not demo
+        self._connectors: Optional[Connectors] = None
         graph = StateGraph(RunState)
         route = lambda state: next_step(state, settings.max_repair_attempts)  # noqa: E731
         targets = [*STEPS, END]
@@ -114,6 +129,8 @@ class Pipeline:
         self.graph = graph.compile()
 
     def close(self) -> None:
+        if self._connectors:
+            self._connectors.close()
         if self._folder:
             shutil.rmtree(self._folder, ignore_errors=True)
             self._folder = self._repo = None
@@ -129,6 +146,12 @@ class Pipeline:
                 await github.download(context["repo"], context["base_sha"], self._folder)
             self._repo = RepoSnapshot(self._folder)
         return self._repo
+
+    async def _connect(self) -> Optional[Connectors]:
+        """The user's MCP servers, connected at the first use."""
+        if not self._connectors and self.settings.mcp_servers and not self.demo:
+            self._connectors = await asyncio.to_thread(Connectors, self.settings.mcp_servers)
+        return self._connectors
 
     async def _agent(
         self,
@@ -151,7 +174,8 @@ class Pipeline:
                     share = self._budget / self.settings.max_context_chars
                     limits = {"max_tool_chars": int(self.settings.max_tool_chars * share)}
                     settings = self.settings.model_copy(update=limits)
-                    toolbox = Toolbox(work, settings, self.cache, writes, guard and guard(work))
+                    connectors = await self._connect()
+                    toolbox = Toolbox(work, settings, self.cache, writes, guard and guard(work), connectors)
                     await asyncio.to_thread(getattr, toolbox, "graph")  # indexing would block other runs
                 return await call(work, self._budget, toolbox)
             except ToolsUnsupportedError as exc:
@@ -168,14 +192,75 @@ class Pipeline:
     async def _load_context(self, state: RunState) -> Dict[str, Any]:
         repo = state.get("github_repo")
         context = {"repo": repo, "base_branch": None, "base_sha": None, "file_count": 0, "graph": None}
-        if repo:
+        connectors = await self._connect()
+        context["connectors"] = connectors.status if connectors else {}
+        if state["action"] == "review_pull_request":
+            return await self._load_pull_request(state, context)
+        if repo and state.get("base"):
+            context.update(base_branch=state["base"]["branch"], base_sha=state["base"]["sha"])
+        elif repo:
             async with self._github(self.settings) as github:
                 context["base_branch"] = await github.default_branch(repo)
                 context["base_sha"] = await github.resolve_commit(repo, context["base_branch"])
+        if repo:
             snapshot = await self._snapshot({**state, "context": context})
             context["file_count"] = len(snapshot.paths)
             context["graph"] = (await asyncio.to_thread(CodeGraph, snapshot, self.cache)).stats()
         return {"context": context}
+
+    async def _load_pull_request(self, state: RunState, context: dict) -> Dict[str, Any]:
+        pull = state["pull_request"]
+        head = Path(tempfile.mkdtemp(prefix="sdlc-repo-"))
+        try:
+            async with self._github(self.settings) as github:
+                context["base_sha"] = await github.merge_base(pull["repo"], pull["base_sha"], pull["head_sha"])
+                await github.download(pull["repo"], pull["head_sha"], head)
+            context["base_branch"] = pull["base_branch"]
+            before, after = await self._snapshot({**state, "context": context}), RepoSnapshot(head)
+            files, other = await asyncio.to_thread(changed_files, before, after)
+        finally:
+            await asyncio.to_thread(shutil.rmtree, head, ignore_errors=True)
+        if not files and not other:
+            raise SDLCError("This pull request changes no files.")
+        context["file_count"] = len(after.paths)
+        context["graph"] = (await asyncio.to_thread(CodeGraph, before, self.cache)).stats()
+        text = f"{pull['title']}\n{pull['head_branch']}\n{pull['description']}"
+        linked = state.get("linked_ticket") or await linked_ticket(text, pull["repo"], self.settings)
+        return {
+            "context": context,
+            "files": [f.model_dump() for f in files],
+            "other_files": other,
+            "linked_ticket": linked,
+        }
+
+    async def _examine(self, state: RunState) -> Dict[str, Any]:
+        repo = await self._snapshot(state)
+        files = [ResolvedFile(**f) for f in state["files"]]
+        result = await asyncio.to_thread(examine, files, state["other_files"], repo, self.settings, self.cache)
+        return {"verification": result.model_dump()}
+
+    async def _review(self, state: RunState) -> Dict[str, Any]:
+        files = [ResolvedFile(**f) for f in state["files"]]
+        pull = state["pull_request"]
+        async with self._github(self.settings) as github:
+            feedback = await github.get_feedback(pull["repo"], pull["number"], "")
+        result = await self._agent(
+            state,
+            files,
+            lambda work, budget, tools: review(
+                self.llm,
+                pull,
+                state["ticket"],
+                state.get("linked_ticket"),
+                files,
+                Verification(**state["verification"]),
+                feedback["items"],
+                work,
+                budget,
+                tools,
+            ),
+        )
+        return {"review_result": result.model_dump()}
 
     async def _analyze_requirements(self, state: RunState) -> Dict[str, Any]:
         previous, feedback, messages = None, None, state.get("conversation", [])
@@ -288,6 +373,9 @@ class Pipeline:
 def mermaid() -> str:
     return """graph TD
     START([Start]) --> CTX[Load repository, build code graph]
+    CTX -->|review_pull_request| EXAMINE[Run checks on the pull request]
+    EXAMINE --> REVIEW[Find problems, then try to refute them]
+    REVIEW --> DONE
     CTX --> REQ[Analyze requirements]
     REQ -->|analyze_requirements| DONE([Done])
     REQ -.->|if you asked to approve them| WAIT([Waiting for you])

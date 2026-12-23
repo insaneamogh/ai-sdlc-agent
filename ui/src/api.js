@@ -41,11 +41,21 @@ export const connectProvider = (provider, body) => put(`/providers/${id(provider
 export const setDefaultProvider = (provider) => put('/me/default-provider', { provider });
 export const connectGitHub = (token) => put('/connections/github', { token });
 export const connectJira = (body) => put('/connections/jira', body);
+export const connectClickUp = (token) => put('/connections/clickup', { token });
+export const connectMcp = (body) => put('/mcp', body);
 export const disconnect = (name) => request(`/connections/${id(name)}`, { method: 'DELETE' });
 
 export const listProviders = () => request('/providers');
 export const listModels = (provider, body) => post(`/providers/${id(provider)}/models`, body);
 
+export const listMcpPresets = () => request('/mcp/presets');
+export const listMcpTools = (body) => post('/mcp/tools', body);
+
+export const resolveInput = (input) => post('/resolve', { input });
+export const openWork = () => request('/work');
+export const listRepositories = () => request('/repositories');
+export const fixFindings = (runId, ids) => post(`/runs/${id(runId)}/fix`, { ids });
+export const postReview = (runId, ids) => post(`/runs/${id(runId)}/post-review`, { ids });
 export const listRuns = () => request('/runs?limit=20');
 export const getRun = (runId) => request(`/runs/${id(runId)}`);
 export const getTrace = (runId) => request(`/runs/${id(runId)}/trace`);

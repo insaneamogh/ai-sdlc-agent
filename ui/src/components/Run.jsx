@@ -3,6 +3,7 @@ import { ArrowLeft, CheckCircle2, Download, GitPullRequest, Loader2, MessageSqua
 import { cancelRun, createPullRequest, followRun, patchUrl, resumeRun } from '../api';
 import FileDiff from './Diff';
 import { Approval, Conversation, PullRequest } from './Reply';
+import Review from './Review';
 import Trace, { describe, STEP_NAMES } from './Trace';
 import { Alert, Button, Card, count, duration, List, RunBadge, useAction } from './ui';
 
@@ -19,7 +20,7 @@ const StateIcon = ({ state }) => {
   return <Icon size={17} aria-label={state} className={`shrink-0 ${style}`} />;
 };
 
-const ONE = { files: 'file', requirements: 'requirement', tests: 'test', symbols: 'symbol', files_changed: 'file changed' };
+const ONE = { problems: 'problem', files: 'file', requirements: 'requirement', tests: 'test', symbols: 'symbol', files_changed: 'file changed' };
 
 const outcome = (result) => {
   if (!result || result.error) return '';
@@ -69,6 +70,7 @@ function Usage({ run, spans }) {
     ['Input tokens', input ? `${count(input)}${sum('cached_tokens') ? ` (${Math.round((100 * sum('cached_tokens')) / input)}% cached)` : ''}` : '0'],
     ['Output tokens', count(sum('output_tokens'))],
     run.context?.graph && ['Code graph', `${count(run.context.graph.symbols)} symbols`],
+    ...Object.entries(run.context?.connectors || {}).map(([name, state]) => [name, typeof state === 'number' ? `${state} ${state === 1 ? 'tool' : 'tools'}` : state]),
   ].filter(Boolean);
   return (
     <Card>
@@ -122,6 +124,7 @@ function Requirements({ run }) {
 function Changes({ run }) {
   return (
     <div className="space-y-4">
+      {run.other_files.length > 0 && <Card title="Also changed"><p className="font-mono text-xs text-zinc-400 break-all">{run.other_files.join(', ')}</p></Card>}
       {run.files.map((f, i) => <FileDiff key={f.filepath} file={f} open={i < 3} />)}
       {[['Integration steps', run.integration_steps], ['New dependencies', run.dependencies_required]].map(([title, items]) =>
         items.length > 0 && <Card key={title} title={title}><List items={items} /></Card>)}
@@ -132,6 +135,8 @@ function Changes({ run }) {
 const CHECK_NAMES = {
   syntax: 'Syntax',
   requirement_coverage: 'Every requirement has a test',
+  secrets: 'No credentials in the code',
+  types: 'Types and names',
   tests: 'New tests',
   existing_tests: 'Existing tests',
 };
@@ -219,15 +224,17 @@ export default function Run({ runId, user }) {
     return <div className="space-y-4">{back}{loadError ? <Alert>{loadError}</Alert> : <p className="text-zinc-500">Loading…</p>}</div>;
   }
 
+  const reviewing = run.action === 'review_pull_request';
   const tabs = [
+    run.review && ['Review', Review],
     run.requirements.length > 0 && ['Requirements', Requirements],
     run.files.length > 0 && ['Changes', Changes],
-    run.verification && ['Verification', Verification],
+    run.verification && [reviewing ? 'Checks' : 'Verification', Verification],
     run.agents.length > 0 && ['Trace', Trace],
   ].filter(Boolean);
   const [active, Panel] = tabs.find(([name]) => name === tab) || tabs[0] || [];
   const canPublish =
-    user.can_create_pull_requests && run.status === 'completed' && run.files.length > 0 && run.context?.repo &&
+    user.can_create_pull_requests && run.status === 'completed' && run.files.length > 0 && !reviewing && run.context?.base_branch &&
     run.verdict !== 'failed' && (!run.pull_request_url || run.pull_request_outdated);
   const refresh = () => setFollow((n) => n + 1);
 
@@ -238,7 +245,7 @@ export default function Run({ runId, user }) {
         <div className="min-w-0">
           <h1 className="text-2xl font-bold text-white break-words">{run.ticket.title}</h1>
           <p className="mt-1 text-sm text-zinc-500">
-            {run.ticket_id} · {run.model}{run.context?.repo && ` · ${run.context.repo}@${run.context.base_sha.slice(0, 7)}`}
+            {run.ticket.url ? <a className="link" href={run.ticket.url} target="_blank" rel="noreferrer">{run.ticket_id}</a> : run.ticket_id} · {run.model}{run.context?.repo && ` · ${run.context.repo}@${run.context.base_sha.slice(0, 7)}`}
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-3">
@@ -247,12 +254,12 @@ export default function Run({ runId, user }) {
           {['failed', 'interrupted', 'cancelled'].includes(run.status) && (
             <Button primary disabled={busy} onClick={() => change(resumeRun)}><RotateCw size={15} /> Resume</Button>
           )}
-          {run.files.length > 0 && run.status !== 'running' && (
+          {run.files.length > 0 && !reviewing && run.status !== 'running' && (
             <a href={patchUrl(runId)} className="inline-flex items-center gap-2 px-4 py-2.5 rounded-lg text-sm font-medium bg-zinc-800 hover:bg-zinc-700">
               <Download size={15} /> Patch
             </a>
           )}
-          {run.status === 'completed' && run.provider !== 'demo' && (
+          {run.status === 'completed' && !reviewing && run.provider !== 'demo' && (
             <Button onClick={() => document.getElementById('reply')?.querySelector('textarea')?.focus()}><MessageSquare size={15} /> Reply</Button>
           )}
           {canPublish && <Button primary disabled={busy} onClick={publish}><GitPullRequest size={15} /> {run.pull_request_url ? 'Push changes to PR' : 'Open draft PR'}</Button>}
@@ -277,7 +284,7 @@ export default function Run({ runId, user }) {
               ))}
             </div>
           )}
-          {Panel ? <Panel run={run} spans={spans} /> : run.status === 'running' && <p className="text-zinc-500 text-sm">Results appear here as each step finishes.</p>}
+          {Panel ? <Panel run={run} spans={spans} user={user} onChange={refresh} onOpen={(id) => { window.location.hash = `/runs/${id}`; }} /> : run.status === 'running' && <p className="text-zinc-500 text-sm">Results appear here as each step finishes.</p>}
           {run.pull_request_url && user.can_create_pull_requests && <PullRequest run={run} onChange={refresh} />}
           <div id="reply"><Conversation run={run} onChange={refresh} /></div>
         </div>

@@ -1,7 +1,7 @@
 """Jira client for Cloud (REST v3) and Server / Data Center (REST v2)."""
 
 import re
-from typing import Any, Optional
+from typing import Any, List, Optional
 from urllib.parse import quote
 
 import httpx
@@ -107,6 +107,26 @@ class JiraService:
             "title": fields.get("summary") or "",
             "description": description,
             "acceptance_criteria": acceptance_criteria(fields, data.get("names", {}), description),
+            "comments": [
+                {"author": (c.get("author") or {}).get("displayName", ""), "text": adf_to_text(c.get("body"))}
+                for c in (fields.get("comment") or {}).get("comments", [])
+            ],
             "status": (fields.get("status") or {}).get("name", "Unknown"),
+            "url": f"{self._url.rstrip('/')}/browse/{data['key']}",
             "source": "jira",
         }
+
+    async def my_tickets(self) -> List[dict]:
+        path = "/rest/api/3/search/jql" if self.is_cloud else "/rest/api/2/search"
+        jql = "assignee = currentUser() AND statusCategory != Done ORDER BY updated DESC"
+        data = await self._get(path, "Your tickets", jql=jql, fields="summary,status", maxResults=25)
+        return [
+            {
+                "id": issue["key"],
+                "title": issue["fields"].get("summary") or "",
+                "status": (issue["fields"].get("status") or {}).get("name", ""),
+                "input": f"{self._url.rstrip('/')}/browse/{issue['key']}",
+                "source": "jira",
+            }
+            for issue in data["issues"]
+        ]

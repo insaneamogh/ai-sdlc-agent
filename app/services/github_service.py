@@ -19,13 +19,13 @@ MAX_ARCHIVE_BYTES = 100 * 1024 * 1024
 MAX_EXTRACTED_BYTES = 500 * 1024 * 1024
 TRUSTED = {"OWNER", "MEMBER", "COLLABORATOR"}
 MAX_FEEDBACK_CHARS = 6_000
-_NAME = r"[A-Za-z0-9_.-]+"
+NAME = r"[A-Za-z0-9_.-]+"
 
 
 def parse_repo(value: str) -> str:
     """`owner/repo` from a URL, an SSH address or the short form."""
     text = re.sub(r"^(https?://[^/]+/|git@[^:]+:)", "", value.strip())
-    match = re.match(rf"^({_NAME})/({_NAME}?)(?:\.git)?(?:/.*)?$", text)
+    match = re.match(rf"^({NAME})/({NAME}?)(?:\.git)?(?:/.*)?$", text)
     if not match or {match[1], match[2]} & {".", "..", ""}:
         raise SDLCError(f"Not a GitHub repository: {value!r}. Use owner/repo or its URL.")
     return f"{match[1]}/{match[2]}"
@@ -34,9 +34,7 @@ def parse_repo(value: str) -> str:
 def parse_reference(value: str) -> Optional[Tuple[str, int]]:
     """(`owner/repo`, number) from an issue or pull request URL, or `owner/repo#12`."""
     text = value.strip()
-    match = re.search(rf"/({_NAME}/{_NAME})/(?:pull|issues)/(\d+)", text) or re.match(
-        rf"^({_NAME}/{_NAME})#(\d+)$", text
-    )
+    match = re.search(rf"/({NAME}/{NAME})/(?:pull|issues)/(\d+)", text) or re.match(rf"^({NAME}/{NAME})#(\d+)$", text)
     return (match[1], int(match[2])) if match else None
 
 
@@ -89,23 +87,92 @@ class GitHubService:
     async def default_branch(self, repo: str) -> str:
         return (await self._request("GET", f"/repos/{repo}", repo)).json()["default_branch"]
 
-    async def get_issue(self, repo: str, number: int) -> Dict[str, Any]:
-        return (await self._request("GET", f"/repos/{repo}/issues/{number}", f"{repo}#{number}")).json()
+    async def get_ticket(self, repo: str, number: int) -> Dict[str, Any]:
+        what, url = f"{repo}#{number}", f"/repos/{repo}/issues/{number}"
+        issue = (await self._request("GET", url, what)).json()
+        comments = []
+        if issue.get("comments"):
+            comments = (await self._request("GET", f"{url}/comments", what, params={"per_page": 100})).json()
+        author = (issue.get("user") or {}).get("login")
+        return {
+            "ticket_id": what,
+            "title": issue["title"],
+            "description": issue.get("body") or "",
+            "acceptance_criteria": None,
+            "comments": [
+                {"author": c["user"]["login"], "text": c.get("body") or ""}
+                for c in comments
+                if c.get("author_association") in TRUSTED or c["user"]["login"] == author
+            ],
+            "status": issue["state"],
+            "url": issue.get("html_url"),
+            "source": "github",
+        }
 
-    async def get_pr(self, repo: str, number: int) -> Dict[str, Any]:
-        what = f"{repo}#{number}"
-        url = f"/repos/{repo}/pulls/{number}"
-        data = (await self._request("GET", url, what)).json()
-        diff = await self._request("GET", url, what, headers={"Accept": "application/vnd.github.diff"})
+    async def find_pull(self, repo: str, number: int) -> Optional[Dict[str, Any]]:
+        """The pull request, or None if the number belongs to an issue."""
+        what, url = f"{repo}#{number}", f"/repos/{repo}/pulls/{number}"
+        try:
+            data = (await self._request("GET", url, what)).json()
+        except NotFoundError:
+            return None
+        head = data["head"]
         return {
             "repo": repo,
             "number": number,
             "title": data["title"],
             "description": data.get("body") or "",
-            "state": data["state"],
+            "state": "merged" if data.get("merged") else data["state"],
             "url": data["html_url"],
-            "diff": diff.text,
+            "author": (data.get("user") or {}).get("login", ""),
+            "base_sha": data["base"]["sha"],
+            "base_branch": data["base"]["ref"],
+            "head_sha": head["sha"],
+            "head_branch": head["ref"],
+            "fork": (head.get("repo") or {}).get("full_name") != repo,
         }
+
+    async def pull_diff(self, repo: str, number: int) -> str:
+        """The diff, or nothing when GitHub finds it too large to show."""
+        headers = {"Accept": "application/vnd.github.diff"}
+        try:
+            return (await self._request("GET", f"/repos/{repo}/pulls/{number}", "the diff", headers=headers)).text
+        except UpstreamError:
+            return ""
+
+    async def merge_base(self, repo: str, base: str, head: str) -> str:
+        """The commit a pull request started from."""
+        data = await self._request("GET", f"/repos/{repo}/compare/{base}...{head}", repo, params={"per_page": 1})
+        return data.json()["merge_base_commit"]["sha"]
+
+    async def repositories(self) -> List[str]:
+        """The user's repositories, most recently pushed first."""
+        response = await self._request(
+            "GET", "/user/repos", "Your repositories", params={"sort": "pushed", "per_page": 100}
+        )
+        return [repo["full_name"] for repo in response.json()]
+
+    async def my_tickets(self) -> List[dict]:
+        """Issues assigned to the user, and pull requests that want their review or are their own."""
+        found: Dict[str, dict] = {}
+        searches = {
+            "Review requested": "is:open is:pr review-requested:@me archived:false",
+            "Issue": "is:open is:issue assignee:@me archived:false",
+            "Your pull request": "is:open is:pr author:@me archived:false",
+        }
+        for label, query in searches.items():
+            params = {"q": query, "sort": "updated", "per_page": 10}
+            data = (await self._request("GET", "/search/issues", "Your issues", params=params)).json()
+            for item in data["items"]:
+                repo = item["repository_url"].split("/repos/", 1)[1]
+                entry = {"id": f"{repo}#{item['number']}", "title": item["title"], "status": label}
+                found.setdefault(item["html_url"], {**entry, "input": item["html_url"], "source": "github"})
+        return list(found.values())
+
+    async def post_review(self, repo: str, number: int, commit: str, body: str, comments: List[dict]) -> str:
+        """Post a review that neither approves nor blocks. Returns its URL."""
+        payload = {"commit_id": commit, "event": "COMMENT", "body": body, "comments": comments}
+        return (await self._write("POST", repo, f"/pulls/{number}/reviews", payload))["html_url"]
 
     async def get_file(self, repo: str, path: str) -> Dict[str, Any]:
         what = f"{repo}/{path}"

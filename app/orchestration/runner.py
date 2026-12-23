@@ -14,14 +14,16 @@ from typing import Any, AsyncIterator, Callable, Dict, List, Optional
 from app.accounts import Accounts
 from app.codegraph.graph import FactsCache
 from app.config import Settings
-from app.errors import ConflictError, NotFoundError, RateLimitedError, SDLCError
+from app.errors import ConflictError, NotFoundError, RateLimitedError, SDLCError, UpstreamError
 from app.llm.client import LLMClient
 from app.llm.demo import DemoClient
 from app.llm.providers import Connection
 from app.orchestration.graph import STEPS, Pipeline, waiting_for_approval
 from app.orchestration.store import RunStore, now
-from app.schemas.pipeline import ResolvedFile
+from app.schemas.pipeline import Finding, ResolvedFile
 from app.services.github_service import GitHubService, parse_reference
+from app.services.pull_review import github_review, review_body
+from app.services.ticket_service import manual_ticket
 from app.utils.logger import logger
 
 FINAL_EVENTS = {"workflow_complete", "workflow_error"}
@@ -44,7 +46,9 @@ def _step_result(name: str, state: dict) -> Dict[str, Any]:
         return {"files": len(state["files"])}
     if name == "generate_tests":
         return {"tests": len(state["test_output"]["tests"])}
-    if name == "verify":
+    if name == "review":
+        return {"problems": len(state["review_result"]["findings"])}
+    if name in ("verify", "examine"):
         return {"verdict": state["verification"]["verdict"]}
     if name == "revise":
         return {}
@@ -85,6 +89,13 @@ class RunManager:
             raise NotFoundError(f"No run with id {run_id!r}")
         return record
 
+    def usual_repo(self, user: dict, ticket_id: str) -> Optional[str]:
+        """The repository this user last chose for tickets of the same project, or else at all."""
+        project = ticket_id.rsplit("-", 1)[0] if "-" in ticket_id else None
+        runs = [r["state"] for r in self.store.recent(user["id"], 50) if r["state"].get("github_repo")]
+        same = [s["github_repo"] for s in runs if project and s["ticket"]["ticket_id"].startswith(f"{project}-")]
+        return next(iter([*same, *(s["github_repo"] for s in runs)]), None)
+
     def _check_capacity(self, user: dict) -> None:
         active = sum(user_id == user["id"] for user_id in self._users.values())
         if active >= self.settings.max_active_runs:
@@ -100,9 +111,13 @@ class RunManager:
         provider: Optional[str] = None,
         model: Optional[str] = None,
         review: bool = False,
+        base: Optional[dict] = None,
+        linked_ticket: Optional[dict] = None,
     ) -> dict:
         self._check_capacity(user)
         connection = self.accounts.connection(user, provider, model)
+        if action == "review_pull_request" and connection.kind == "demo":
+            raise ConflictError("Connect a model in Settings to review pull requests.")
         record = {
             "id": uuid.uuid4().hex[:12],
             "user_id": user["id"],
@@ -122,7 +137,9 @@ class RunManager:
                 "pull_request": pull_request,
                 "files": [],
                 "repairs": [],
-                "review": review and action != "analyze_requirements",
+                "review": review and action not in ("analyze_requirements", "review_pull_request"),
+                "base": base,
+                "linked_ticket": linked_ticket,
                 "conversation": [],
             },
         }
@@ -148,6 +165,8 @@ class RunManager:
         record = self.get(run_id, user)
         if record["status"] not in ("completed", "waiting"):
             raise ConflictError(f"This run is {record['status']}. You can reply once it has a result.")
+        if record["state"]["action"] == "review_pull_request":
+            raise ConflictError("Choose the problems to fix instead; that starts a run you can reply to.")
         if record["provider"] == "demo":
             raise ConflictError("The demo plays fixed answers. Connect a model to reply.")
         if run_id in self._publishing:
@@ -297,6 +316,10 @@ class RunManager:
         url = record["pull_request_url"]
         if url and not outdated(record):
             raise ConflictError(f"The pull request already has this change: {url}")
+        if state["action"] == "review_pull_request":
+            raise ConflictError("A review has no changes of its own. Let the agent fix the problems first.")
+        if context.get("repo") and not context.get("base_branch"):
+            raise ConflictError("This pull request comes from a fork, which cannot be pushed to. Download the patch.")
         if record["status"] != "completed" or not state["files"] or not context.get("repo"):
             raise ConflictError("Only a completed run that changed files in a repository can become a pull request.")
         if verdict == "failed":
@@ -317,6 +340,62 @@ class RunManager:
                         *change, context["base_branch"], title, pull_request_body(record), files
                     )
             record["published"] = {"head": head, "files": _fingerprint(state["files"]), "at": now()}
+            self.store.save(record)
+        finally:
+            self._publishing.discard(run_id)
+        return record
+
+    def _review(self, run_id: str, user: dict, ids: List[str]) -> tuple:
+        record = self.get(run_id, user)
+        result = record["state"].get("review_result")
+        if record["status"] != "completed" or not result:
+            raise ConflictError("This run has no finished review.")
+        chosen = [Finding(**f) for f in result["findings"] if f["id"] in ids]
+        if not chosen:
+            raise ConflictError("Choose at least one problem.")
+        return record, chosen
+
+    def fix(self, run_id: str, user: dict, ids: List[str]) -> dict:
+        """Start a run that fixes the chosen problems, on top of the reviewed pull request."""
+        record, chosen = self._review(run_id, user, ids)
+        pull = record["state"]["pull_request"]
+        lines = [f"A review of pull request {pull['url']} found these problems. Fix them, and nothing else."]
+        for finding in chosen:
+            place = finding.path + (f", line {finding.line}" if finding.line else "")
+            lines.append(f"{finding.id}. {finding.title} ({place})\n{finding.explanation}\nFailure: {finding.failure}")
+            if finding.suggestion:
+                lines[-1] += f"\nSuggestion: {finding.suggestion}"
+        ticket = manual_ticket(f"PR-{pull['number']}", f"Fix review: {pull['title']}", "\n\n".join(lines), None)
+        base = {"branch": None if pull["fork"] else pull["head_branch"], "sha": pull["head_sha"]}
+        return self.start(
+            user, ticket, "full_pipeline", pull["repo"], provider=record["provider"], model=record["model"], base=base
+        )
+
+    async def post_review(self, run_id: str, user: dict, ids: List[str]) -> dict:
+        """Post the chosen problems on the pull request, as the user."""
+        record, chosen = self._review(run_id, user, ids)
+        settings = self.accounts.settings_for(user)
+        if not settings.enable_pr_creation or not settings.github_token:
+            raise ConflictError("Connect GitHub in Settings to post reviews.")
+        if record.get("review_url"):
+            raise ConflictError(f"This review was already posted: {record['review_url']}")
+        if run_id in self._publishing:
+            raise ConflictError("This review is already being posted.")
+        self._publishing.add(run_id)
+        try:
+            state, pull = record["state"], record["state"]["pull_request"]
+            summary = state["review_result"]["summary"]
+            body, comments = github_review(summary, chosen, [ResolvedFile(**f) for f in state["files"]])
+            target = (pull["repo"], pull["number"], pull["head_sha"])
+            async with GitHubService(settings) as github:
+                try:
+                    url = await github.post_review(*target, body, comments)
+                except UpstreamError as exc:
+                    if not comments or "422" not in str(exc):
+                        raise
+                    # GitHub draws some diffs differently and then refuses the line.
+                    url = await github.post_review(*target, review_body(summary, chosen), [])
+            record["review_url"] = url
             self.store.save(record)
         finally:
             self._publishing.discard(run_id)

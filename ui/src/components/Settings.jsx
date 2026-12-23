@@ -1,7 +1,8 @@
 import React, { useEffect, useState } from 'react';
 import { ArrowLeft, ArrowRight, Check, ExternalLink, Github, KeyRound, Lock, Plus, Star, Trash2 } from 'lucide-react';
+import Connectors from './Connectors';
 import {
-  changePassword, connectGitHub, connectJira, connectProvider, disconnect, listModels, listProviders, setDefaultProvider,
+  changePassword, connectClickUp, connectGitHub, connectJira, connectProvider, disconnect, listModels, listProviders, setDefaultProvider,
 } from '../api';
 import { Alert, Button, Card, Field, useAction } from './ui';
 
@@ -221,12 +222,14 @@ function Password() {
 
 const EXECUTION = {
   sandbox: 'Tests run in a sandbox with no network and no access to this server’s files.',
+  docker: 'Tests run in throwaway containers with no network and no access to this server’s files.',
   host: 'Tests run directly on this server, without a sandbox. Only you, the owner, can do that.',
   off: 'Tests cannot run on this server, so changes stay unverified.',
 };
 
 export default function Settings({ user, onChange }) {
   const [token, setToken] = useState('');
+  const [clickup, setClickup] = useState('');
   const [jira, setJira] = useState({ url: '', email: '', token: '' });
   const set = (key) => (event) => setJira({ ...jira, [key]: event.target.value });
 
@@ -239,9 +242,9 @@ export default function Settings({ user, onChange }) {
         summary={user.github?.hint ? `Signed in as ${user.github.login} · token ${user.github.hint}` : 'Using the token from .env'}
         onSubmit={() => connectGitHub(token).then((me) => { setToken(''); return me; })}>
         <p className="text-sm text-zinc-400">
-          Public repositories work without this. A token adds your private ones and lets you turn a run into a draft pull request.
+          Public repositories work without this. A token adds your private ones, lists your open work, and lets you open pull requests and post reviews.
         </p>
-        <Field label="Token" hint="(fine-grained: Contents and Pull requests, read and write)">
+        <Field label="Token" hint="(fine-grained: Contents and Pull requests read and write; Issues, Checks and Actions read)">
           <input className="input font-mono" type="password" autoComplete="off" required placeholder="github_pat_…" value={token} onChange={(e) => setToken(e.target.value)} />
         </Field>
         <a className="link text-sm inline-flex items-center gap-1.5" href="https://github.com/settings/personal-access-tokens/new" target="_blank" rel="noreferrer">
@@ -256,7 +259,16 @@ export default function Settings({ user, onChange }) {
           <Field label="Email" hint="(Cloud only)"><input className="input" type="email" value={jira.email} onChange={set('email')} /></Field>
           <Field label="API token"><input className="input font-mono" type="password" autoComplete="off" required value={jira.token} onChange={set('token')} /></Field>
         </div>
+        <a className="link text-sm" href="https://id.atlassian.com/manage-profile/security/api-tokens" target="_blank" rel="noreferrer">Create a Jira Cloud token</a>
       </Connection>
+      <Connection title="ClickUp" name="clickup" connected={user.clickup} own={user.clickup?.hint} onChange={onChange}
+        summary={user.clickup?.hint ? `Signed in as ${user.clickup.user} · token ${user.clickup.hint}` : 'Using the token from .env'}
+        onSubmit={() => connectClickUp(clickup).then((me) => { setClickup(''); return me; })}>
+        <Field label="Personal API token" hint="(in ClickUp: Settings, then Apps)">
+          <input className="input font-mono" type="password" autoComplete="off" required placeholder="pk_…" value={clickup} onChange={(e) => setClickup(e.target.value)} />
+        </Field>
+      </Connection>
+      <Connectors user={user} onChange={onChange} />
       <Password />
       <p className="text-sm text-zinc-500">{EXECUTION[user.test_execution]}</p>
     </div>

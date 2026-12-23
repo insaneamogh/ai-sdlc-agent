@@ -89,11 +89,11 @@ def check_tests(files: List[ResolvedFile], workspace: Path, mode: str, settings:
     if run.passed is None:
         return Check(name="tests", status="failed", summary="Timed out", output=output)
     if run.passed:
-        return Check(name="tests", status="passed", summary=f"The generated tests pass ({WHERE[mode]})", output=output)
+        return Check(name="tests", status="passed", summary=f"The new tests pass ({WHERE[mode]})", output=output)
     reason = _not_run(run, workspace)
     if reason:
         return Check(name="tests", status="skipped", summary=f"Could not run: {reason}", output=output)
-    return Check(name="tests", status="failed", summary="The generated tests fail", output=output)
+    return Check(name="tests", status="failed", summary="The new tests fail", output=output)
 
 
 def check_regressions(
@@ -157,6 +157,11 @@ def describe_impact(work: Workspace, files: List[ResolvedFile], cache: Optional[
     }
 
 
+def verdict_of(checks: List[Check]) -> str:
+    statuses = {c.status for c in checks}
+    return "failed" if "failed" in statuses else "unverified" if "skipped" in statuses else "verified"
+
+
 def verify(
     spec: RequirementSpec,
     files: List[ResolvedFile],
@@ -180,6 +185,4 @@ def verify(
             existing = repo and check_regressions(repo, files, work.root, impact["tests"], mode, settings)
             if existing:
                 checks.append(existing)
-    statuses = {c.status for c in checks}
-    verdict = "failed" if "failed" in statuses else "unverified" if "skipped" in statuses else "verified"
-    return Verification(verdict=verdict, checks=checks, impact=impact)
+    return Verification(verdict=verdict_of(checks), checks=checks, impact=impact)

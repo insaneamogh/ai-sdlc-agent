@@ -1,7 +1,8 @@
 """What an agent can do: query the code graph, read, edit, check and test its working copy.
 
-Every tool is confined to a temporary copy of the repository. Nothing here can reach the
-network, the app's files or the user's GitHub account.
+The built-in tools are confined to a temporary copy of the repository. They cannot reach the
+network, the app's files or the user's GitHub account. Tools of MCP servers come on top, only
+when the user connected them.
 """
 
 import fnmatch
@@ -16,6 +17,7 @@ from pydantic import BaseModel, Field
 from app.codegraph import lsp
 from app.codegraph.graph import CodeGraph, FactsCache
 from app.config import Settings
+from app.llm.mcp import Connectors
 from app.schemas.pipeline import FileEdit, RepoPath
 from app.services.changes import apply_edits
 from app.services.diagnostics import run_tests, syntax_error
@@ -98,6 +100,7 @@ class Toolbox:
         cache: Optional[FactsCache] = None,
         writes: bool = True,
         may_edit: Optional[Callable[[str], Optional[str]]] = None,
+        connectors: Optional[Connectors] = None,
     ):
         self.workspace, self.settings, self.cache = workspace, settings, cache
         self.mode = execution_mode(settings)
@@ -105,6 +108,8 @@ class Toolbox:
         self._graph: Optional[CodeGraph] = None
         self._graph_version = -1
         self._used = 0
+        self.connectors = connectors
+        self.tests_ran = False
         self._tools: Dict[str, tuple] = {}
 
         def add(function: Callable, arguments: Type[BaseModel], description: str) -> None:
@@ -159,16 +164,25 @@ class Toolbox:
             for field in schema.get("properties", {}).values():
                 field.pop("title", None)
             result.append({"name": name, "description": description, "parameters": schema})
-        return result
+        return result + (self.connectors.definitions() if self.connectors else [])
 
     def run(self, name: str, arguments: dict) -> str:
         """The tool's answer. Raises ValueError with something the model can act on."""
-        if name not in self._tools:
+        external = self.connectors is not None and name in self.connectors
+        if name not in self._tools and not external:
             raise ValueError(f"there is no tool named {name}. Available: {', '.join(self._tools)}")
-        function, model, _ = self._tools[name]
-        text = function(**dict(model.model_validate(arguments)))
         left = self.settings.max_tool_chars - self._used
-        if left <= 0 and name in ("explore", "impact", "search", "list_files", "read_file", "team_graph"):
+        if external and left > 0:
+            text = self.connectors.run(name, arguments)
+        elif not external:
+            function, model, _ = self._tools[name]
+            text = function(**dict(model.model_validate(arguments)))
+        if (
+            left <= 0
+            and external
+            or left <= 0
+            and name in ("explore", "impact", "search", "list_files", "read_file", "team_graph")
+        ):
             return "The reading budget of this step is used up. Work with what you have and finish."
         if len(text) > MAX_RESULT:
             text = text[:MAX_RESULT] + f"\n[... {len(text) - MAX_RESULT} more characters; narrow the request ...]"
@@ -339,6 +353,7 @@ class Toolbox:
             passed, output, unsupported, problems = run_tests(files, copy, self.mode, timeout, self.settings)
         note = f"\nNot run, because they have no supported runner: {', '.join(unsupported)}" if unsupported else ""
         note += "".join(f"\nNote: {problem}" for problem in problems)
+        self.tests_ran = self.tests_ran or passed is not None
         title = {True: "All tests passed.", False: "Tests failed.", None: "The tests did not finish."}[passed]
         if passed is None and len(unsupported) == len(files):
             return "No tests ran." + note

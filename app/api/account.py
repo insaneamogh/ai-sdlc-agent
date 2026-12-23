@@ -1,6 +1,8 @@
 """Sign-up, sign-in, and each user's own connections to models, GitHub and Jira."""
 
-from typing import Optional
+import asyncio
+import re
+from typing import List, Optional
 
 from fastapi import APIRouter, Depends, Request, Response
 from pydantic import BaseModel, Field
@@ -9,8 +11,10 @@ from app.api.auth import COOKIE, accounts, current_user
 from app.errors import NotFoundError, SDLCError
 from app.llm.backends import make_backend
 from app.llm.demo import DEMO_TICKET
+from app.llm.mcp import PRESETS, MCPClient, summarize
 from app.llm.providers import PROVIDERS, Connection, catalog
 from app.net import check_url
+from app.services.clickup_service import ClickUpService
 from app.services.github_service import GitHubService
 from app.services.jira_service import JiraService
 from app.services.sandbox import execution_mode
@@ -49,6 +53,17 @@ class JiraInput(BaseModel):
     token: str = Field(min_length=1, max_length=1000)
 
 
+class ClickUpInput(BaseModel):
+    token: str = Field(min_length=1, max_length=1000)
+
+
+class MCPInput(BaseModel):
+    name: str = Field(min_length=1, max_length=40)
+    url: str = Field(max_length=500)
+    token: Optional[str] = Field(None, max_length=4000, description="Leave out to keep the stored key")
+    tools: List[str] = Field([], max_length=100, description="Names of the tools agents may use")
+
+
 def hint(secret: str) -> str:
     return f"…{secret[-4:]}" if len(secret) >= 12 else "stored"
 
@@ -65,6 +80,8 @@ def describe(request: Request, user: dict) -> dict:
         "demo_ticket": DEMO_TICKET,
         "github": connected.get("github") or ({"login": "from .env"} if settings.github_token else None),
         "jira": connected.get("jira") or ({"url": settings.jira_url} if settings.jira_configured else None),
+        "clickup": connected.get("clickup") or ({"user": "from .env"} if settings.clickup_token else None),
+        "mcp": {name[4:]: public for name, public in connected.items() if name.startswith("mcp:")},
         "can_create_pull_requests": settings.enable_pr_creation and bool(settings.github_token),
         "test_execution": execution_mode(settings),
         "team_graph": bool(settings.spannercg_command),
@@ -215,8 +232,68 @@ async def connect_jira(body: JiraInput, request: Request, user: dict = Depends(c
     return describe(request, user)
 
 
+@router.put("/connections/clickup")
+async def connect_clickup(body: ClickUpInput, request: Request, user: dict = Depends(current_user)):
+    store, token = accounts(request), body.token.strip()
+    if not token.isascii():
+        raise SDLCError("That is not a valid token.")
+    async with ClickUpService(store.settings.model_copy(update={"clickup_token": token})) as clickup:
+        me = await clickup.whoami()
+    store.save_credential(user["id"], "clickup", token, {"user": me.get("username") or "", "hint": hint(token)})
+    return describe(request, user)
+
+
+@router.get("/mcp/presets")
+def mcp_presets():
+    """MCP servers that help with code and need no browser sign-in."""
+    return PRESETS
+
+
+async def _mcp_tools(request: Request, user: dict, body: MCPInput) -> tuple:
+    """(credential name, key, the server's tools), after really asking the server."""
+    slug = re.sub(r"[^a-z0-9]+", "-", body.name.lower()).strip("-")
+    if not slug:
+        raise SDLCError("Give the connector a name with letters or digits.")
+    store, name, url = accounts(request), f"mcp:{slug}", body.url.strip()
+    token = (body.token or "").strip()
+    if body.token is None and name in store.credentials(user["id"]):
+        stored, public = store.credential(user["id"], name)
+        token = stored if public["url"] == url else ""  # never send a stored key to a new address
+    if not token.isascii() or any(c.isspace() for c in token):
+        raise SDLCError("That is not a valid key: it contains spaces or unusual characters.")
+    await check_url(url, bool(user["is_owner"]))
+    client = MCPClient(body.name.strip(), url, token, bool(user["is_owner"]), VERIFY_TIMEOUT)
+    try:
+        return name, token, summarize(await asyncio.to_thread(client.tools))
+    finally:
+        await asyncio.to_thread(client.close)
+
+
+@router.post("/mcp/tools")
+async def list_mcp_tools(body: MCPInput, request: Request, user: dict = Depends(current_user)):
+    """The tools an MCP server offers. Nothing is stored."""
+    return (await _mcp_tools(request, user, body))[2]
+
+
+@router.put("/mcp")
+async def connect_mcp(body: MCPInput, request: Request, user: dict = Depends(current_user)):
+    """Let agents use the chosen tools of an MCP server."""
+    name, token, tools = await _mcp_tools(request, user, body)
+    unknown = set(body.tools) - {t["name"] for t in tools}
+    if unknown or not body.tools:
+        raise SDLCError(f"No such tool: {', '.join(sorted(unknown))}" if unknown else "Choose at least one tool.")
+    public = {
+        "name": body.name.strip(),
+        "url": body.url.strip(),
+        "hint": hint(token) if token else "no key",
+        "tools": [{**t, "enabled": t["name"] in body.tools} for t in tools],
+    }
+    accounts(request).save_credential(user["id"], name, token, public)
+    return describe(request, user)
+
+
 @router.delete("/connections/{name}")
 def disconnect(name: str, request: Request, user: dict = Depends(current_user)):
-    """Forget a model provider, GitHub or Jira, and delete its key."""
+    """Forget a model provider, a ticket source, GitHub or an MCP server, and delete its key."""
     accounts(request).delete_credential(user["id"], name)
     return describe(request, user)

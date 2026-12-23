@@ -218,7 +218,7 @@ class Accounts:
     # -- what a user can use -----------------------------------------------
 
     def settings_for(self, user: dict) -> Settings:
-        """The server's settings with this user's GitHub and Jira access in place of the server's."""
+        """The server's settings with this user's own access in place of the server's."""
         update: dict = {"is_owner": bool(user["is_owner"])}
         if not user["is_owner"] and not self.settings.share_server_credentials:
             blank = (
@@ -228,6 +228,7 @@ class Accounts:
                 "jira_url",
                 "jira_email",
                 "jira_api_token",
+                "clickup_token",
                 "spannercg_command",
             )
             update.update(dict.fromkeys(blank, ""), enable_pr_creation=False)
@@ -238,6 +239,19 @@ class Accounts:
         if "jira" in connected:
             secret, public = self.credential(user["id"], "jira")
             update.update(jira_url=public["url"], jira_email=public["email"], jira_api_token=secret)
+        if "clickup" in connected:
+            update["clickup_token"] = self.credential(user["id"], "clickup")[0]
+        update["mcp_servers"] = [
+            {
+                "name": public["name"],
+                "url": public["url"],
+                "token": self.credential(user["id"], name)[0],
+                "tools": [t["name"] for t in public["tools"] if t["enabled"]],
+                "allow_private": bool(user["is_owner"]),
+            }
+            for name, public in connected.items()
+            if name.startswith("mcp:")
+        ]
         return self.settings.model_copy(update=update)
 
     def connections(self, user: dict) -> Dict[str, dict]:

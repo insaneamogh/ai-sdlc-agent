@@ -20,6 +20,10 @@ def redact(text: str) -> str:
     return _ASSIGNED.sub(rf"\1{MARKER}", _PATTERNS.sub(MARKER, text))
 
 
+def has_secret(text: str) -> bool:
+    return redact(text) != text
+
+
 def refuse_marker(value: Any, key: str = "") -> None:
     """Keep the placeholder out of files: writing it would destroy the real value."""
     if isinstance(value, dict):

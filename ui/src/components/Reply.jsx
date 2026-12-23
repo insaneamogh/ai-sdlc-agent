@@ -42,7 +42,7 @@ export function Approval({ run, onChange }) {
 /** What was said about the result, and a box to say more. */
 export function Conversation({ run, onChange }) {
   const { busy, error, run: act } = useAction();
-  const open = run.status === 'completed' && run.provider !== 'demo';
+  const open = run.status === 'completed' && run.provider !== 'demo' && run.action !== 'review_pull_request';
   if (!open && !run.conversation.length) return null;
   return (
     <Card title="Conversation">
