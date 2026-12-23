@@ -10,7 +10,6 @@
 # Node.js
 node_modules/
 ui/node_modules/
-package-lock.json
 
 # Python Virtual Environment
 venv/
@@ -30,8 +29,8 @@ dist/
 downloads/
 eggs/
 .eggs/
-lib/
-lib64/
+/lib/
+/lib64/
 parts/
 sdist/
 var/
@@ -64,6 +63,9 @@ coverage.xml
 # Vector Database Data
 chroma_data/
 *.db
+
+# Accounts, encrypted keys, workspaces and indexes
+data/runtime/
 
 # Logs
 *.log

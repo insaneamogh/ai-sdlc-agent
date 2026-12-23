@@ -9,7 +9,7 @@ Enhanced with:
 - Thread-based execution tracking
 """
 
-from fastapi import APIRouter, HTTPException, BackgroundTasks
+from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 from typing import Optional, List, Dict, Any
@@ -17,10 +17,27 @@ from enum import Enum
 from datetime import datetime
 import json
 import asyncio
+from app.credentials import github_token, jira_login, open_llm
+from app.security import current_user
 from app.services.github_service import GitHubService
+from app.services.jira_service import JiraNotConfigured, JiraService
 from app.utils.logger import logger
 
 router = APIRouter()
+
+User = Dict[str, str]
+
+
+async def _read_ticket(user: User, ticket_id: str) -> Optional[Any]:
+    """The Jira ticket behind an id, or None when Jira is not connected."""
+    login = jira_login(user["id"])
+    if not login:
+        return None
+    jira = JiraService(login)
+    try:
+        return await jira.get_ticket(ticket_id)
+    finally:
+        await jira.close()
 
 def _parse_github_pr_url(url: str) -> Optional[Dict[str, Any]]:
     """
@@ -86,10 +103,13 @@ class AnalyzeRequest(BaseModel):
         description="GitHub PR URL for additional context",
         example="https://github.com/org/repo/pull/42"
     )
+    credential_id: Optional[str] = Field(
+        default=None,
+        description="Which of your saved model keys to use; the first one if left out"
+    )
     model: Optional[str] = Field(
         default=None,
-        description="OpenAI model to use (e.g., gpt-4o, gpt-5, o1)",
-        example="gpt-4o"
+        description="Any model your key can use; the key's default if left out"
     )
 
 
@@ -113,6 +133,9 @@ class ManualAnalyzeRequest(BaseModel):
     """Request model for manual analysis without Jira"""
     ticket: TicketInput
     action: ActionType = Field(default=ActionType.ANALYZE_REQUIREMENTS)
+    github_repo: Optional[str] = None
+    credential_id: Optional[str] = None
+    model: Optional[str] = None
 
 
 # ===========================================
@@ -182,29 +205,24 @@ async def health_check():
 
 
 @router.get("/config/check")
-async def check_config():
+async def check_config(user: User = Depends(current_user)):
     """
-    Check if required configuration (API keys) are set.
-    
-    Use this to debug deployment issues where agents fall back to mock data.
-    Does NOT reveal the actual keys, only whether they are configured.
+    What the signed-in user has connected. Never returns the keys themselves.
     """
-    from app.config import get_settings, validate_settings
-    
-    settings = get_settings()
-    validation = validate_settings()
+    from app.config import validate_settings
+    from app.credentials import llm_credentials
     
     return {
-        "openai_api_key_configured": bool(settings.openai_api_key),
-        "github_token_configured": bool(settings.github_token),
-        "openai_model": settings.openai_model,
-        "validation": validation,
-        "hint": "If keys show as not configured, add them to your environment with exact names: OPENAI_API_KEY, GITHUB_TOKEN"
+        "model_keys": len(llm_credentials(user["id"])),
+        "github_token_configured": bool(github_token(user["id"])),
+        "jira_configured": jira_login(user["id"]) is not None,
+        "validation": validate_settings(),
+        "hint": "Add keys in Settings. They belong to your account, not to the server."
     }
 
 
 @router.post("/analyze", response_model=AnalyzeResponse)
-async def analyze_ticket(request: AnalyzeRequest):
+async def analyze_ticket(request: AnalyzeRequest, user: User = Depends(current_user)):
     """
     Analyze a Jira ticket and perform the requested action.
     
@@ -227,11 +245,19 @@ async def analyze_ticket(request: AnalyzeRequest):
     github_files: List[Dict[str, Any]] = []
     
     # Fetch GitHub context if provided
+    llm = open_llm(user["id"], request.credential_id, request.model)
     ticket_title = f"Ticket {request.ticket_id}"
     ticket_description = f"Analysis request for ticket {request.ticket_id}"
+    acceptance_criteria = None
+    try:
+        ticket = await _read_ticket(user, request.ticket_id)
+    except ValueError as e:
+        raise HTTPException(status_code=422, detail=str(e))
+    if ticket:
+        ticket_title, ticket_description, acceptance_criteria = ticket.title, ticket.description, ticket.acceptance_criteria
     
     if request.github_repo:
-        gh_service = GitHubService()
+        gh_service = GitHubService(github_token(user["id"]))
         try:
             owner, repo_name = gh_service._parse_repo_url(request.github_repo)
             repo_ref = f"{owner}/{repo_name}" if owner and repo_name else request.github_repo
@@ -249,8 +275,9 @@ async def analyze_ticket(request: AnalyzeRequest):
                     except Exception:
                         pass
             
-            ticket_title = f"Analysis of {repo_ref}"
-            ticket_description = f"Repository: {repo_ref}\n\nFiles: {len(github_files)} files found.\n\n{readme_content[:2000] if readme_content else 'No README found.'}"
+            if not ticket:
+                ticket_title = f"Analysis of {repo_ref}"
+                ticket_description = f"Repository: {repo_ref}\n\nFiles: {len(github_files)} files found.\n\n{readme_content[:2000] if readme_content else 'No README found.'}"
             
         except Exception as e:
             logger.error(f"Failed to fetch GitHub context: {e}")
@@ -262,7 +289,7 @@ async def analyze_ticket(request: AnalyzeRequest):
 
     # Fetch GitHub PR info if provided
     if request.github_pr:
-        gh_service = GitHubService()
+        gh_service = GitHubService(github_token(user["id"]))
         try:
             pr_info = _parse_github_pr_url(request.github_pr)
             if pr_info:
@@ -278,16 +305,19 @@ async def analyze_ticket(request: AnalyzeRequest):
             except Exception:
                 pass
     
-    # Run the actual orchestrator with model override if provided
-    orchestrator = SDLCOrchestrator(model=request.model)
-    result = await orchestrator.run(
-        ticket_id=request.ticket_id,
-        ticket_title=ticket_title,
-        ticket_description=ticket_description,
-        action=request.action.value,
-        github_repo=request.github_repo,
-        github_pr=request.github_pr
-    )
+    orchestrator = SDLCOrchestrator(llm, github_token(user["id"]), user["id"])
+    try:
+        result = await orchestrator.run(
+            ticket_id=request.ticket_id,
+            ticket_title=ticket_title,
+            ticket_description=ticket_description,
+            action=request.action.value,
+            acceptance_criteria=acceptance_criteria,
+            github_repo=request.github_repo,
+            github_pr=request.github_pr
+        )
+    finally:
+        await llm.close()
     
     # Convert orchestrator result to response format
     requirements = []
@@ -343,57 +373,62 @@ async def analyze_ticket(request: AnalyzeRequest):
 
 
 @router.post("/analyze/manual", response_model=AnalyzeResponse)
-async def analyze_manual(request: ManualAnalyzeRequest):
+async def analyze_manual(request: ManualAnalyzeRequest, user: User = Depends(current_user)):
     """
     Analyze a manually provided ticket (without Jira integration).
     
     Use this endpoint when Jira is not configured or for testing.
     """
     import uuid
+    from app.orchestration import SDLCOrchestrator
+    
     request_id = str(uuid.uuid4())[:8]
-    
-    # Create a virtual ticket ID
-    virtual_ticket_id = f"MANUAL-{request_id}"
-    
-    mock_requirements = [
-        Requirement(
-            id="REQ-001",
-            type="functional",
-            description=f"Extracted from: {request.ticket.title}",
-            priority="medium"
+    ticket_id = f"MANUAL-{request_id}"
+    llm = open_llm(user["id"], request.credential_id, request.model)
+    try:
+        result = await SDLCOrchestrator(llm, github_token(user["id"]), user["id"]).run(
+            ticket_id=ticket_id,
+            ticket_title=request.ticket.title,
+            ticket_description=request.ticket.description,
+            action=request.action.value,
+            acceptance_criteria=request.ticket.acceptance_criteria,
+            github_repo=request.github_repo
         )
-    ]
-    
+    finally:
+        await llm.close()
+    errors = result.get("errors") or []
     return AnalyzeResponse(
         request_id=request_id,
-        ticket_id=virtual_ticket_id,
+        ticket_id=ticket_id,
         action=request.action,
-        status=AgentStatus.COMPLETED,
+        status=AgentStatus.FAILED if errors else AgentStatus.COMPLETED,
         agents=[
             AgentResult(
-                agent_name="RequirementAnalyzer",
-                status=AgentStatus.COMPLETED,
-                started_at=datetime.utcnow(),
-                completed_at=datetime.utcnow(),
-                result={"source": "manual_input"}
+                agent_name=r["agent_name"],
+                status=AgentStatus.COMPLETED if r["status"] == "completed" else AgentStatus.FAILED,
+                started_at=r["started_at"],
+                completed_at=r["completed_at"],
+                result=r.get("result"),
+                error=r.get("error")
             )
+            for r in result.get("agent_results", [])
         ],
-        requirements=mock_requirements,
-        message=f"Successfully analyzed manual ticket: {request.ticket.title}"
+        requirements=[Requirement(**r) for r in result.get("requirements") or []],
+        generated_code=result.get("generated_code"),
+        generated_tests=result.get("generated_tests"),
+        message=f"Errors: {'; '.join(errors)}" if errors else f"Analyzed: {request.ticket.title}"
     )
 
 
 @router.get("/jira/test")
-async def test_jira_connection():
+async def test_jira_connection(user: User = Depends(current_user)):
     """
     Test the Jira connection and return server info.
     
     Use this endpoint to verify Jira credentials are configured correctly.
     Returns connection status and server information if successful.
     """
-    from app.services.jira_service import JiraService
-    
-    jira = JiraService()
+    jira = JiraService(jira_login(user["id"]))
     result = await jira.test_connection()
     await jira.close()
     
@@ -406,16 +441,13 @@ async def test_jira_connection():
 
 
 @router.get("/tickets/{ticket_id}", response_model=TicketResponse)
-async def get_ticket(ticket_id: str):
+async def get_ticket(ticket_id: str, user: User = Depends(current_user)):
     """
     Get details of a Jira ticket.
     
-    This endpoint fetches ticket information from Jira.
-    If Jira is not configured, returns mock data.
+    Needs Jira connected in Settings.
     """
-    from app.services.jira_service import JiraService
-    
-    jira = JiraService()
+    jira = JiraService(jira_login(user["id"]))
     
     try:
         ticket = await jira.get_ticket(ticket_id)
@@ -428,6 +460,8 @@ async def get_ticket(ticket_id: str):
             acceptance_criteria=ticket.acceptance_criteria,
             linked_prs=ticket.linked_prs
         )
+    except JiraNotConfigured as e:
+        raise HTTPException(status_code=409, detail=str(e))
     except ValueError as e:
         raise HTTPException(status_code=404, detail=str(e))
     except Exception as e:
@@ -479,28 +513,32 @@ async def list_agents():
 
 
 @router.get("/status/{request_id}")
-async def get_request_status(request_id: str):
+async def get_request_status(request_id: str, user: User = Depends(current_user)):
     """
     Get the status of a previous analysis request.
     
     Use this to check on long-running analysis tasks.
     """
-    # In production, this would look up the request in a database
+    from app.harness.runner import get_run
+    
+    run = get_run(request_id)
+    if not run or run["user_id"] != user["id"]:
+        raise HTTPException(status_code=404, detail="No such request")
     return {
         "request_id": request_id,
-        "status": "completed",
-        "message": "Request completed successfully"
+        "status": run["status"],
+        "message": run["error"] or run["title"]
     }
 
 
 @router.post("/github/file")
-async def fetch_github_file(req: GitHubFileRequest):
+async def fetch_github_file(req: GitHubFileRequest, user: User = Depends(current_user)):
     """
     Return file content for a given repo and path.
     
     This endpoint fetches a single file from a GitHub repository.
     """
-    gh_service = GitHubService()
+    gh_service = GitHubService(github_token(user["id"]))
     try:
         owner, repo_name = gh_service._parse_repo_url(req.repo)
         repo_ref = f"{owner}/{repo_name}" if owner and repo_name else req.repo
@@ -558,10 +596,13 @@ class StreamAnalyzeRequest(BaseModel):
         default=None,
         description="Thread ID for checkpointing (auto-generated if not provided)"
     )
+    credential_id: Optional[str] = Field(
+        default=None,
+        description="Which of your saved model keys to use; the first one if left out"
+    )
     model: Optional[str] = Field(
         default=None,
-        description="OpenAI model to use (e.g., gpt-4o, gpt-4.1, o1)",
-        example="gpt-4o"
+        description="Any model your key can use; the key's default if left out"
     )
 
 
@@ -589,7 +630,7 @@ class WorkflowStateResponse(BaseModel):
 
 
 @router.post("/analyze/stream")
-async def analyze_stream(request: StreamAnalyzeRequest):
+async def analyze_stream(request: StreamAnalyzeRequest, user: User = Depends(current_user)):
     """
     Stream the analysis pipeline with real-time Server-Sent Events (SSE).
     
@@ -619,13 +660,22 @@ async def analyze_stream(request: StreamAnalyzeRequest):
     """
     from app.orchestration import SDLCOrchestrator
     
-    # Prepare ticket info
-    ticket_title = request.title or f"Ticket {request.ticket_id}"
-    ticket_description = request.description or f"Analysis request for ticket {request.ticket_id}"
+    llm = open_llm(user["id"], request.credential_id, request.model)
+    
+    # Prepare ticket info: what the caller wrote wins, then Jira
+    ticket = None
+    if not request.description:
+        try:
+            ticket = await _read_ticket(user, request.ticket_id)
+        except ValueError as e:
+            raise HTTPException(status_code=422, detail=str(e))
+    ticket_title = request.title or (ticket.title if ticket else f"Ticket {request.ticket_id}")
+    ticket_description = request.description or (ticket.description if ticket else f"Analysis request for ticket {request.ticket_id}")
+    acceptance_criteria = request.acceptance_criteria or (ticket.acceptance_criteria if ticket else None)
     
     # Fetch GitHub context if provided
     if request.github_repo and not request.description:
-        gh_service = GitHubService()
+        gh_service = GitHubService(github_token(user["id"]))
         try:
             owner, repo_name = gh_service._parse_repo_url(request.github_repo)
             repo_ref = f"{owner}/{repo_name}" if owner and repo_name else request.github_repo
@@ -643,8 +693,9 @@ async def analyze_stream(request: StreamAnalyzeRequest):
                     except Exception:
                         pass
             
-            ticket_title = f"Analysis of {repo_ref}"
-            ticket_description = f"Repository: {repo_ref}\n\nFiles: {len(github_files)} files found.\n\n{readme_content[:2000] if readme_content else 'No README found.'}"
+            if not ticket:
+                ticket_title = f"Analysis of {repo_ref}"
+                ticket_description = f"Repository: {repo_ref}\n\nFiles: {len(github_files)} files found.\n\n{readme_content[:2000] if readme_content else 'No README found.'}"
             
         except Exception as e:
             logger.error(f"Failed to fetch GitHub context: {e}")
@@ -656,7 +707,7 @@ async def analyze_stream(request: StreamAnalyzeRequest):
     
     async def event_generator():
         """Generate SSE events from the orchestrator stream"""
-        orchestrator = SDLCOrchestrator(model=request.model)
+        orchestrator = SDLCOrchestrator(llm, github_token(user["id"]), user["id"])
         
         try:
             async for event in orchestrator.stream(
@@ -664,7 +715,7 @@ async def analyze_stream(request: StreamAnalyzeRequest):
                 ticket_title=ticket_title,
                 ticket_description=ticket_description,
                 action=request.action.value,
-                acceptance_criteria=request.acceptance_criteria,
+                acceptance_criteria=acceptance_criteria,
                 github_repo=request.github_repo,
                 github_pr=request.github_pr,
                 thread_id=request.thread_id
@@ -684,8 +735,10 @@ async def analyze_stream(request: StreamAnalyzeRequest):
                 "error": str(e),
                 "timestamp": datetime.utcnow().isoformat()
             }
-            yield f"event: error\n"
+            yield "event: error\n"
             yield f"data: {json.dumps(error_event)}\n\n"
+        finally:
+            await llm.close()
     
     return StreamingResponse(
         event_generator(),
@@ -699,7 +752,7 @@ async def analyze_stream(request: StreamAnalyzeRequest):
 
 
 @router.get("/workflow/{thread_id}/state", response_model=WorkflowStateResponse)
-async def get_workflow_state(thread_id: str):
+async def get_workflow_state(thread_id: str, user: User = Depends(current_user)):
     """
     Get the current state of a workflow by thread ID.
     
@@ -708,7 +761,7 @@ async def get_workflow_state(thread_id: str):
     """
     from app.orchestration import SDLCOrchestrator
     
-    orchestrator = SDLCOrchestrator()
+    orchestrator = SDLCOrchestrator(owner=user["id"])
     state = await orchestrator.get_state(thread_id)
     
     if not state:
@@ -742,7 +795,7 @@ async def get_workflow_state(thread_id: str):
 
 
 @router.get("/workflow/{thread_id}/history")
-async def get_workflow_history(thread_id: str):
+async def get_workflow_history(thread_id: str, user: User = Depends(current_user)):
     """
     Get the state history of a workflow by thread ID.
     
@@ -751,7 +804,7 @@ async def get_workflow_history(thread_id: str):
     """
     from app.orchestration import SDLCOrchestrator
     
-    orchestrator = SDLCOrchestrator()
+    orchestrator = SDLCOrchestrator(owner=user["id"])
     history = await orchestrator.get_state_history(thread_id)
     
     if not history:
@@ -768,7 +821,7 @@ async def get_workflow_history(thread_id: str):
 
 
 @router.post("/workflow/resume")
-async def resume_workflow(request: ResumeRequest):
+async def resume_workflow(request: ResumeRequest, user: User = Depends(current_user)):
     """
     Resume a paused or interrupted workflow from its last checkpoint.
     
@@ -777,7 +830,8 @@ async def resume_workflow(request: ResumeRequest):
     """
     from app.orchestration import SDLCOrchestrator
     
-    orchestrator = SDLCOrchestrator()
+    llm = open_llm(user["id"], None)
+    orchestrator = SDLCOrchestrator(llm, github_token(user["id"]), user["id"])
     
     try:
         result = await orchestrator.resume(request.thread_id)
@@ -799,6 +853,8 @@ async def resume_workflow(request: ResumeRequest):
             status_code=500,
             detail=f"Failed to resume workflow: {str(e)}"
         )
+    finally:
+        await llm.close()
 
 
 @router.get("/workflow/diagram")

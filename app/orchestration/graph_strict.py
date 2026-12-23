@@ -9,6 +9,7 @@ This orchestrator follows NON-NEGOTIABLE rules:
 5. No mock data fallbacks
 """
 
+from collections import OrderedDict
 from typing import Dict, Any, List, Optional, TypedDict
 from enum import Enum
 from datetime import datetime
@@ -26,6 +27,7 @@ class WorkflowAction(str, Enum):
 class StrictAgentState(TypedDict):
     """State flowing through the pipeline"""
     # Input
+    owner: str
     ticket_id: str
     ticket_title: str
     ticket_description: str
@@ -67,10 +69,17 @@ class SDLCOrchestratorStrict:
     5. Fails fast on errors
     """
     
-    def __init__(self, model: Optional[str] = None):
+    # Shared by every instance: a new orchestrator is made per request, so state kept on
+    # the instance could never be read back. Oldest workflows are dropped first.
+    _states: "OrderedDict[str, Dict[str, Any]]" = OrderedDict()
+    _state_history: Dict[str, List[Dict[str, Any]]] = {}
+    MAX_WORKFLOWS = 200
+    
+    def __init__(self, llm=None, github_token: str = "", owner: str = ""):
         self.name = "SDLCOrchestrator"
-        self.model = model  # Optional model override for agents
-        logger.info(f"Initialized {self.name} (STRICT MODE, model={model or 'default'})")
+        self.llm = llm
+        self.github_token = github_token
+        self.owner = owner  # user id: a workflow can only be read by whoever started it
     
     async def run(
         self,
@@ -120,7 +129,7 @@ class SDLCOrchestratorStrict:
             if github_repo:
                 state = await self._fetch_github_context(state)
             else:
-                logger.warning("[{self.name}] No GitHub repo provided - agents will have limited context")
+                logger.warning(f"[{self.name}] No GitHub repo provided - agents will have limited context")
                 state["codebase_structure"] = "No GitHub repository provided"
                 state["codebase_files"] = {}
             
@@ -154,7 +163,7 @@ class SDLCOrchestratorStrict:
         
         from app.services.github_service import GitHubService
         
-        github = GitHubService()
+        github = GitHubService(self.github_token)
         repo_url = state["github_repo"]
         
         # Parse repo URL
@@ -240,7 +249,7 @@ class SDLCOrchestratorStrict:
             # Build codebase context from fetched files
             codebase_context = self._build_codebase_context(state)
             
-            agent = RequirementAgentStrict(model=self.model)
+            agent = RequirementAgentStrict(llm=self.llm)
             result = await agent.analyze(
                 ticket_id=state["ticket_id"],
                 title=state["ticket_title"],
@@ -269,8 +278,7 @@ class SDLCOrchestratorStrict:
                 "started_at": datetime.utcnow().isoformat(),
                 "completed_at": datetime.utcnow().isoformat(),
                 "result": {
-                    "requirements_count": len(result.get_all_requirements()),
-                    "confidence": 0.95  # High confidence with strict validation
+                    "requirements_count": len(result.get_all_requirements())
                 },
                 "error": None
             })
@@ -310,7 +318,7 @@ class SDLCOrchestratorStrict:
             # Build context
             codebase_context = self._build_codebase_context(state)
             
-            agent = CodeAgentStrict(model=self.model)
+            agent = CodeAgentStrict(llm=self.llm)
             result = await agent.generate(
                 ticket_id=state["ticket_id"],
                 requirements=requirements,
@@ -340,8 +348,7 @@ class SDLCOrchestratorStrict:
                 "result": {
                     "files_generated": len(result.changes),
                     "languages_detected": result.languages_detected,
-                    "patterns_used": result.patterns_followed[:3] if result.patterns_followed else [],
-                    "confidence": 0.95
+                    "patterns_used": result.patterns_followed[:3] if result.patterns_followed else []
                 },
                 "error": None
             })
@@ -404,7 +411,7 @@ class SDLCOrchestratorStrict:
                     assumptions=["No code was generated"]
                 )
             
-            agent = TestAgentStrict(model=self.model)
+            agent = TestAgentStrict(llm=self.llm)
             result = await agent.generate(
                 ticket_id=state["ticket_id"],
                 requirements=requirements,
@@ -423,8 +430,7 @@ class SDLCOrchestratorStrict:
                 "result": {
                     "tests_generated": len(result.tests),
                     "testing_framework": result.testing_framework,
-                    "framework_evidence": result.framework_evidence,
-                    "confidence": 0.95
+                    "framework_evidence": result.framework_evidence
                 },
                 "error": None
             })
@@ -487,7 +493,9 @@ class SDLCOrchestratorStrict:
         import uuid
         
         if not thread_id:
-            thread_id = str(uuid.uuid4())[:8]
+            thread_id = uuid.uuid4().hex
+        elif thread_id in self._states and self._states[thread_id].get("owner") != self.owner:
+            raise ValueError("That workflow id is already in use")
         
         logger.info(f"[{self.name}] STREAMING PIPELINE (thread: {thread_id})")
         
@@ -524,9 +532,12 @@ class SDLCOrchestratorStrict:
         }
         
         # Store state for retrieval
-        self._states = getattr(self, '_states', {})
+        thread_id = str(thread_id)
+        while len(self._states) >= self.MAX_WORKFLOWS:
+            oldest, _ = self._states.popitem(last=False)
+            self._state_history.pop(oldest, None)
+        state["owner"] = self.owner
         self._states[thread_id] = state
-        self._state_history = getattr(self, '_state_history', {})
         self._state_history[thread_id] = [dict(state)]
         
         try:
@@ -633,13 +644,12 @@ class SDLCOrchestratorStrict:
     
     async def get_state(self, thread_id: str) -> Optional[Dict[str, Any]]:
         """Get the current state of a workflow by thread ID"""
-        states = getattr(self, '_states', {})
-        return states.get(thread_id)
+        state = self._states.get(thread_id)
+        return state if state and state.get("owner") == self.owner else None
     
     async def get_state_history(self, thread_id: str) -> Optional[List[Dict[str, Any]]]:
         """Get the state history of a workflow by thread ID"""
-        history = getattr(self, '_state_history', {})
-        return history.get(thread_id)
+        return self._state_history.get(thread_id) if await self.get_state(thread_id) else None
     
     async def resume(self, thread_id: str) -> Dict[str, Any]:
         """
@@ -648,8 +658,7 @@ class SDLCOrchestratorStrict:
         Note: This implementation re-runs the workflow from the beginning
         since we don't have persistent checkpointing in the strict version.
         """
-        states = getattr(self, '_states', {})
-        state = states.get(thread_id)
+        state = await self.get_state(thread_id)
         
         if not state:
             raise RuntimeError(f"No workflow found with thread_id: {thread_id}")

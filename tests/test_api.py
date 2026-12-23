@@ -4,19 +4,77 @@ API Tests Module
 This module contains tests for the FastAPI endpoints.
 """
 
-import pytest
-from fastapi.testclient import TestClient
-from app.main import app
+import json
+
+SPEC = {"text": json.dumps({
+    "functional_requirements": [{"id": "REQ-001", "type": "functional", "priority": "high",
+                                 "description": "Users can reset a forgotten password"}],
+    "context_summary": "Account access"})}
 
 
-# Create test client
-client = TestClient(app)
+class TestAnalyzeEndpoints:
+    """The ticket pipeline runs on the signed-in user's own model key"""
+    
+    def test_analyze_ticket_basic(self, keyed, provider):
+        provider.script = [SPEC]
+        r = keyed.post("/api/v1/analyze", json={"ticket_id": "TEST-123", "action": "analyze_requirements"})
+        assert r.status_code == 200, r.text
+        data = r.json()
+        assert data["status"] == "completed"
+        assert data["requirements"][0]["description"] == "Users can reset a forgotten password"
+        assert provider.requests[0]["model"] == "fake-coder"
+    
+    def test_analyze_manual_ticket(self, keyed, provider):
+        provider.script = [SPEC]
+        r = keyed.post("/api/v1/analyze/manual", json={"ticket": {"title": "Reset", "description": "Let people reset passwords"}})
+        data = r.json()
+        assert data["ticket_id"].startswith("MANUAL-")
+        assert data["requirements"][0]["id"] == "REQ-001"
+        assert "Let people reset passwords" in json.dumps(provider.requests[0])
+    
+    def test_model_failure_is_reported_not_faked(self, keyed, provider):
+        provider.script = [{"text": "sorry"}, {"text": "sorry"}]
+        data = keyed.post("/api/v1/analyze", json={"ticket_id": "TEST-1", "action": "analyze_requirements"}).json()
+        assert data["status"] == "failed"
+        assert data["requirements"] == []
+    
+    def test_analyze_without_a_key(self, client):
+        assert client.post("/api/v1/analyze", json={"ticket_id": "TEST-1"}).status_code == 409
+    
+    def test_repository_context_reaches_the_model(self, keyed, provider, monkeypatch):
+        from app.services.github_service import GitHubFile, GitHubService
+        
+        async def files(self, repo, path="", ref=None):
+            return [{"name": "README.md", "type": "file", "path": "README.md", "size": 5}]
+        
+        async def content(self, repo, path, ref=None):
+            return GitHubFile(path=path, content="A payments service", sha="1", size=5)
+        monkeypatch.setattr(GitHubService, "list_files", files)
+        monkeypatch.setattr(GitHubService, "get_file", content)
+        body = {"ticket_id": "TEST-1", "action": "analyze_requirements", "github_repo": "https://github.com/acme/pay"}
+        provider.script = [SPEC, SPEC]
+        assert "workflow_complete" in keyed.post("/api/v1/analyze/stream", json=body).text
+        assert keyed.post("/api/v1/analyze", json=body).json()["status"] == "completed"
+        assert all("Analysis of acme/pay" in json.dumps(r) and "A payments service" in json.dumps(r) for r in provider.requests)
+    
+    def test_stream_state_is_private_to_its_owner(self, keyed, provider, new_client):
+        provider.script = [SPEC]
+        r = keyed.post("/api/v1/analyze/stream", json={"ticket_id": "TEST-9", "action": "analyze_requirements"})
+        thread = json.loads(r.text.split("data: ")[1].split("\n")[0])["thread_id"]
+        assert "workflow_complete" in r.text
+        assert keyed.get(f"/api/v1/workflow/{thread}/state").json()["status"] == "completed"
+        assert new_client().get(f"/api/v1/workflow/{thread}/state").status_code == 404
+
+
+class TestTicketEndpoints:
+    def test_ticket_without_jira_is_an_error_not_a_mock(self, client):
+        assert client.get("/api/v1/tickets/PROJ-123").status_code == 409
 
 
 class TestHealthEndpoints:
     """Tests for health check endpoints"""
     
-    def test_root_endpoint(self):
+    def test_root_endpoint(self, client):
         """Test the root endpoint returns correct response"""
         response = client.get("/")
         assert response.status_code == 200
@@ -25,14 +83,14 @@ class TestHealthEndpoints:
         assert "version" in data
         assert data["status"] == "healthy"
     
-    def test_health_endpoint(self):
+    def test_health_endpoint(self, client):
         """Test the health check endpoint"""
         response = client.get("/health")
         assert response.status_code == 200
         data = response.json()
         assert data["status"] == "healthy"
     
-    def test_api_health_endpoint(self):
+    def test_api_health_endpoint(self, client):
         """Test the API health endpoint"""
         response = client.get("/api/v1/health")
         assert response.status_code == 200
@@ -41,93 +99,10 @@ class TestHealthEndpoints:
         assert data["service"] == "AI SDLC Agent"
 
 
-class TestAnalyzeEndpoints:
-    """Tests for analyze endpoints"""
-    
-    def test_analyze_ticket_basic(self):
-        """Test basic ticket analysis"""
-        response = client.post(
-            "/api/v1/analyze",
-            json={
-                "ticket_id": "TEST-123",
-                "action": "analyze_requirements"
-            }
-        )
-        assert response.status_code == 200
-        data = response.json()
-        assert data["ticket_id"] == "TEST-123"
-        assert data["status"] == "completed"
-        assert "requirements" in data
-        assert len(data["requirements"]) > 0
-    
-    def test_analyze_ticket_full_pipeline(self):
-        """Test full pipeline analysis"""
-        response = client.post(
-            "/api/v1/analyze",
-            json={
-                "ticket_id": "TEST-456",
-                "action": "full_pipeline"
-            }
-        )
-        assert response.status_code == 200
-        data = response.json()
-        assert data["ticket_id"] == "TEST-456"
-        assert data["action"] == "full_pipeline"
-        assert "agents" in data
-        # Full pipeline should have multiple agents
-        assert len(data["agents"]) >= 2
-    
-    def test_analyze_ticket_with_github_context(self):
-        """Test analysis with GitHub context"""
-        response = client.post(
-            "/api/v1/analyze",
-            json={
-                "ticket_id": "TEST-789",
-                "action": "generate_code",
-                "github_repo": "https://github.com/org/repo",
-                "github_pr": "https://github.com/org/repo/pull/42"
-            }
-        )
-        assert response.status_code == 200
-        data = response.json()
-        assert data["ticket_id"] == "TEST-789"
-    
-    def test_analyze_manual_ticket(self):
-        """Test manual ticket analysis"""
-        response = client.post(
-            "/api/v1/analyze/manual",
-            json={
-                "ticket": {
-                    "title": "Test Feature",
-                    "description": "Implement a test feature"
-                },
-                "action": "analyze_requirements"
-            }
-        )
-        assert response.status_code == 200
-        data = response.json()
-        assert "MANUAL" in data["ticket_id"]
-        assert data["status"] == "completed"
-
-
-class TestTicketEndpoints:
-    """Tests for ticket endpoints"""
-    
-    def test_get_ticket(self):
-        """Test getting ticket details"""
-        response = client.get("/api/v1/tickets/PROJ-123")
-        assert response.status_code == 200
-        data = response.json()
-        assert data["ticket_id"] == "PROJ-123"
-        assert "title" in data
-        assert "description" in data
-        assert "status" in data
-
-
 class TestAgentEndpoints:
     """Tests for agent-related endpoints"""
     
-    def test_list_agents(self):
+    def test_list_agents(self, client):
         """Test listing available agents"""
         response = client.get("/api/v1/agents")
         assert response.status_code == 200
@@ -140,19 +115,15 @@ class TestAgentEndpoints:
         assert "CodeGenerator" in agent_names
         assert "TestGenerator" in agent_names
     
-    def test_get_request_status(self):
+    def test_get_request_status(self, client):
         """Test getting request status"""
-        response = client.get("/api/v1/status/abc123")
-        assert response.status_code == 200
-        data = response.json()
-        assert data["request_id"] == "abc123"
-        assert "status" in data
+        assert client.get("/api/v1/status/abc123").status_code == 404
 
 
 class TestValidation:
     """Tests for input validation"""
     
-    def test_analyze_missing_ticket_id(self):
+    def test_analyze_missing_ticket_id(self, client):
         """Test that missing ticket_id returns error"""
         response = client.post(
             "/api/v1/analyze",
@@ -162,7 +133,7 @@ class TestValidation:
         )
         assert response.status_code == 422  # Validation error
     
-    def test_analyze_invalid_action(self):
+    def test_analyze_invalid_action(self, client):
         """Test that invalid action returns error"""
         response = client.post(
             "/api/v1/analyze",
@@ -172,55 +143,3 @@ class TestValidation:
             }
         )
         assert response.status_code == 422  # Validation error
-
-
-# ===========================================
-# Async Tests (using pytest-asyncio)
-# ===========================================
-
-@pytest.mark.asyncio
-async def test_async_health_check():
-    """Test async health check"""
-    # This is a placeholder for async tests
-    # In a real scenario, you'd use httpx.AsyncClient
-    assert True
-
-
-# ===========================================
-# Fixtures
-# ===========================================
-
-@pytest.fixture
-def sample_ticket():
-    """Fixture for a sample ticket"""
-    return {
-        "ticket_id": "SAMPLE-001",
-        "title": "Sample Feature",
-        "description": "This is a sample feature description",
-        "acceptance_criteria": "Given... When... Then..."
-    }
-
-
-@pytest.fixture
-def sample_requirements():
-    """Fixture for sample requirements"""
-    return [
-        {
-            "id": "REQ-001",
-            "type": "functional",
-            "description": "User authentication",
-            "priority": "high"
-        },
-        {
-            "id": "REQ-002",
-            "type": "non-functional",
-            "description": "Response time < 3s",
-            "priority": "medium"
-        }
-    ]
-
-
-def test_with_sample_ticket(sample_ticket):
-    """Test using sample ticket fixture"""
-    assert sample_ticket["ticket_id"] == "SAMPLE-001"
-    assert "description" in sample_ticket

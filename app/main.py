@@ -10,8 +10,13 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from contextlib import asynccontextmanager
 
-from app.config import get_settings, validate_settings
+from fastapi.staticfiles import StaticFiles
+
+from app.config import PROJECT_ROOT, get_settings, validate_settings
+from app.api.accounts import router as accounts_router
 from app.api.routes import router
+from app.api.runs import router as runs_router
+from app.harness.runner import manager
 from app.utils.logger import logger
 
 
@@ -33,11 +38,16 @@ async def lifespan(app: FastAPI):
         for warning in validation["warnings"]:
             logger.info(f"ℹ️ {warning}")
     
+    if settings.is_production and not validation["valid"]:
+        raise RuntimeError(f"Missing required settings: {validation['missing']}")
+    manager.recover()
+    
     logger.info("✅ AI SDLC Agent started successfully!")
     
     yield
     
     # Shutdown
+    await manager.shutdown()
     logger.info("👋 Shutting down AI SDLC Agent...")
 
 
@@ -55,6 +65,10 @@ An AI-native SDLC orchestration system that automates:
 - **Code Generation**: Generate code based on requirements and existing patterns
 - **Test Generation**: Create comprehensive test cases
 
+### Coding agent
+Sign up, save a key for any model provider, then `POST /api/v1/runs`. The agent works in an isolated copy of the
+repository, runs tests in a sandbox and returns a diff. Follow it at `/runs/{id}/events` and inspect it at `/runs/{id}/trace`.
+
 ### Key Features
 - Multi-agent orchestration using LangGraph
 - RAG-powered context grounding
@@ -68,7 +82,7 @@ An AI-native SDLC orchestration system that automates:
 - `full_pipeline` - Run all agents in sequence
     """,
     version=settings.api_version,
-    debug=settings.debug,
+    debug=settings.debug and not settings.is_production,
     lifespan=lifespan
 )
 
@@ -89,6 +103,8 @@ app.add_middleware(
 
 # Include API routes
 app.include_router(router, prefix="/api/v1")
+app.include_router(accounts_router, prefix="/api/v1")
+app.include_router(runs_router, prefix="/api/v1")
 
 
 @app.get("/")
@@ -117,3 +133,8 @@ async def health_check():
         "version": settings.api_version
     }
 
+
+# In production one process serves both the API and the built interface.
+_ui = PROJECT_ROOT / "ui" / "dist"
+if _ui.is_dir():
+    app.mount("/app", StaticFiles(directory=_ui, html=True), name="ui")

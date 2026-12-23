@@ -13,7 +13,6 @@ from typing import Dict, Any, Optional, List
 from pydantic import BaseModel
 import httpx
 import re
-from app.config import get_settings
 from app.utils.logger import logger
 
 
@@ -36,6 +35,11 @@ class JiraTicket(BaseModel):
     story_points: Optional[float] = None
     assignee: Optional[str] = None
     reporter: Optional[str] = None
+
+
+class JiraNotConfigured(Exception):
+    def __init__(self):
+        super().__init__("Connect Jira in Settings to use ticket IDs, or describe the task instead.")
 
 
 class JiraService:
@@ -71,12 +75,12 @@ class JiraService:
         "customfield_10026",
     ]
     
-    def __init__(self):
-        """Initialize the Jira service with configuration"""
-        settings = get_settings()
-        self.base_url = settings.jira_url
-        self.email = settings.jira_email
-        self.api_token = settings.jira_api_token
+    def __init__(self, login: Optional[Dict[str, str]] = None):
+        """login holds url, email and token, from the signed-in user's settings"""
+        login = login or {}
+        self.base_url = login.get("url", "")
+        self.email = login.get("email", "")
+        self.api_token = login.get("token", "")
         self._client: Optional[httpx.AsyncClient] = None
         
         # Detect if this is Jira Cloud or Server
@@ -87,10 +91,6 @@ class JiraService:
             self.base_url and self.email and self.api_token
         )
         
-        if not self.is_configured:
-            logger.warning("Jira service not configured - set JIRA_URL, JIRA_EMAIL, JIRA_API_TOKEN in .env")
-        else:
-            logger.info(f"Jira service configured for {'Cloud' if self.is_cloud else 'Server'}: {self.base_url}")
     
     async def _get_client(self) -> httpx.AsyncClient:
         """Get or create HTTP client"""
@@ -161,8 +161,7 @@ class JiraService:
         logger.info(f"Fetching Jira ticket: {ticket_id}")
         
         if not self.is_configured:
-            logger.warning(f"Jira not configured, returning mock data for {ticket_id}")
-            return self._get_mock_ticket(ticket_id)
+            raise JiraNotConfigured()
         
         try:
             client = await self._get_client()
@@ -394,44 +393,6 @@ class JiraService:
             reporter=reporter
         )
     
-    def _get_mock_ticket(self, ticket_id: str) -> JiraTicket:
-        """Return mock ticket data for development/testing"""
-        return JiraTicket(
-            id="10001",
-            key=ticket_id,
-            title=f"Implement User Authentication - {ticket_id}",
-            description="""As a user, I want to be able to log in to the application 
-so that I can access my personalized dashboard.
-
-The authentication system should:
-- Support email/password login
-- Integrate with OAuth 2.0 providers (Google, GitHub)
-- Implement secure session management
-- Support multi-factor authentication (MFA)
-
-Technical Requirements:
-- Use JWT tokens for session management
-- Implement rate limiting on login attempts
-- Log all authentication events for audit""",
-            status="In Progress",
-            issue_type="Story",
-            priority="High",
-            acceptance_criteria="""Given a user with valid credentials
-When they submit the login form
-Then they should be authenticated and redirected to dashboard
-
-Given a user with invalid credentials
-When they submit the login form
-Then they should see an error message
-
-Given a user with MFA enabled
-When they enter correct password
-Then they should be prompted for MFA code""",
-            labels=["authentication", "security", "mvp"],
-            linked_issues=["PROJ-100", "PROJ-101"],
-            linked_prs=["https://github.com/org/repo/pull/42"]
-        )
-    
     async def search_tickets(
         self,
         jql: str,
@@ -450,8 +411,7 @@ Then they should be prompted for MFA code""",
         logger.info(f"Searching Jira with JQL: {jql}")
         
         if not self.is_configured:
-            # Return mock results
-            return [self._get_mock_ticket(f"PROJ-{i}") for i in range(1, 4)]
+            raise JiraNotConfigured()
         
         try:
             client = await self._get_client()
@@ -485,13 +445,7 @@ Then they should be prompted for MFA code""",
             List of comments
         """
         if not self.is_configured:
-            return [
-                {
-                    "author": "developer@example.com",
-                    "body": "Started implementation of OAuth integration",
-                    "created": "2024-01-15T10:30:00Z"
-                }
-            ]
+            raise JiraNotConfigured()
         
         try:
             client = await self._get_client()

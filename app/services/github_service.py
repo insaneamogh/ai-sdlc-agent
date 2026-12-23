@@ -10,7 +10,6 @@ This module provides integration with GitHub API for:
 from typing import Dict, Any, Optional, List
 from pydantic import BaseModel
 import httpx
-from app.config import get_settings
 from app.utils.logger import logger
 
 
@@ -51,18 +50,12 @@ class GitHubService:
         pr = await service.get_pr("org/repo", 42)
     """
     
-    def __init__(self):
-        """Initialize the GitHub service with configuration"""
-        settings = get_settings()
-        self.token = settings.github_token
+    def __init__(self, token: str = ""):
+        """Without a token only public repositories can be read, at GitHub's lower rate limit"""
+        self.token = token
         self.base_url = "https://api.github.com"
         self._client: Optional[httpx.AsyncClient] = None
         
-        # Check if GitHub is configured
-        self.is_configured = bool(self.token)
-        
-        if not self.is_configured:
-            logger.warning("GitHub service not configured - using mock data")
     
     async def _get_client(self) -> httpx.AsyncClient:
         """Get or create HTTP client"""
@@ -122,9 +115,6 @@ class GitHubService:
         """
         logger.info(f"Fetching GitHub PR: {repo}#{pr_number}")
         
-        if not self.is_configured:
-            return self._get_mock_pr(pr_number)
-        
         # Parse repo if it's a URL
         if "github.com" in repo:
             owner, repo_name = self._parse_repo_url(repo)
@@ -163,58 +153,6 @@ class GitHubService:
             deletions=data.get("deletions", 0)
         )
     
-    def _get_mock_pr(self, pr_number: int) -> GitHubPR:
-        """Return mock PR data for development/testing"""
-        return GitHubPR(
-            number=pr_number,
-            title=f"feat: Implement user authentication #{pr_number}",
-            description="""## Summary
-This PR implements the user authentication feature as described in PROJ-123.
-
-## Changes
-- Added AuthenticationService class
-- Implemented OAuth 2.0 integration
-- Added JWT token management
-- Created login/logout endpoints
-
-## Testing
-- Added unit tests for AuthenticationService
-- Added integration tests for OAuth flow
-- Manual testing completed
-
-## Checklist
-- [x] Code follows project style guidelines
-- [x] Tests pass locally
-- [x] Documentation updated""",
-            state="open",
-            author="developer",
-            base_branch="main",
-            head_branch="feature/authentication",
-            files_changed=8,
-            additions=450,
-            deletions=23,
-            diff=self._get_mock_diff()
-        )
-    
-    def _get_mock_diff(self) -> str:
-        """Return mock diff for development"""
-        return """diff --git a/src/auth/service.py b/src/auth/service.py
-new file mode 100644
-index 0000000..1234567
---- /dev/null
-+++ b/src/auth/service.py
-@@ -0,0 +1,50 @@
-+class AuthenticationService:
-+    def __init__(self):
-+        self._users = {}
-+    
-+    async def authenticate(self, email: str, password: str):
-+        # Validate credentials
-+        if not email or not password:
-+            return None
-+        return User(email=email, is_authenticated=True)
-"""
-    
     async def get_pr_diff(self, repo: str, pr_number: int) -> str:
         """
         Get the diff for a Pull Request.
@@ -227,9 +165,6 @@ index 0000000..1234567
             Diff as string
         """
         logger.info(f"Fetching diff for PR: {repo}#{pr_number}")
-        
-        if not self.is_configured:
-            return self._get_mock_diff()
         
         try:
             client = await self._get_client()
@@ -282,13 +217,6 @@ index 0000000..1234567
         """
         logger.info(f"Fetching file: {repo}/{path}@{ref}")
         
-        if not self.is_configured:
-            return GitHubFile(
-                path=path,
-                content="# Mock file content\nprint('Hello, World!')",
-                sha="abc123",
-                size=100
-            )
         # If ref is not provided, determine the default branch
         if not ref:
             ref = await self._get_default_branch(repo)
@@ -339,13 +267,6 @@ index 0000000..1234567
         Returns:
             List of file/directory information
         """
-        if not self.is_configured:
-            return [
-                {"name": "src", "type": "dir", "path": "src"},
-                {"name": "tests", "type": "dir", "path": "tests"},
-                {"name": "README.md", "type": "file", "path": "README.md"},
-                {"name": "requirements.txt", "type": "file", "path": "requirements.txt"}
-            ]
         # Resolve ref to default branch when not specified
         if not ref:
             ref = await self._get_default_branch(repo)

@@ -17,6 +17,7 @@ from app.schemas.strict_schemas import (
     AgentError,
     GLOBAL_AGENT_RULES
 )
+from app.llm.client import LLMClient, complete_json
 from app.utils.logger import logger
 
 
@@ -104,11 +105,11 @@ class TestAgentStrict:
     - Returns TestOutput or raises AgentError
     """
     
-    def __init__(self, model: Optional[str] = None):
+    def __init__(self, llm: LLMClient):
         self.name = "TestGenerator"
         self.retry_count = 1
-        self.model = model  # Optional model override
-        logger.info(f"Initialized {self.name} (LANGUAGE-AGNOSTIC MODE, model={model or 'default'})")
+        self.llm = llm
+        logger.info(f"Initialized {self.name} (LANGUAGE-AGNOSTIC MODE, model={llm.model})")
     
     async def generate(
         self,
@@ -213,48 +214,9 @@ class TestAgentStrict:
         return "\n\n".join(parts)
     
     async def _call_llm(self, user_prompt: str) -> Dict[str, Any]:
-        """Call LLM with deterministic settings"""
-        from langchain_openai import ChatOpenAI
-        from langchain_core.messages import HumanMessage, SystemMessage
-        from app.config import get_settings
-        
-        settings = get_settings()
-        
-        if not settings.openai_api_key:
-            raise ValueError("OpenAI API key not configured")
-        
-        # Use model override if provided, otherwise fall back to settings
-        model_to_use = self.model or settings.openai_model
-        logger.info(f"[{self.name}] Using model: {model_to_use}")
-        
-        llm = ChatOpenAI(
-            model=model_to_use,
-            api_key=settings.openai_api_key,
-            temperature=0,
-            top_p=1,
-            max_tokens=8192
-        )
-        
-        messages = [
-            SystemMessage(content=SYSTEM_PROMPT),
-            HumanMessage(content=user_prompt)
-        ]
-        
-        response = await llm.ainvoke(messages)
-        response_text = self._clean_json_response(response.content.strip())
-        
-        return json.loads(response_text)
-    
-    def _clean_json_response(self, text: str) -> str:
-        """Remove markdown code blocks if present"""
-        text = text.strip()
-        if text.startswith("```"):
-            lines = text.split("\n")
-            lines = lines[1:]
-            if lines and lines[-1].strip() == "```":
-                lines = lines[:-1]
-            text = "\n".join(lines)
-        return text.strip()
+        """Ask the user's own model for a JSON object"""
+        return await complete_json(self.llm, SYSTEM_PROMPT, user_prompt)
+
 
 
 # Backwards compatibility

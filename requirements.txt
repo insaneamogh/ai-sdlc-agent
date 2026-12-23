@@ -22,6 +22,17 @@ langsmith==0.6.2
 # OpenAI
 openai==2.15.0
 
+# Anthropic (every other provider is reached through the OpenAI SDK or Ollama's API)
+anthropic==2.24.0
+
+# Accounts: encryption of saved keys
+cryptography==51.0.1
+
+# Code understanding
+tree-sitter==0.27.0
+tree-sitter-language-pack==0.13.0
+basedpyright==1.40.2
+
 # Data Validation
 pydantic==2.10.4
 pydantic-core==2.27.2
@@ -49,6 +60,7 @@ regex==2025.11.3
 # Testing
 pytest==8.3.4
 pytest-asyncio==0.25.2
+pytest-xdist==3.9.0
 
 # Logging
 loguru==0.7.3

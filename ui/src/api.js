@@ -1,200 +1,62 @@
-import axios from 'axios';
+// Every call uses the session cookie. Model keys are sent once, when saved, and never come back.
+const BASE = '/api/v1';
 
-// In production (Replit), use relative path so requests go through the same domain
-// In development, use localhost:8001
-const isDev = import.meta.env.DEV;
-const BASE = import.meta.env.VITE_API_BASE || (isDev ? 'http://127.0.0.1:8001/api/v1' : '/api/v1');
-
-const client = axios.create({
-  baseURL: BASE,
-  headers: {
-    'Content-Type': 'application/json'
-  },
-  timeout: 120000 // 2 minute timeout for long-running AI operations
-});
-
-/**
- * Analyze a ticket using the standard synchronous endpoint
- */
-export async function analyzeTicket({ ticket_id, action, github_repo, github_pr, model }) {
-  const payload = {
-    ticket_id,
-    action,
-    github_repo,
-    github_pr,
-    model
-  };
-
-  const res = await client.post('/analyze', payload);
-  return res.data;
+export class ApiError extends Error {
+  constructor(message, status) {
+    super(message);
+    this.status = status;
+  }
 }
 
-/**
- * Analyze a manually provided ticket (without Jira integration)
- */
-export async function analyzeManual(ticket, action = 'analyze_requirements') {
-  const res = await client.post('/analyze/manual', { ticket, action });
-  return res.data;
-}
-
-/**
- * Stream analysis with Server-Sent Events for real-time progress
- * 
- * @param {Object} params - Analysis parameters
- * @param {Function} onEvent - Callback for each SSE event
- * @param {Function} onError - Callback for errors
- * @param {Function} onComplete - Callback when stream completes
- * @returns {Function} Cleanup function to close the connection
- */
-export function analyzeStream({
-  ticket_id,
-  title,
-  description,
-  action,
-  acceptance_criteria,
-  github_repo,
-  github_pr,
-  thread_id,
-  model
-}, onEvent, onError, onComplete) {
-  const payload = {
-    ticket_id,
-    title,
-    description,
-    action,
-    acceptance_criteria,
-    github_repo,
-    github_pr,
-    thread_id,
-    model
-  };
-
-  // Use fetch for SSE since axios doesn't support streaming well
-  const controller = new AbortController();
-
-  fetch(`${BASE}/analyze/stream`, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-    },
-    body: JSON.stringify(payload),
-    signal: controller.signal
-  })
-    .then(async (response) => {
-      if (!response.ok) {
-        throw new Error(`HTTP error! status: ${response.status}`);
-      }
-
-      const reader = response.body.getReader();
-      const decoder = new TextDecoder();
-      let buffer = '';
-
-      while (true) {
-        const { done, value } = await reader.read();
-
-        if (done) {
-          if (onComplete) onComplete();
-          break;
-        }
-
-        buffer += decoder.decode(value, { stream: true });
-
-        // Parse SSE events from buffer
-        const lines = buffer.split('\n');
-        buffer = lines.pop() || ''; // Keep incomplete line in buffer
-
-        let currentEvent = null;
-
-        for (const line of lines) {
-          if (line.startsWith('event: ')) {
-            currentEvent = line.slice(7).trim();
-          } else if (line.startsWith('data: ')) {
-            const data = line.slice(6);
-            try {
-              const parsed = JSON.parse(data);
-              if (onEvent) onEvent(parsed, currentEvent);
-            } catch (e) {
-              console.warn('Failed to parse SSE data:', data);
-            }
-          }
-        }
-      }
-    })
-    .catch((error) => {
-      if (error.name !== 'AbortError') {
-        if (onError) onError(error);
-      }
+async function call(method, path, body) {
+  let res;
+  try {
+    res = await fetch(BASE + path, {
+      method,
+      credentials: 'same-origin',
+      headers: body ? { 'Content-Type': 'application/json' } : undefined,
+      body: body ? JSON.stringify(body) : undefined,
     });
-
-  // Return cleanup function
-  return () => controller.abort();
+  } catch {
+    throw new ApiError('Could not reach the server. Check that it is running.', 0);
+  }
+  const text = await res.text();
+  let data = text;
+  try { data = text ? JSON.parse(text) : null; } catch { /* plain text, such as a diff */ }
+  if (!res.ok) {
+    const detail = data?.detail;
+    const message = Array.isArray(detail) ? detail.map((d) => `${d.loc?.at(-1)}: ${d.msg}`).join('. ') : detail;
+    if (res.status === 401 && !path.startsWith('/auth/')) window.dispatchEvent(new Event('signed-out'));
+    throw new ApiError(message || (res.status >= 500 ? 'The server had a problem. Try again.' : `Request failed (${res.status})`), res.status);
+  }
+  return data;
 }
 
-/**
- * Get the status of a previous analysis request
- */
-export async function getRequestStatus(request_id) {
-  const res = await client.get(`/status/${request_id}`);
-  return res.data;
-}
-
-/**
- * List all available agents and their capabilities
- */
-export async function listAgents() {
-  const res = await client.get('/agents');
-  return res.data;
-}
-
-/**
- * Fetch a file from a GitHub repository
- */
-export async function getRepoFile(repo, path) {
-  const res = await client.post('/github/file', { repo, path });
-  return res.data;
-}
-
-/**
- * Get the current state of a workflow by thread ID
- */
-export async function getWorkflowState(thread_id) {
-  const res = await client.get(`/workflow/${thread_id}/state`);
-  return res.data;
-}
-
-/**
- * Get the state history of a workflow by thread ID
- */
-export async function getWorkflowHistory(thread_id) {
-  const res = await client.get(`/workflow/${thread_id}/history`);
-  return res.data;
-}
-
-/**
- * Resume a paused or interrupted workflow
- */
-export async function resumeWorkflow(thread_id) {
-  const res = await client.post('/workflow/resume', { thread_id });
-  return res.data;
-}
-
-/**
- * Get the Mermaid diagram representation of the workflow
- */
-export async function getWorkflowDiagram() {
-  const res = await client.get('/workflow/diagram');
-  return res.data;
-}
-
-export default {
-  analyzeTicket,
-  analyzeManual,
-  analyzeStream,
-  getRequestStatus,
-  listAgents,
-  getRepoFile,
-  getWorkflowState,
-  getWorkflowHistory,
-  resumeWorkflow,
-  getWorkflowDiagram
+const api = {
+  me: () => call('GET', '/auth/me'),
+  signup: (email, password) => call('POST', '/auth/signup', { email, password }),
+  login: (email, password) => call('POST', '/auth/login', { email, password }),
+  logout: () => call('POST', '/auth/logout'),
+  providers: () => call('GET', '/providers').then((r) => r.providers),
+  keys: () => call('GET', '/keys').then((r) => r.keys),
+  addKey: (key) => call('POST', '/keys', key),
+  changeKey: (id, change) => call('PATCH', `/keys/${id}`, change),
+  removeKey: (id) => call('DELETE', `/keys/${id}`),
+  models: (id) => call('GET', `/keys/${id}/models`).then((r) => r.models),
+  capabilities: () => call('GET', '/capabilities'),
+  runs: () => call('GET', '/runs').then((r) => r.runs),
+  run: (id) => call('GET', `/runs/${id}`),
+  startRun: (body) => call('POST', '/runs', body),
+  deleteRun: (id) => call('DELETE', `/runs/${id}`),
+  message: (id, text) => call('POST', `/runs/${id}/messages`, { text }),
+  approve: (id, approval, allowed, always = false) => call('POST', `/runs/${id}/approvals/${approval}`, { allowed, always }),
+  cancel: (id) => call('POST', `/runs/${id}/cancel`),
+  diff: (id) => call('GET', `/runs/${id}/diff`),
+  trace: (id) => call('GET', `/runs/${id}/trace`).then((r) => r.spans),
+  span: (id, span) => call('GET', `/runs/${id}/trace/${span}`),
+  graph: (id, symbol = '') => call('GET', `/runs/${id}/graph?symbol=${encodeURIComponent(symbol)}`),
+  pullRequest: (id, title) => call('POST', `/runs/${id}/pull-request`, { title }),
+  eventsUrl: (id, after = 0) => `${BASE}/runs/${id}/events?after=${after}`,
 };
+
+export default api;

@@ -2,78 +2,62 @@
 @tailwind components;
 @tailwind utilities;
 
+/* Channels, so Tailwind can apply opacity. k1-k3 mark span kinds and are the first three slots of a
+   palette checked for colour-blind separation in both themes. */
+:root {
+  color-scheme: light;
+  --page: 247 246 243; --card: 255 255 255; --sunk: 240 238 233; --line: 224 221 214;
+  --ink: 28 27 25; --soft: 92 88 80; --faint: 122 117 107;
+  --brand: 194 74 16; --on-brand: 255 255 255; --brand-ink: 170 62 10;
+  --good: 0 118 40; --warn: 148 92 0; --bad: 190 38 38;
+  --k1: 37 125 224; --k2: 244 114 48; --k3: 0 184 148;
+}
+:root[data-theme='dark'] {
+  color-scheme: dark;
+  --page: 20 19 18; --card: 28 27 25; --sunk: 37 35 33; --line: 56 53 49;
+  --ink: 240 237 231; --soft: 178 173 163; --faint: 145 140 130;
+  --brand: 240 120 58; --on-brand: 28 16 8; --brand-ink: 248 148 94;
+  --good: 74 190 108; --warn: 226 168 62; --bad: 242 116 112;
+  --k1: 51 140 237; --k2: 231 102 36; --k3: 0 168 136;
+}
+
 html, body, #root { height: 100%; }
-body { @apply bg-black text-zinc-100; }
+body { @apply bg-page text-ink font-sans antialiased; }
 
-/* Animations */
-@keyframes fade-in {
-  from { opacity: 0; }
-  to { opacity: 1; }
+:focus-visible { outline: 2px solid rgb(var(--brand)); outline-offset: 2px; border-radius: 4px; }
+
+@layer components {
+  .input {
+    @apply w-full rounded-lg border border-line bg-card px-3 py-2 text-sm text-ink placeholder:text-faint
+      focus:outline-none focus:border-brand focus:ring-2 focus:ring-brand/25 disabled:opacity-60;
+  }
+  .panel { @apply rounded-xl border border-line bg-card; }
+  .prose-md { @apply text-sm leading-relaxed break-words; }
+  .prose-md > * + * { @apply mt-3; }
+  .prose-md h1, .prose-md h2, .prose-md h3 { @apply font-semibold text-ink; }
+  .prose-md h1, .prose-md h2 { @apply text-base; }
+  .prose-md ul { @apply list-disc pl-5; }
+  .prose-md ol { @apply list-decimal pl-5; }
+  .prose-md li + li { @apply mt-1; }
+  .prose-md code { @apply rounded bg-sunk px-1 py-0.5 font-mono text-[0.85em]; }
+  .prose-md pre { @apply overflow-x-auto rounded-lg bg-sunk p-3 text-xs; }
+  .prose-md pre code { @apply bg-transparent p-0; }
+  .prose-md a { @apply text-brand-ink underline; }
+  .prose-md table { @apply block overflow-x-auto text-left; }
+  .prose-md th, .prose-md td { @apply border border-line px-2 py-1; }
 }
 
-@keyframes slide-in-from-bottom {
-  from { transform: translateY(10px); opacity: 0; }
-  to { transform: translateY(0); opacity: 1; }
+/* The timeline follows its own width, not the window's: opening the details panel can halve it. */
+.timeline { container-type: inline-size; }
+.timeline-row { display: grid; grid-template-columns: minmax(0, 1fr) 5rem; align-items: center; gap: 0.75rem; }
+.timeline-bar { display: none; }
+.timeline-stats { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1px; }
+@container (min-width: 560px) {
+  .timeline-row { grid-template-columns: minmax(0, 2fr) minmax(0, 3fr) 5rem; }
+  .timeline-bar { display: block; }
+  .timeline-stats { grid-template-columns: repeat(4, minmax(0, 1fr)); }
 }
 
-@keyframes slide-in-from-top {
-  from { transform: translateY(-10px); opacity: 0; }
-  to { transform: translateY(0); opacity: 1; }
-}
-
-.animate-in {
-  animation: fade-in 0.3s ease-out forwards;
-}
-
-.fade-in {
-  animation: fade-in 0.3s ease-out forwards;
-}
-
-.slide-in-from-bottom-4 {
-  animation: slide-in-from-bottom 0.5s ease-out forwards;
-}
-
-.slide-in-from-top-2 {
-  animation: slide-in-from-top 0.3s ease-out forwards;
-}
-
-/* Smooth scrollbar */
-::-webkit-scrollbar {
-  width: 8px;
-  height: 8px;
-}
-
-::-webkit-scrollbar-track {
-  background: #18181b;
-}
-
-::-webkit-scrollbar-thumb {
-  background: #3f3f46;
-  border-radius: 4px;
-}
-
-::-webkit-scrollbar-thumb:hover {
-  background: #52525b;
-}
-
-/* Focus styles */
-input:focus, button:focus {
-  outline: none;
-}
-
-/* Selection */
-::selection {
-  background: rgba(234, 88, 12, 0.3);
-  color: white;
-}
-
-/* Custom utilities */
-.italic { font-style: italic; }
-
-/* Gradient text */
-.gradient-text {
-  background: linear-gradient(135deg, #f97316, #fb923c);
-  -webkit-background-clip: text;
-  -webkit-text-fill-color: transparent;
-  background-clip: text;
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; }
 }
