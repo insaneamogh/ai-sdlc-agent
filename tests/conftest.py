@@ -8,7 +8,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 _tmp = tempfile.mkdtemp(prefix="sdlc-tests-")
 os.environ.update({
-    "DATA_DIR": _tmp, "WORKSPACE_ALLOWED_ROOTS": _tmp, "APP_ENV": "development", "APP_SECRET_KEY": "test-secret",
+    "DATA_DIR": os.path.join(_tmp, "data"), "WORKSPACE_ALLOWED_ROOTS": _tmp, "APP_ENV": "development", "APP_SECRET_KEY": "test-secret",
     "OPENAI_API_KEY": "", "GITHUB_TOKEN": "", "JIRA_URL": "", "JIRA_EMAIL": "", "JIRA_API_TOKEN": "", "DATABASE_URL": "",
     "ALLOW_SERVER_CREDENTIALS": "false", "OTEL_EXPORTER_OTLP_ENDPOINT": "", "SPANNERCG_ENABLED": "false", "LOG_LEVEL": "WARNING",
 })
@@ -166,3 +166,13 @@ def project(tmp_path_factory):
         with open(os.path.join(target, name), "w") as f:
             f.write(text)
     return target
+
+
+@pytest.fixture(autouse=True)
+def quick(request, monkeypatch):
+    """Starting a language server takes about a second of CPU, so only tests marked `lsp` do it."""
+    from app.llm import demo
+    from app.lsp import manager
+    monkeypatch.setattr(demo, "PACE", 0)
+    if "lsp" not in request.keywords:
+        monkeypatch.setattr(manager, "_find", lambda server: None)

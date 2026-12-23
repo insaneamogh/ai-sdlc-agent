@@ -25,18 +25,25 @@ def sandbox_mode() -> str:
                 return "docker"
         except (subprocess.TimeoutExpired, OSError):
             pass
-    if shutil.which("bwrap"):
-        return "bwrap"
+    if shutil.which("bwrap"):  # installed is not enough: containers and some distributions block the namespaces it needs
+        try:
+            probe = ["bwrap", "--ro-bind", "/", "/", "--proc", "/proc", "--unshare-all", "true"]
+            if subprocess.run(probe, capture_output=True, timeout=5).returncode == 0:
+                return "bwrap"
+        except (subprocess.TimeoutExpired, OSError):
+            pass
     if sys.platform == "darwin" and os.path.exists("/usr/bin/sandbox-exec"):
         return "seatbelt"
     return "off"
 
 
-def clean_env(home: Path) -> Dict[str, str]:
-    """No inherited variables: the server's own environment holds its keys."""
+def clean_env(home: Path, workdir: Optional[Path] = None, own_folder: bool = False) -> Dict[str, str]:
+    """No inherited variables: the server's own environment holds its keys. The project's own tools come first on the
+    PATH. In the user's own folder their tools beat ours; elsewhere ours do, so that pytest is always there."""
+    ours, theirs = [str(Path(sys.prefix) / "bin")], [p for p in os.environ.get("PATH", "").split(os.pathsep) if p]
+    project = [str(p) for d in (".venv/bin", "venv/bin", "node_modules/.bin") if workdir and (p := Path(workdir) / d).is_dir()]
     path = os.pathsep.join(dict.fromkeys(
-        [str(Path(sys.prefix) / "bin")] + [p for p in os.environ.get("PATH", "").split(os.pathsep) if p]
-        + ["/usr/local/bin", "/usr/bin", "/bin"]))
+        project + (theirs + ours if own_folder else ours + theirs) + ["/usr/local/bin", "/usr/bin", "/bin"]))
     return {"PATH": path, "HOME": str(home), "TMPDIR": str(home), "LANG": "en_US.UTF-8", "LC_ALL": "en_US.UTF-8", "CI": "1",
             "TERM": "dumb", "NO_COLOR": "1", "PYTHONDONTWRITEBYTECODE": "1", "GIT_TERMINAL_PROMPT": "0", "PAGER": "cat"}
 
@@ -50,20 +57,27 @@ def _readable_toolchains() -> List[str]:
     return sorted(p for p in keep if os.path.isdir(p))
 
 
-def wrap(argv: List[str], workdir: Path, home: Path, mode: Optional[str] = None) -> List[str]:
-    """Put `argv` inside the sandbox. Only `workdir` and `home` are writable."""
+def wrap(argv: List[str], workdir: Path, home: Path, mode: Optional[str] = None, net: Optional[bool] = None) -> List[str]:
+    """Put `argv` inside the sandbox. Only `workdir` and `home` are writable, and never the repository's .git, where a
+    planted hook or config entry would run outside the sandbox the next time the user calls git."""
     mode = mode or sandbox_mode()
-    net = get_settings().sandbox_network
+    net = get_settings().network == "on" if net is None else net
     work, home = os.path.realpath(workdir), os.path.realpath(home)
+    git = os.path.join(work, ".git")
+    git = git if os.path.lexists(git) else ""
+    data = os.path.realpath(Path(get_settings().data_dir).expanduser())
+    data = data if data.startswith(work + os.sep) else ""  # someone is working on this project itself
     if mode == "docker":
         return ["docker", "run", "--rm", "-i", "--init", "--network", "bridge" if net else "none", "--memory", "2g", "--cpus", "2",
                 "--pids-limit", "512", "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
-                "--user", f"{os.getuid()}:{os.getgid()}", "-v", f"{work}:/work", "-v", f"{home}:/tmp/home", "-w", "/work",
+                "--user", f"{os.getuid()}:{os.getgid()}", "-v", f"{work}:/work", *(["-v", f"{git}:/work/.git:ro"] if git else []),
+                *(["--tmpfs", "/work" + data[len(work):]] if data else []), "-v", f"{home}:/tmp/home", "-w", "/work",
                 "-e", "HOME=/tmp/home", "-e", "CI=1", "-e", "PYTHONDONTWRITEBYTECODE=1", get_settings().sandbox_image, *argv]
     if mode == "bwrap":
         ro = [x for p in ("/usr", "/bin", "/sbin", "/lib", "/lib64", "/etc", "/opt", *_readable_toolchains())
               if os.path.exists(p) for x in ("--ro-bind", p, p)]
-        return ["bwrap", *ro, "--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp", "--bind", work, work, "--bind", home, home,
+        return ["bwrap", *ro, "--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp", "--bind", work, work,
+                *(["--ro-bind", git, git] if git else []), *(["--tmpfs", data] if data else []), "--bind", home, home,
                 "--unshare-all", *(["--share-net"] if net else []), "--die-with-parent", "--new-session", "--chdir", work, *argv]
     if mode == "seatbelt":
         # The last matching rule wins, so the broad denials come first.
@@ -73,14 +87,20 @@ def wrap(argv: List[str], workdir: Path, home: Path, mode: Optional[str] = None)
         rules = ["(version 1)", "(allow default)", "(deny file-write*)",
                  *(f"(deny file-read* (subpath {q(p)}))" for p in sorted(hidden)), "(allow file-read-metadata)",
                  *(f"(allow file-read* (subpath {q(p)}))" for p in _readable_toolchains()),
-                 *(f"(allow file-read* file-write* (subpath {q(p)}))" for p in (work, home)),
+                 f"(allow file-read* file-write* (subpath {q(work)}))",
+                 *([f"(deny file-write* (subpath {q(git)}))"] if git else []),
+                 *([f"(deny file-read* file-write* (subpath {q(data)}))"] if data else []),
+                 f"(allow file-read* file-write* (subpath {q(home)}))",
                  '(allow file-write* (literal "/dev/null") (literal "/dev/tty") (literal "/dev/stdout") (literal "/dev/stderr"))']
         # Without these a command could ask launchd, Finder or the keychain to act for it outside the sandbox.
         rules += ["(deny mach-lookup)", "(deny job-creation)", "(deny appleevent-send)", "(deny signal)",
                   "(allow signal (target same-sandbox))",
                   '(allow mach-lookup (global-name "com.apple.system.opendirectoryd.libinfo") '
                   '(global-name "com.apple.system.logger") (global-name "com.apple.system.notification_center"))']
-        if not net:
+        if net:  # certificate checks go through a system service
+            rules.append('(allow mach-lookup (global-name "com.apple.trustd") (global-name "com.apple.trustd.agent") '
+                         '(global-name "com.apple.SystemConfiguration.configd") (global-name "com.apple.dnssd.service"))')
+        else:
             rules.append("(deny network*)")
         return ["/usr/bin/sandbox-exec", "-p", "\n".join(rules), *argv]
     if mode == "none":
@@ -89,11 +109,12 @@ def wrap(argv: List[str], workdir: Path, home: Path, mode: Optional[str] = None)
                        "Start Docker, install bubblewrap, or set SANDBOX_MODE=none to run without one.")
 
 
-async def run_shell(command: str, workdir: Path, home: Path, timeout: float, max_bytes: int = 200_000) -> Tuple[int, str, bool]:
+async def run_shell(command: str, workdir: Path, home: Path, timeout: float, max_bytes: int = 200_000, net: Optional[bool] = None,
+                    own_folder: bool = False) -> Tuple[int, str, bool]:
     """Run a bash command. Returns (exit code, combined output, timed out). Kills the whole process group on the way out."""
-    argv = wrap(["bash", "-o", "pipefail", "-c", command], workdir, home)
+    argv = wrap(["bash", "-o", "pipefail", "-c", command], workdir, home, net=net)
     proc = await asyncio.create_subprocess_exec(
-        *argv, cwd=workdir, env=clean_env(home), stdin=asyncio.subprocess.DEVNULL,
+        *argv, cwd=workdir, env=clean_env(home, workdir, own_folder), stdin=asyncio.subprocess.DEVNULL,
         stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT, start_new_session=True)
     head, tail, dropped = bytearray(), bytearray(), 0
 

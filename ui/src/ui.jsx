@@ -1,5 +1,5 @@
 import React, { createContext, useCallback, useContext, useId, useState } from 'react';
-import { AlertTriangle, Check, CheckCircle2, CircleDashed, Copy, Loader2, PauseCircle, StopCircle, X, XCircle } from 'lucide-react';
+import { AlertTriangle, Check, CheckCircle2, CircleDashed, Copy, Loader2, PauseCircle, StopCircle, Undo2, X, XCircle } from 'lucide-react';
 
 export const cx = (...c) => c.filter(Boolean).join(' ');
 
@@ -72,6 +72,7 @@ const STATUS = {
   unverified: ['Done, not verified', AlertTriangle, 'text-warn'],
   answered: ['Done, no changes', CheckCircle2, 'text-soft'],
   planned: ['Plan ready', CheckCircle2, 'text-good'],
+  undone: ['Last changes undone', Undo2, 'text-soft'],
   stopped: ['Stopped early', StopCircle, 'text-warn'],
   cancelled: ['Cancelled', StopCircle, 'text-soft'],
   failed: ['Failed', XCircle, 'text-bad'],

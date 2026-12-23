@@ -1,146 +1,62 @@
-"""
-Application Configuration Module
+"""Settings, read from environment variables and .env. Model keys are not here: each user brings their own."""
 
-This module handles all configuration settings using Pydantic Settings.
-Settings are loaded from environment variables and .env file.
-"""
-
-from pydantic_settings import BaseSettings
-from pydantic import Field
 from functools import lru_cache
-from typing import Optional
 from pathlib import Path
+from typing import List, Optional
 
-# Get the project root directory (parent of app/)
+from pydantic import Field
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
 PROJECT_ROOT = Path(__file__).parent.parent
 ENV_FILE_PATH = PROJECT_ROOT / ".env"
 
 
 class Settings(BaseSettings):
-    """
-    Application settings loaded from environment variables.
-    
-    All settings can be overridden by setting the corresponding
-    environment variable (case-insensitive).
-    """
-    
-    # ===========================================
-    # OpenAI Configuration
-    # ===========================================
-    openai_api_key: str = Field(
-        default="",
-        description="OpenAI API key for LLM access"
-    )
-    openai_model: str = Field(
-        default="gpt-4o",
-        description="OpenAI model to use"
-    )
-    
-    # ===========================================
-    # Jira Configuration
-    # ===========================================
-    jira_url: str = Field(
-        default="",
-        description="Jira instance URL"
-    )
-    jira_email: str = Field(
-        default="",
-        description="Jira account email"
-    )
-    jira_api_token: str = Field(
-        default="",
-        description="Jira API token"
-    )
-    
-    # ===========================================
-    # GitHub Configuration
-    # ===========================================
-    github_token: str = Field(
-        default="",
-        description="GitHub personal access token"
-    )
-    
-    # ===========================================
-    # Application Settings
-    # ===========================================
-    debug: bool = Field(
-        default=True,
-        description="Enable debug mode"
-    )
-    log_level: str = Field(
-        default="INFO",
-        description="Logging level"
-    )
-    
-    # ===========================================
-    # Vector Database Settings
-    # ===========================================
-    chroma_persist_directory: str = Field(
-        default="./chroma_data",
-        description="Directory to persist ChromaDB data"
-    )
-    
-    # ===========================================
-    # API Settings
-    # ===========================================
-    api_title: str = Field(
-        default="AI SDLC Agent",
-        description="API title for documentation"
-    )
-    api_version: str = Field(
-        default="0.1.0",
-        description="API version"
-    )
-    cors_origins: str = Field(
-        default="*",
-        description="CORS allowed origins (comma-separated or '*')"
-    )
-    
-    # ===========================================
-    # Accounts, storage and secrets
-    # ===========================================
+    model_config = SettingsConfigDict(env_file=ENV_FILE_PATH, env_file_encoding="utf-8", extra="ignore")
+
+    # ---- server ----
     app_env: str = Field(default="development", description="development or production")
-    app_secret_key: str = Field(
-        default="",
-        description="Encrypts stored API keys. Required in production; generated into data_dir in development."
-    )
+    log_level: str = "INFO"
+    api_title: str = "AI SDLC Agent"
+    cors_origins: str = Field(default="http://localhost:5000,http://127.0.0.1:5000", description="Comma-separated")
+
+    # ---- accounts, storage and secrets ----
+    app_secret_key: str = Field(default="", description="Encrypts stored API keys. Required in production; generated into data_dir in development.")
     data_dir: str = Field(default=str(PROJECT_ROOT / "data" / "runtime"), description="Database, workspaces and indexes")
     database_url: str = Field(default="", description="SQLAlchemy URL; defaults to SQLite inside data_dir")
     signup_enabled: bool = Field(default=True, description="Allow new accounts")
-    allow_server_credentials: bool = Field(
-        default=False,
-        description="Let signed-in users fall back to this server's own OPENAI/GITHUB/JIRA credentials. "
-                    "Leave off when more than one person can sign up."
-    )
     allow_private_llm_endpoints: Optional[bool] = Field(
-        default=None,
-        description="Allow custom model URLs on private addresses (Ollama, vLLM). Defaults to on in development only."
-    )
+        default=None, description="Allow custom model URLs on private addresses (Ollama, vLLM). Defaults to on in development only.")
 
-    # ===========================================
-    # Coding agent
-    # ===========================================
+    # ---- this server's own credentials, shared with users only when allowed ----
+    allow_server_credentials: bool = Field(
+        default=False, description="Let signed-in users fall back to the credentials below. Leave off when more than one person can sign up.")
+    openai_api_key: str = ""
+    openai_model: str = "gpt-4o"
+    github_token: str = ""
+    jira_url: str = ""
+    jira_email: str = ""
+    jira_api_token: str = ""
+
+    # ---- coding agent ----
     workspace_allowed_roots: str = Field(default="", description="Comma-separated folders users may open as local projects")
     git_allowed_hosts: str = Field(default="github.com,gitlab.com,bitbucket.org", description="Hosts repositories may be cloned from")
     workspace_retention_days: int = Field(default=7, description="Finished workspaces older than this are removed at startup")
-    max_concurrent_runs_per_user: int = Field(default=3)
+    max_concurrent_runs_per_user: int = 3
     run_max_steps: int = Field(default=80, description="Model turns allowed per request")
     run_max_tokens: int = Field(default=3_000_000, description="Input plus output tokens allowed per request")
     sandbox_mode: str = Field(default="auto", description="auto, docker, bwrap, seatbelt, none (unsandboxed) or off (no shell)")
-    sandbox_network: bool = Field(default=False, description="Let sandboxed commands reach the network")
+    sandbox_network: str = Field(default="", description="off, ask (a person approves each command that needs it) or on. "
+                                                         "Defaults to ask in development and off in production.")
     sandbox_image: str = Field(default="nikolaik/python-nodejs:python3.12-nodejs22", description="Image for sandbox_mode=docker")
-    command_timeout_seconds: int = Field(default=180)
+    command_timeout_seconds: int = 180
 
-    # ===========================================
-    # Code graph (SpannerCG is optional)
-    # ===========================================
+    # ---- code graph ----
     spannercg_enabled: bool = Field(default=False, description="Query a SpannerCG shared graph for onboarded repositories")
-    spannercg_bin: str = Field(default="spannercg", description="Path to the spannercg CLI")
+    spannercg_bin: str = "spannercg"
     spannercg_repos: str = Field(default="", description="Comma-separated owner/name repositories onboarded to SpannerCG")
 
-    # ===========================================
-    # Tracing
-    # ===========================================
+    # ---- tracing ----
     otel_exporter_otlp_endpoint: str = Field(default="", description="OTLP/HTTP collector; spans are also always stored locally")
     otel_exporter_otlp_headers: str = Field(default="", description="k=v,k2=v2 headers for the collector")
 
@@ -150,54 +66,31 @@ class Settings(BaseSettings):
 
     @property
     def private_llm_endpoints_ok(self) -> bool:
-        if self.allow_private_llm_endpoints is None:
-            return not self.is_production
-        return self.allow_private_llm_endpoints
+        return not self.is_production if self.allow_private_llm_endpoints is None else self.allow_private_llm_endpoints
 
-    class Config:
-        """Pydantic configuration"""
-        extra = "ignore"
-        env_file = str(ENV_FILE_PATH)
-        env_file_encoding = "utf-8"
-        case_sensitive = False
+    @property
+    def network(self) -> str:
+        want = self.sandbox_network.strip().lower()
+        want = {"true": "on", "1": "on", "false": "off", "0": "off"}.get(want, want)
+        return want if want in ("off", "ask", "on") else ("off" if self.is_production else "ask")
 
 
 @lru_cache()
 def get_settings() -> Settings:
-    """
-    Get cached settings instance.
-    
-    Uses lru_cache to ensure settings are only loaded once
-    and reused across the application.
-    
-    Returns:
-        Settings: Application settings instance
-    """
     return Settings()
 
 
-# Convenience function to check if required settings are configured
-def validate_settings() -> dict:
-    """
-    Validate that required settings are configured.
-    
-    Returns:
-        dict: Validation results with status and missing settings
-    """
-    settings = get_settings()
-    missing = []
-    warnings = []
-    
+def problems() -> List[str]:
+    """Reasons this server must not start."""
+    s = get_settings()
     # Model keys belong to users, so the server itself needs none.
-    if settings.is_production and not settings.app_secret_key:
-        missing.append("APP_SECRET_KEY")
-    if settings.allow_server_credentials:
-        warnings.append("ALLOW_SERVER_CREDENTIALS is on: every signed-in user can spend this server's own keys")
-    if settings.sandbox_mode == "none":
-        warnings.append("SANDBOX_MODE=none: agent commands run unsandboxed on this machine")
-    
-    return {
-        "valid": len(missing) == 0,
-        "missing": missing,
-        "warnings": warnings
-    }
+    return ["APP_SECRET_KEY must be set in production"] if s.is_production and not s.app_secret_key else []
+
+
+def warnings() -> List[str]:
+    s, out = get_settings(), []
+    if s.allow_server_credentials:
+        out.append("ALLOW_SERVER_CREDENTIALS is on: every signed-in user can spend this server's own keys")
+    if s.sandbox_mode == "none":
+        out.append("SANDBOX_MODE=none: agent commands run unsandboxed on this machine")
+    return out

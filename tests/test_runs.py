@@ -23,11 +23,13 @@ def start(client, project, **kw):
 
 
 def wait(client, run, until=("completed", "failed", "cancelled"), timeout=45):
-    end = time.time() + timeout
+    end, stuck = time.time() + timeout, 0
     while time.time() < end:
         r = client.get(f"/api/v1/runs/{run}").json()
         if r["status"] in until:
             return r
+        stuck = stuck + 1 if r["status"] == "waiting" else 0
+        assert stuck < 40, "the run is waiting for an approval that this test does not expect"
         time.sleep(0.05)
     raise AssertionError(f"still {r['status']}")
 
@@ -37,6 +39,7 @@ def events(client, run, after=0):
     return [json.loads(x[6:]) for block in text.split("\n\n") for x in block.split("\n") if x.startswith("data: {\"")]
 
 
+@pytest.mark.lsp
 def test_fix_a_bug_end_to_end(keyed, provider, project, new_client):
     provider.script = [call("explore_code", query="total add"), FIX, TEST, DONE]
     run = start(keyed, project)
@@ -92,6 +95,7 @@ def test_a_check_goes_stale_when_code_changes_after_it(keyed, provider, project)
     assert r["result"]["outcome"] == "unverified" and r["result"]["reason"] == "tired"
 
 
+@pytest.mark.lsp
 def test_new_errors_are_reported_and_block_finishing(keyed, provider, project):
     provider.script = [call("read_file", path="calc.py"), call("edit_file", path="calc.py", old_text="    return a - b", new_text="    return a + undefined_thing"),
                        DONE, call("edit_file", path="calc.py", old_text="undefined_thing", new_text="b"), TEST, DONE]
@@ -117,7 +121,7 @@ def test_wrong_folder_is_corrected(keyed, provider, project):
 
 def test_ask_mode_waits_for_the_user(keyed, provider, project):
     provider.script = [call("read_file", path="calc.py"), FIX, TEST, DONE, call("finish", summary="s", unverified_reason="not allowed to run tests")]
-    run = start(keyed, project, permission="ask")
+    run = start(keyed, project, permission="edits")
     wait(keyed, run, ("waiting",))
     ask = next(e for e in runner.manager._live[run].approvals)
     assert keyed.post(f"/api/v1/runs/{run}/approvals/{ask}", json={"allowed": False}).status_code == 200

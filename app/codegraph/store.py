@@ -11,7 +11,7 @@ import threading
 from collections import defaultdict
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
-from typing import Dict, Iterable, List, Optional, Tuple
+from typing import Callable, Dict, Iterable, List, Optional, Tuple
 
 from app.codegraph.extract import language_of, parse
 
@@ -49,8 +49,9 @@ def words(text: str) -> List[str]:
 
 
 class CodeGraph:
-    def __init__(self, root: Path, db_path: Path):
-        self.root = root
+    def __init__(self, root: Path, db_path: Path, tracked: Optional[Callable[[], List[str]]] = None):
+        """tracked lists the files that belong to the project, so ignored folders stay out. Without it the folder is walked."""
+        self.root, self._tracked = root, tracked
         self._lock = threading.RLock()
         self._db = sqlite3.connect(db_path, check_same_thread=False)
         self._db.executescript("""
@@ -75,6 +76,13 @@ class CodeGraph:
 
     def source_files(self) -> Iterable[str]:
         count = 0
+        if self._tracked:
+            for path in self._tracked():
+                p = self.root / path
+                if _worth_indexing(p) and not SKIP_DIRS & set(PurePosixPath(path).parts[:-1]) and count < MAX_FILES:
+                    yield path
+                    count += 1
+            return
         stack = [self.root]
         while stack:
             for p in sorted(stack.pop().iterdir()):
@@ -83,12 +91,11 @@ class CodeGraph:
                 if p.is_dir():
                     if p.name not in SKIP_DIRS:
                         stack.append(p)
-                elif language_of(p.name) and not re.search(r"\.min\.|\.bundle\.|_pb2\.py$|\.d\.ts$", p.name):
-                    if p.stat().st_size <= MAX_FILE_BYTES:
-                        yield p.relative_to(self.root).as_posix()
-                        count += 1
-                        if count >= MAX_FILES:
-                            return
+                elif _worth_indexing(p):
+                    yield p.relative_to(self.root).as_posix()
+                    count += 1
+                    if count >= MAX_FILES:
+                        return
 
     def sync(self) -> Dict[str, int]:
         """Index whatever changed on disk since last time."""
@@ -424,6 +431,11 @@ class CodeGraph:
         return {"root": root.id, "edges": edges, "nodes": [
             {"id": n.id, "name": n.qname if n.kind != "file" else n.name, "kind": n.kind, "path": n.path, "line": n.start,
              "signature": n.signature} for n in nodes.values()]}
+
+
+def _worth_indexing(p: Path) -> bool:
+    return bool(language_of(p.name) and not re.search(r"\.min\.|\.bundle\.|_pb2\.py$|\.d\.ts$", p.name)
+                and not p.is_symlink() and p.stat().st_size <= MAX_FILE_BYTES)
 
 
 def _name_set(names: str) -> set:

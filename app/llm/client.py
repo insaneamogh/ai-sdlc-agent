@@ -240,9 +240,13 @@ class LLMClient:
                 attempts += 1
                 if attempts > 2:
                     raise LLMError("server", f"The model kept sending unreadable tool input: {e}") from e
-        if tools and not reply.tool_calls and reply.stop != "length":
-            reply.tool_calls, reply.text = rescue_tool_calls(reply.text, {t["name"] for t in tools})
-            if reply.tool_calls:
+        # Small models write calls as text, sometimes next to a real one. The text comes first in the reply, so it runs first.
+        mixed = reply.tool_calls and self.provider.id not in ("anthropic", "openai", "gemini")
+        if tools and (mixed or not reply.tool_calls) and reply.stop != "length":
+            found, text = rescue_tool_calls(reply.text, {t["name"] for t in tools})
+            found = [c for c in found if (c.name, c.args) not in [(n.name, n.args) for n in reply.tool_calls]]
+            if found:
+                reply.tool_calls, reply.text = found + reply.tool_calls, text
                 reply.stop, reply.native = "tools", None
         return reply
 

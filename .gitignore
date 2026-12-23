@@ -60,8 +60,8 @@ coverage.xml
 *.py,cover
 .hypothesis/
 
-# Vector Database Data
-chroma_data/
+# Run history
+.sdlc/
 *.db
 
 # Accounts, encrypted keys, workspaces and indexes

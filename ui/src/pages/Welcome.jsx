@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { Layers } from 'lucide-react';
 import api from '../api';
 import ConnectModel from '../components/ConnectModel';
+import { DemoButton } from './NewTask';
 import { Button, ErrorNote, Field, Input } from '../ui';
 
 const Frame = ({ title, text, step, children }) => (
@@ -40,7 +41,7 @@ export function SignIn({ onDone }) {
   };
   return (
     <Frame step={creating ? 'Step 1 of 2' : ''} title={creating ? 'Create your account' : 'Sign in'}
-      text={creating ? 'Describe a change and get back tested code. You bring the model, with your own key.' : 'Welcome back.'}>
+      text={creating ? 'A coding agent that edits your code, runs the tests and shows the diff. You bring the model, with your own key.' : 'Welcome back.'}>
       <form onSubmit={submit} className="space-y-4">
         <Field label="Email"><Input type="email" autoComplete="email" required value={email} onChange={(e) => setEmail(e.target.value)} /></Field>
         <Field label="Password" hint={creating ? 'At least 10 characters' : ''}>
@@ -61,7 +62,7 @@ export function FirstModel({ onDone, onSkip }) {
   return (
     <Frame step="Step 2 of 2" title="Connect a model" text="Use a key from any provider, or a model running on your own machine.">
       <ConnectModel onDone={onDone} />
-      <p className="mt-5 border-t border-line pt-4 text-center text-sm"><button type="button" className="text-soft underline hover:text-ink" onClick={onSkip}>Skip for now</button></p>
+      <p className="mt-5 flex items-center justify-between border-t border-line pt-4 text-sm"><span onClick={onSkip}><DemoButton /></span><button type="button" className="text-soft underline hover:text-ink" onClick={onSkip}>Skip for now</button></p>
     </Frame>
   );
 }

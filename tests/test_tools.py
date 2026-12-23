@@ -6,7 +6,7 @@ import pytest
 from app.config import get_settings
 from app.harness import sandbox
 from app.harness.sandbox import run_shell, sandbox_mode, wrap
-from app.harness.tools import ToolError, apply_edit, is_check, validate, WRITE_TOOLS
+from app.harness.tools import ToolError, apply_edit, _now_reads, is_check, validate, WRITE_TOOLS
 from app.harness.workspace import Workspace, WorkspaceError, check_local, parse_repo
 
 EDIT = next(t for t in WRITE_TOOLS if t["name"] == "edit_file")
@@ -25,6 +25,10 @@ def test_edit_matching():
     fixed, note = apply_edit(src, "class A:\n    def f(self):\n        return 1\n    def g(self):", "class A:\n    x = 1\n\n    def g(self):", False)
     assert fixed == "class A:\n    x = 1\n\n    def g(self):\n        return 1\n" and "blank lines" in note
     assert "    y = 2\n    def f(self)" in apply_edit(src, "class A:\n", "class A:\n    y = 2", False)[0]
+    line = "def f(x):\n    return x if x else 0\n"
+    assert apply_edit(line, "            return x if x", "            return abs(x) if x", False)[0] == "def f(x):\n    return abs(x) if x else 0\n"
+    assert _now_reads(line, line.replace("return x if x", "return 1")) == "\nIt now reads:\n1\tdef f(x):\n2\t    return 1 else 0"
+    assert _now_reads("a\nb\nc\nd\n", "a\nd\n") == "\nIt now reads:\n1\ta\n2\td" and "..." in _now_reads("", "x\n" * 40)
     with pytest.raises(ToolError, match="1 to 5 lines"):
         apply_edit(src, "\n".join(f"line {i}" for i in range(12)), "zz", False)
     with pytest.raises(ToolError, match="already made"):
@@ -103,7 +107,7 @@ async def test_commands_cannot_reach_out(tmp_path):
 
 @pytest.mark.asyncio
 async def test_timeouts_kill_the_command(tmp_path, monkeypatch):
-    monkeypatch.setattr(sandbox, "wrap", lambda argv, *a: argv)
+    monkeypatch.setattr(sandbox, "wrap", lambda argv, *a, **kw: argv)
     code, _, timed_out = await run_shell("sleep 30", tmp_path, tmp_path, 0.3)
     assert timed_out and code == 124
 

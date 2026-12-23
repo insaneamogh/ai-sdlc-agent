@@ -132,3 +132,13 @@ async def test_ollama_is_told_the_context_window(provider):
     sent = provider.requests[1]["messages"]
     assert sent[2]["tool_calls"][0]["function"]["arguments"] == {"path": "a.py"} and sent[3]["tool_name"] == "read_file"
     assert c.text_tools and "tools" not in provider.requests[2]
+
+
+@pytest.mark.asyncio
+async def test_a_call_written_as_text_next_to_a_real_one_is_not_lost(provider):
+    written = '{"name": "read_file", "arguments": {"path": "a.py"}}'
+    provider.script = [{"text": f"First {written}", "calls": [("read_file", {"path": "b.py"})]}, {"text": written, "calls": [("read_file", {"path": "a.py"})]}]
+    c = openai_client(provider)
+    assert [t.args["path"] for t in (await c.complete("s", HI, TOOLS)).tool_calls] == ["a.py", "b.py"]
+    assert len((await c.complete("s", HI, TOOLS)).tool_calls) == 1  # the same call twice is one call
+    await c.close()

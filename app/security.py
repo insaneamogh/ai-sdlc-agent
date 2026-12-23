@@ -134,9 +134,13 @@ _SECRET_PATTERNS = re.compile(
 )
 
 
-def redact(text: str, known: Iterable[Optional[str]] = ()) -> str:
-    """Remove the user's own secrets and anything shaped like a key."""
+def redact_known(text: str, known: Iterable[Optional[str]]) -> str:
     for secret in known:
         if secret and len(secret) >= 8:
             text = text.replace(secret, "[redacted]")
-    return _SECRET_PATTERNS.sub("[redacted]", text)
+    return text
+
+
+def redact(text: str, known: Iterable[Optional[str]] = ()) -> str:
+    """Remove the user's own secrets and anything shaped like a key."""
+    return _SECRET_PATTERNS.sub("[redacted]", redact_known(text, known))

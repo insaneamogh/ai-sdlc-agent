@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowUp, Download, ExternalLink, GitPullRequest, Square, Trash2 } from 'lucide-react';
+import { ArrowUp, Download, ExternalLink, GitPullRequest, Hammer, Square, Trash2, Undo2 } from 'lucide-react';
 import api from '../api';
 import { go } from '../App';
 import Activity, { buildFeed } from '../components/Activity';
@@ -61,8 +61,10 @@ export default function Run({ id, onChange }) {
   const active = isActive(run.status);
   const files = run.result?.files || [];
   const usage = run.live && active ? run.live : run;
-  const send = async (text) => {
-    await api.message(id, text);
+  const planned = !active && run.options.mode === 'plan';
+  const undoable = !active && canUndo(events);
+  const send = async (text, mode) => {
+    await api.message(id, text, mode);
     if (!active) setStream((s) => s + 1);
     setTab('activity');
   };
@@ -85,6 +87,8 @@ export default function Run({ id, onChange }) {
           <div className="flex gap-2">
             {active ? <Button icon={Square} kind="danger" onClick={act(() => api.cancel(id))}>Stop</Button> : (
               <>
+                {planned && run.result?.outcome === 'planned' && <Button kind="primary" icon={Hammer} onClick={act(() => send('Carry out the plan.', 'build'))}>Build this</Button>}
+                {undoable && <Button icon={Undo2} onClick={act(async () => { const r = await api.undo(id); setStream((s) => s + 1); onChange(); toast(r.kept.length ? `Undone, except ${r.kept.join(', ')}, which changed since` : `Undone in ${r.restored.length} ${r.restored.length === 1 ? 'file' : 'files'}`); })}>Undo last</Button>}
                 {files.length > 0 && <Button icon={Download} onClick={act(async () => save(`${run.id.slice(0, 8)}.patch`, await api.diff(id)))}>Patch</Button>}
                 {run.result?.pull_request ? <a className="inline-flex items-center gap-2 rounded-lg border border-line px-3 py-2 text-sm hover:bg-sunk" href={run.result.pull_request} target="_blank" rel="noreferrer">View pull request <ExternalLink size={14} aria-hidden /></a>
                   : files.length > 0 && run.source.type === 'git' && <PullRequest id={id} title={run.title} onDone={refresh} />}
@@ -113,12 +117,15 @@ export default function Run({ id, onChange }) {
         {tab === 'trace' && <TraceView id={id} active={active} />}
         {tab === 'map' && <GraphView id={id} symbol={symbol} setSymbol={setSymbol} />}
       </div>
-      {tab === 'activity' && <Composer active={active} onSend={send} />}
+      {tab === 'activity' && run.source.type !== 'demo' && <Composer active={active} planning={planned} permission={run.options.permission} onPermission={(permission) => act(() => api.changeRun(id, { permission }))()} onSend={send} />}
     </main>
   );
 }
 
-function Composer({ active, onSend }) {
+// The event log says which requests changed files and which of those were already taken back.
+const canUndo = (events) => events.reduce((n, e) => (e.type === 'checkpoint' ? n + 1 : e.type === 'undo' ? n - 1 : n), 0) > 0;
+
+function Composer({ active, planning, permission, onPermission, onSend }) {
   const [text, setText] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -135,10 +142,14 @@ function Composer({ active, onSend }) {
         {error && <div className="mb-2"><ErrorNote>{error}</ErrorNote></div>}
         <div className="flex items-end gap-2">
           <textarea rows={1} aria-label="Message" value={text} onChange={(e) => setText(e.target.value)} className="input max-h-40 min-h-[40px] resize-y"
-            placeholder={active ? 'Add a detail or change direction' : 'Ask for a follow-up change'}
+            placeholder={active ? 'Add a detail or change direction' : planning ? 'Say what to change in the plan' : 'Ask for the next change'}
             onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); send(); } }} />
           <Button kind="primary" icon={ArrowUp} busy={busy} disabled={!text.trim()} onClick={send} aria-label="Send" className="h-10" />
         </div>
+        <label className="mt-2 flex items-center gap-2 text-xs text-faint">Ask me first
+          <select value={permission || 'auto'} onChange={(e) => onPermission(e.target.value)} className="rounded border border-line bg-card px-1.5 py-0.5 text-soft">
+            <option value="auto">never</option><option value="edits">before commands</option><option value="ask">before edits and commands</option>
+          </select></label>
       </div>
     </div>
   );
@@ -169,7 +180,7 @@ function PullRequest({ id, title, onDone }) {
   );
 }
 
-const sourceName = (s) => (s.type === 'git' ? s.url.replace(/^https:\/\/(github\.com\/)?|\.git$/g, '') : s.type === 'local' ? s.path.split('/').slice(-2).join('/') : 'New project');
+const sourceName = (s) => (s.type === 'git' ? s.url.replace(/^https:\/\/(github\.com\/)?|\.git$/g, '') : s.type === 'local' ? s.path.split('/').slice(-2).join('/') + (s.in_place ? ' (edited directly)' : '') : s.type === 'demo' ? 'Demo project' : 'New project');
 
 function save(name, text) {
   const url = URL.createObjectURL(new Blob([text], { type: 'text/x-patch' }));

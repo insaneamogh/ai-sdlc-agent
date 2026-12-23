@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
-import { AlertTriangle, Check, ChevronRight, Circle, CircleDot, Compass, FileEdit, FileText, FileX, Info, ListChecks, Loader2, Network, Search, Terminal, X } from 'lucide-react';
+import { AlertTriangle, Check, ChevronRight, Circle, CircleDot, Compass, FileEdit, FileText, FileX, Info, ListChecks, Loader2, Network, Search, Terminal, Undo2, Users, X } from 'lucide-react';
 import { Button, cx, duration } from '../ui';
 import { DiffLines } from './DiffView';
 
@@ -22,7 +22,7 @@ export function buildFeed(events) {
       if (data.name !== 'update_plan') feed.push(row);
     } else if (type === 'tool_end') {
       const row = tools[data.id];
-      if (row) Object.assign(row, { done: true, ok: data.ok, output: data.output, meta: data.meta, ms: ts - row.ts });
+      if (row) Object.assign(row, { done: true, ok: data.ok, output: data.output, meta: data.meta, ms: ts - row.ts - (data.meta?.waited_ms || 0) });
     } else if (type === 'approval') {
       approvals[data.id] = { type, key: e.seq, ...data };
       feed.push(approvals[data.id]);
@@ -32,7 +32,7 @@ export function buildFeed(events) {
       const old = feed.findIndex((r) => r.type === 'plan');
       if (old >= 0) feed.splice(old, 1);
       feed.push({ type, key: e.seq, ...data });
-    } else if (['user', 'assistant', 'notice', 'requirements', 'result', 'setup'].includes(type)) {
+    } else if (['user', 'assistant', 'notice', 'requirements', 'result', 'setup', 'undo'].includes(type)) {
       feed.push({ type, key: e.seq, ts, ...data });
     } else if (type === 'status' && data.error) {
       feed.push({ type: 'notice', key: e.seq, level: 'error', text: data.error });
@@ -87,15 +87,18 @@ function Row({ row, active, onApprove, onOpenChanges }) {
         <ul className="space-y-2">{row.items.map((r) => <li key={r.id} className="text-sm"><span className="mr-2 font-mono text-xs text-faint">{r.id}</span>{r.description}</li>)}</ul>
       </section>
     );
+    case 'undo': return <p className="flex items-start gap-2 text-sm text-soft"><Undo2 size={16} className="mt-0.5 shrink-0" aria-hidden /><span>You took back the changes to {row.restored.join(', ') || 'no files'}{row.kept.length > 0 && `. Left alone because they changed since: ${row.kept.join(', ')}`}</span></p>;
     case 'approval': return (
       <section className={cx('panel p-4', row.allowed === undefined && active && 'border-warn')} aria-label="Permission">
-        <p className="text-sm">{row.allowed === undefined ? (active ? 'The agent wants to run this command:' : 'This was never answered:') : row.allowed ? 'You allowed this command:' : 'You did not allow this command:'}</p>
-        <pre className="mt-2 overflow-x-auto rounded-lg bg-sunk p-3 text-xs">{row.command}</pre>
+        <p className="text-sm">{row.allowed === undefined ? (active ? `The agent wants to ${ASKS[row.kind]}:` : 'This was never answered:') : row.allowed ? 'You allowed this:' : 'You did not allow this:'}</p>
+        {row.kind === 'edit'
+          ? <div className="mt-2 max-h-80 overflow-auto rounded-lg border border-line"><p className="border-b border-line bg-sunk px-3 py-1.5 font-mono text-xs">{row.text}</p>{row.diff && <DiffLines lines={row.diff.split('\n')} />}</div>
+          : <pre className="mt-2 overflow-x-auto rounded-lg bg-sunk p-3 text-xs">{row.text}</pre>}
         {row.allowed === undefined && active && (
           <div className="mt-3 flex flex-wrap gap-2">
             <Button kind="primary" onClick={() => onApprove(row.id, true, false)}>Allow once</Button>
-            <Button onClick={() => onApprove(row.id, true, true)}>Allow all in this task</Button>
-            <Button kind="danger" onClick={() => onApprove(row.id, false, false)}>Do not run</Button>
+            <Button onClick={() => onApprove(row.id, true, true)}>{{ edit: 'Allow all edits', command: 'Allow all commands', network: 'Always allow network' }[row.kind]}</Button>
+            <Button kind="danger" onClick={() => onApprove(row.id, false, false)}>No</Button>
           </div>)}
       </section>
     );
@@ -104,11 +107,14 @@ function Row({ row, active, onApprove, onOpenChanges }) {
   }
 }
 
+const ASKS = { edit: 'make this change', command: 'run this command', network: 'run this command with network access' };
+
 const TOOLS = {
   explore_code: [Compass, 'Explored', (a) => a.query], read_file: [FileText, 'Read', (a) => a.path + (a.offset ? ` from line ${a.offset}` : '')],
   list_files: [FileText, 'Listed files', (a) => a.pattern || ''], search_text: [Search, 'Searched for', (a) => a.pattern],
   code_intel: [Network, 'Looked up', (a) => `${a.action} of ${a.symbol}`], edit_file: [FileEdit, 'Edited', (a) => a.path],
-  write_file: [FileEdit, 'Wrote', (a) => a.path], delete_file: [FileX, 'Deleted', (a) => a.path], run_command: [Terminal, 'Command', (a) => a.command],
+  write_file: [FileEdit, 'Wrote', (a) => a.path], delete_file: [FileX, 'Deleted', (a) => a.path], run_command: [Terminal, 'Ran', (a) => a.command],
+  delegate: [Users, 'Asked a helper', (a) => a.question],
 };
 
 function Tool({ row, active }) {
@@ -147,6 +153,7 @@ function Result({ row, onOpenChanges }) {
       {row.summary && <Markdown>{row.summary}</Markdown>}
       {row.evidence && <p className="text-sm text-soft">This passed on the final code: <code className="rounded bg-sunk px-1.5 py-0.5 font-mono text-xs">{row.evidence}</code></p>}
       {row.reason && <p className="text-sm text-soft">Why: {row.reason}</p>}
+      {row.caution && <p className="flex items-start gap-2 rounded-lg border border-warn/40 bg-warn/10 px-3 py-2 text-sm"><AlertTriangle size={16} className="mt-0.5 shrink-0 text-warn" aria-hidden />{row.caution}</p>}
       {files.length > 0 && (
         <div className="flex flex-wrap items-center justify-between gap-2 border-t border-line pt-3">
           <span className="text-sm text-soft">{files.length} {files.length === 1 ? 'file' : 'files'} changed <span className="font-mono text-xs"><span className="text-good">+{files.reduce((n, f) => n + f.added, 0)}</span> <span className="text-bad">-{files.reduce((n, f) => n + f.removed, 0)}</span></span></span>

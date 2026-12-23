@@ -26,14 +26,14 @@ export default function Settings({ user, keys, reload }) {
         <Section title="GitHub" text="For private repositories and pull requests. Use a fine-grained token with read and write access to contents and pull requests.">
           <Connection kind="github" item={one('github')} icon={Github} reload={changed} />
         </Section>
-        <Section title="Jira" text="Start a task from a ticket ID.">
+        <Section title="Jira" text="Start a task from a ticket. Works with Jira Cloud and Data Center.">
           <Connection kind="jira" item={one('jira')} icon={Ticket} reload={changed} />
         </Section>
 
         {caps && (
           <Section title="This server" text="Set by whoever runs it.">
             <ul className="panel divide-y divide-line text-sm">
-              <Fact ok={!['off', 'none'].includes(caps.sandbox)} label="Sandbox for commands" note={{ off: 'none available, so commands are turned off', none: 'turned off, so every command needs your OK' }[caps.sandbox] || `${caps.sandbox}, ${caps.network ? 'with' : 'no'} network`} />
+              <Fact ok={!['off', 'none'].includes(caps.sandbox)} label="Sandbox for commands" note={{ off: 'none available, so commands are turned off', none: 'turned off, so every command needs your OK' }[caps.sandbox] || `${caps.sandbox}, ${{ on: 'with network', ask: 'network only with your OK', off: 'no network' }[caps.network]}`} />
               {caps.language_servers.map((s) => <Fact key={s.name} ok={s.available} label={s.name} note={s.available ? s.suffixes.join(' ') : s.install} mono={!s.available} />)}
               <Fact ok={caps.spannercg} label="SpannerCG shared graph" note={caps.spannercg ? 'on for listed repositories' : 'not set up, using the built-in graph'} />
               <Fact ok={caps.otlp} label="Trace export" note={caps.otlp ? 'OpenTelemetry' : 'not set up, traces stay here'} />
@@ -106,7 +106,7 @@ function Connection({ kind, item, icon: Icon, reload }) {
     <form onSubmit={save} className="panel space-y-4 p-5">
       {kind === 'jira' && <>
         <Field label="Jira address"><Input required value={form.base_url} onChange={set('base_url')} placeholder="https://your-team.atlassian.net" spellCheck={false} /></Field>
-        <Field label="Account email"><Input required type="email" value={form.email} onChange={set('email')} /></Field></>}
+        <Field label="Account email" hint="Leave empty for a Data Center personal access token"><Input required={/atlassian\.net/.test(form.base_url)} type="email" value={form.email} onChange={set('email')} /></Field></>}
       <Field label={kind === 'jira' ? 'API token' : 'Token'}><Input required type="password" autoComplete="off" value={form.secret} onChange={set('secret')} /></Field>
       <ErrorNote>{error}</ErrorNote>
       <div className="flex justify-end"><Button kind="primary" type="submit" busy={busy}>Check and save</Button></div>

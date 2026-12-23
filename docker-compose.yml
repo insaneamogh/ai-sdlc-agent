@@ -1,0 +1,16 @@
+services:
+  app:
+    build: .
+    # Local only. Before exposing it, put it behind HTTPS: sign-in cookies are only sent over a secure connection or localhost.
+    ports: ["127.0.0.1:8001:8001"]
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      DATA_DIR: /data
+      APP_SECRET_KEY: ${APP_SECRET_KEY:?Set APP_SECRET_KEY in .env, see .env.example}
+    volumes: ["runs:/data"]
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: [ALL]
+volumes:
+  runs:

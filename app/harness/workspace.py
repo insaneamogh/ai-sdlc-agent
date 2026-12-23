@@ -1,4 +1,4 @@
-"""An isolated copy of a repository for one run.
+"""The code one run works on: an isolated copy of a repository, or the user's own folder.
 
 The git metadata sits outside the folder the model can write to. Otherwise a sandboxed command could plant a hook or
 a config entry that this server's own `git diff` would then execute.
@@ -9,19 +9,29 @@ import base64
 import os
 import re
 import shutil
+import subprocess
 from pathlib import Path
-from typing import Dict, List, Optional
+from typing import Dict, List, Optional, Tuple
 from urllib.parse import urlsplit
 
-from app.config import get_settings
+from app.config import PROJECT_ROOT, get_settings
 
 _EXCLUDES = "\n".join(["__pycache__/", "*.pyc", ".pytest_cache/", ".mypy_cache/", ".ruff_cache/", "node_modules/", ".venv/", "venv/",
-                       "target/", ".DS_Store", ".coverage", "*.egg-info/", ".env", ".env.*", "!.env.example"]) + "\n"
+                       "target/", ".DS_Store", ".coverage", "*.egg-info/", ".env", ".env.*", "!.env.example", "*.pem", "*.key"]) + "\n"
+# Line endings and filters must round-trip exactly, or undoing a change would not give the same file back.
+_ATTRIBUTES = "* -text !eol !ident !filter !working-tree-encoding !diff !merge\n"
+_SECRET_FILE = re.compile(r"^(\.env(\..+)?|.+\.(pem|key|p12|pfx)|id_(rsa|dsa|ecdsa|ed25519)|\.netrc|\.pypirc|\.npmrc|credentials\.json)$")
+MAX_FILE, MAX_FILES, MAX_TOTAL = 5_000_000, 50_000, 500_000_000  # limits for working in the user's own folder
 _COPY_SKIP = shutil.ignore_patterns(".git", "node_modules", ".venv", "venv", "__pycache__", "target", ".env", ".env.*", "*.pem", "*.key")
 
 
 class WorkspaceError(Exception):
     pass
+
+
+def is_secret(name: str) -> bool:
+    """Files that hold keys are never shown to a model."""
+    return bool(_SECRET_FILE.match(name)) and name not in (".env.example", ".env.sample", ".env.template")
 
 
 def parse_repo(url: str) -> Dict[str, str]:
@@ -47,6 +57,17 @@ def parse_repo(url: str) -> Dict[str, str]:
     return {"host": host, "slug": slug, "url": f"https://{host}/{slug}.git"}
 
 
+def check_in_place(path: Path) -> Path:
+    """Refuse folders that are clearly not a project, since the agent would be changing the real files."""
+    p, home = path.expanduser().resolve(), Path.home().resolve()
+    data = Path(get_settings().data_dir).expanduser().resolve()
+    if not p.is_dir():
+        raise WorkspaceError("That folder does not exist")
+    if p == home or p in home.parents or p == data or data in p.parents:
+        raise WorkspaceError(f"{p} is not a project folder. Open the folder of one project.")
+    return p
+
+
 def check_local(path: str) -> Path:
     roots = [Path(r.strip()).expanduser().resolve() for r in get_settings().workspace_allowed_roots.split(",") if r.strip()]
     if not roots:
@@ -62,14 +83,16 @@ def check_local(path: str) -> Path:
 class Workspace:
     def __init__(self, run_dir: Path):
         self.dir = run_dir
-        self.repo = run_dir / "repo"
-        self.git_dir = run_dir / "git"
+        self.git_dir = run_dir / "git"  # always ours, also for the user's folder, whose own .git is never touched
+        self._marker = run_dir / "in_place"
+        self.in_place = self._marker.is_file()
+        self.repo = Path(self._marker.read_text("utf-8")) if self.in_place else run_dir / "repo"
 
     @property
     def exists(self) -> bool:
         return self.repo.is_dir() and self.git_dir.is_dir()
 
-    async def git(self, *args: str, token: str = "", host: str = "", check: bool = True, timeout: float = 120) -> str:
+    def _command(self, args: Tuple[str, ...], token: str = "", host: str = "") -> Tuple[List[str], dict]:
         env = {"PATH": os.environ.get("PATH", ""), "HOME": str(self.dir), "GIT_TERMINAL_PROMPT": "0", "GIT_CONFIG_NOSYSTEM": "1",
                "GIT_CONFIG_GLOBAL": os.devnull, "GIT_ALLOW_PROTOCOL": "https:file", "LC_ALL": "C",
                "GIT_AUTHOR_NAME": "SDLC Agent", "GIT_AUTHOR_EMAIL": "agent@localhost",
@@ -81,9 +104,18 @@ class Workspace:
         base = ["git", "-c", "core.hooksPath=/dev/null", "-c", "core.quotePath=false", "-c", "core.fsmonitor=false"]
         if self.git_dir.is_dir():
             base += [f"--git-dir={self.git_dir}", f"--work-tree={self.repo}"]
+        return [*base, *args], {"cwd": self.repo if self.repo.is_dir() else self.dir, "env": env}
+
+    def files_now(self) -> List[str]:
+        """The project's files, for callers on a worker thread."""
+        argv, options = self._command(("ls-files", "-z", "--cached", "--others", "--exclude-standard"))
+        out = subprocess.run(argv, capture_output=True, stdin=subprocess.DEVNULL, timeout=120, **options).stdout.decode("utf-8", "replace")
+        return sorted(f for f in set(out.split("\0")) if f and (self.repo / f).is_file())
+
+    async def git(self, *args: str, token: str = "", host: str = "", check: bool = True, timeout: float = 120) -> str:
+        argv, options = self._command(args, token, host)
         proc = await asyncio.create_subprocess_exec(
-            *base, *args, cwd=self.repo if self.repo.is_dir() else self.dir, env=env,
-            stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
+            *argv, **options, stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
         try:
             out, err = await asyncio.wait_for(proc.communicate(), timeout)
         except (asyncio.TimeoutError, asyncio.CancelledError) as e:
@@ -99,7 +131,11 @@ class Workspace:
     async def create(self, source: dict, token: str = "") -> None:
         self.dir.mkdir(parents=True, exist_ok=True, mode=0o700)
         kind = source.get("type")
-        if kind == "git":
+        if kind == "local" and source.get("in_place"):
+            self.repo = check_in_place(Path(source["path"]))
+            self._marker.write_text(str(self.repo), "utf-8")
+            self.in_place = True
+        elif kind == "git":
             repo = parse_repo(source["url"])
             ref = source.get("ref") or ""
             if ref and not re.fullmatch(r"[\w][\w./-]*", ref):
@@ -110,18 +146,34 @@ class Workspace:
             (self.repo / ".git").unlink()
         elif kind == "local":
             await asyncio.to_thread(shutil.copytree, check_local(source["path"]), self.repo, symlinks=True, ignore=_COPY_SKIP)
+        elif kind == "demo":
+            shutil.copytree(PROJECT_ROOT / "data" / "demo", self.repo, ignore=_COPY_SKIP)
         else:
             self.repo.mkdir()
         if not self.git_dir.is_dir():
-            await self.git("init", "--quiet", "--separate-git-dir", str(self.git_dir), str(self.repo))
-            (self.repo / ".git").unlink()
+            await self.git("init", "--quiet", "--bare", str(self.git_dir))
+            await self.git("config", "core.bare", "false")
+        await self.git("config", "gc.auto", "0")  # undo needs trees that nothing refers to
         info = self.git_dir / "info"
         info.mkdir(exist_ok=True)
-        (info / "exclude").write_text(_EXCLUDES)
+        (info / "exclude").write_text(_EXCLUDES, "utf-8")
+        (info / "attributes").write_text(_ATTRIBUTES, "utf-8")
+        if self.in_place:
+            await self._leave_out_big_files(info / "exclude")
         if kind != "git":
             await self.git("add", "-A")
             await self.git("commit", "--quiet", "--allow-empty", "-m", "Starting point")
         await self.git("tag", "-f", "sdlc-base")
+
+    async def _leave_out_big_files(self, exclude: Path) -> None:
+        """Keep datasets and binaries out of our snapshots, and refuse folders that are too big to track at all."""
+        names = [n for n in (await self.git("ls-files", "-z", "--others", "--exclude-standard")).split("\0") if n]
+        sizes = {n: p.lstat().st_size for n in names if (p := self.repo / n).is_file()}
+        big = [n for n, size in sizes.items() if size > MAX_FILE]
+        if len(names) > MAX_FILES or sum(s for s in sizes.values() if s <= MAX_FILE) > MAX_TOTAL:
+            raise WorkspaceError(f"{self.repo} has too many files to track ({len(names):,}). Open a smaller folder, or add a .gitignore.")
+        with exclude.open("a", encoding="utf-8") as f:
+            f.writelines("/" + re.sub(r"([\\*?\[\]!# ])", r"\\\1", n) + "\n" for n in big)
 
     # ---- paths ---------------------------------------------------------------
 
@@ -134,20 +186,25 @@ class Workspace:
             raise WorkspaceError(f"{rel} is outside the repository. Use paths relative to its root.")
         if write and ".git" in p.relative_to(root).parts:
             raise WorkspaceError("Git metadata cannot be changed")
+        if is_secret(p.name):
+            raise WorkspaceError(f"{rel} may hold keys, so it is off limits. Ask the user to change it if needed.")
+        data = Path(get_settings().data_dir).expanduser().resolve()
+        if self.in_place and (p == data or data in p.parents):
+            raise WorkspaceError(f"{rel} is the agent's own data")
         return p
 
     def rel(self, p: Path) -> str:
         return p.resolve().relative_to(self.repo.resolve()).as_posix()
 
     async def files(self) -> List[str]:
-        out = await self.git("ls-files", "-z", "--cached", "--others", "--exclude-standard")
-        return sorted(f for f in set(out.split("\0")) if f and (self.repo / f).is_file())
+        return await asyncio.to_thread(self.files_now)
 
     # ---- changes -------------------------------------------------------------
 
     async def _stage(self) -> None:
-        await asyncio.to_thread(self._drop_nested_git)
-        await self.git("add", "-A")
+        if not self.in_place:  # never in the user's own folder, where those repositories are theirs
+            await asyncio.to_thread(self._drop_nested_git)
+        await self.git("add", "-A", "--ignore-errors", check=not self.in_place)
 
     def _drop_nested_git(self) -> None:
         """A repository created inside the workspace would have its own config, which git obeys when it looks inside."""
@@ -166,12 +223,12 @@ class Workspace:
 
     async def diff(self, path: Optional[str] = None) -> str:
         await self._stage()
-        return await self.git("diff", "--cached", "--no-ext-diff", "--no-textconv", "sdlc-base", *(["--", path] if path else []))
+        return await self.git("diff", "--cached", "--no-ext-diff", "--no-textconv", "--ignore-submodules", "sdlc-base", *(["--", path] if path else []))
 
     async def changes(self) -> List[dict]:
         await self._stage()
-        stat = await self.git("diff", "--cached", "--no-ext-diff", "--no-renames", "--numstat", "-z", "sdlc-base")
-        kinds = await self.git("diff", "--cached", "--no-ext-diff", "--no-renames", "--name-status", "-z", "sdlc-base")
+        stat = await self.git("diff", "--cached", "--no-ext-diff", "--no-renames", "--ignore-submodules", "--numstat", "-z", "sdlc-base")
+        kinds = await self.git("diff", "--cached", "--no-ext-diff", "--no-renames", "--ignore-submodules", "--name-status", "-z", "sdlc-base")
         fields = kinds.split("\0")
         status = dict(zip(fields[1::2], fields[0::2]))
         out = []
@@ -181,6 +238,28 @@ class Workspace:
                 out.append({"path": name, "added": int(add) if add.isdigit() else 0, "removed": int(rem) if rem.isdigit() else 0,
                             "status": {"A": "added", "D": "deleted"}.get(status.get(name, "M"), "modified")})
         return out
+
+    async def undo(self, before: str, after: str) -> Tuple[List[str], List[str]]:
+        """Put back what changed between two trees. Files edited since then are left alone.
+        Returns (restored, left alone)."""
+        async def between(a: str, b: str) -> List[str]:
+            out = await self.git("diff", "--no-ext-diff", "--no-renames", "--ignore-submodules", "--name-only", "-z", a, b)
+            return [n for n in out.split("\0") if n]
+
+        since = set(await between(after, await self.tree()))
+        changed = await between(before, after)
+        kept, todo = [n for n in changed if n in since], [n for n in changed if n not in since]
+        had = set((await self.git("ls-tree", "-r", "-z", "--name-only", before)).split("\0"))
+        for i in range(0, len(back := [n for n in todo if n in had]), 200):
+            await self.git("--literal-pathspecs", "checkout", "--quiet", before, "--", *back[i:i + 200])
+        root = self.repo.resolve()
+        for name in todo:
+            if name not in had:
+                p = root / name
+                p.unlink(missing_ok=True)
+                while (p := p.parent) != root and not any(p.iterdir()):
+                    p.rmdir()
+        return todo, kept
 
     async def push_branch(self, branch: str, title: str, repo: Dict[str, str], token: str) -> None:
         await self._stage()

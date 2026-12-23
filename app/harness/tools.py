@@ -74,14 +74,27 @@ WRITE_TOOLS = [
     _tool("write_file", "Create a file, or replace one completely. Prefer edit_file for changes to existing files.", ["path", "content"],
           path=PATH, content=_s("Complete file content")),
     _tool("delete_file", "Delete one file.", ["path"], path=PATH),
-    _tool("run_command", "Run a bash command at the repository root in a sandbox without network access. Use it for tests, builds and "
-          "linters. Each call is a new shell. Not for reading or editing files.", ["command"], command=_s("The command"),
-          timeout=_i("Seconds, up to 600")),
 ]
+
+
+def _command_tool(network: str) -> dict:
+    where = "in a sandbox" if network == "on" else "in a sandbox without network access"
+    extra = {"network": {"type": "boolean", "description": "Ask the user for network access for this one command. Only for installing "
+                         "dependencies or similar. Install Python packages into .venv and everything else inside the project."}}
+    return _tool("run_command", f"Run a bash command at the repository root {where}. Use it for tests, builds and linters. Each call "
+                 "is a new shell, with the project's .venv and node_modules/.bin on the PATH. Not for reading or editing files.", ["command"],
+                 command=_s("The command"), timeout=_i("Seconds, up to 600"), **(extra if network == "ask" else {}))
+
+
+DELEGATE = _tool("delegate", "Give a helper a self-contained question about the code. It reads on its own, changes nothing, and returns "
+                 "its findings, so a wide search does not fill your context. Call it several times at once for independent questions. "
+                 "Not for something one explore_code call answers.", ["question"],
+                 question=_s("What to find out, with every detail the helper needs. It cannot see this conversation."))
 FINISH = _tool("finish", "End the task. Call it only when the work is complete and checked.", ["summary"],
                summary=_s("What you changed and why, for the user, in a few plain sentences"),
                unverified_reason=_s("Only if no check could be run: why not"))
-READ_ONLY = {"explore_code", "read_file", "list_files", "search_text", "code_intel"}
+READ_ONLY = {"explore_code", "read_file", "list_files", "search_text", "code_intel", "delegate"}
+Approve = Callable[..., Awaitable[bool]]  # (kind, **details); kind is edit, command or network
 
 ALIASES = {"file": "path", "file_path": "path", "filepath": "path", "filename": "path", "old_string": "old_text", "new_string": "new_text",
            "old_str": "old_text", "new_str": "new_text", "cmd": "command", "text": "content", "contents": "content", "regex": "pattern",
@@ -158,6 +171,8 @@ def apply_edit(text: str, old: str, new: str, replace_all: bool) -> Tuple[str, s
         hits = [i for i in range(len(lines) - len(want) + 1) if [key(ln) for ln in lines[i:i + len(want)]] == target]
         if len(hits) == 1:
             return _splice(lines, hits[0], hits[0] + len(want), want, new, key is str.strip), note
+    if len(want) == 1 and len(want[0].strip()) > 5 and text.count(want[0].strip()) == 1:  # part of a line, wrongly indented
+        return text.replace(want[0].strip(), new.strip()), "matched despite different indentation"
     # Blank lines are the detail models lose most often when they copy a longer block.
     solid = [(i, ln.strip()) for i, ln in enumerate(lines) if ln.strip()]
     target = [w.strip() for w in want if w.strip()]
@@ -197,22 +212,53 @@ def _closest(lines: List[str], want: List[str]) -> str:
     return "The closest text is:\n" + "\n".join(f"{n + 1}\t{lines[n]}" for n in range(a, b))
 
 
+def _now_reads(before: str, after: str, limit: int = 14) -> str:
+    """The changed lines as they are now. An edit that matched only part of a line leaves the rest of it, and seeing that is the cure."""
+    old, new = before.splitlines(), after.splitlines()
+    a = next((i for i, (x, y) in enumerate(zip(old, new)) if x != y), min(len(old), len(new)))
+    tail = next((i for i, (x, y) in enumerate(zip(reversed(old[a:]), reversed(new[a:]))) if x != y), min(len(old), len(new)) - a)
+    first, last = max(0, a - 1), min(len(new), len(new) - tail + 1)
+    rows = [f"{i + 1}\t{new[i][:300]}" for i in range(first, last)]
+    return "\nIt now reads:\n" + "\n".join(rows if len(rows) <= limit else [*rows[:limit - 4], "...", *rows[-3:]])
+
+
 class Toolbox:
     def __init__(self, ws: Workspace, graph: CodeGraph, lsp: LSPManager, home: Path, mode: str, repo_slug: Optional[str],
-                 approve: Callable[[str], Awaitable[bool]], on_plan: Callable[[list], Awaitable[None]], output_cap: int = 16_000):
+                 approve: Approve, on_plan: Callable[[list], Awaitable[None]], output_cap: int = 16_000,
+                 hide: Callable[[str], str] = lambda text: text):
         self.ws, self.graph, self.lsp, self.home = ws, graph, lsp, home
         self.approve, self.on_plan, self.cap = approve, on_plan, output_cap
+        self.hide = hide                        # takes the project's own secrets out of what the model sees
+        self.helper: Optional[Callable[[str], Awaitable[str]]] = None  # set by the agent; runs one delegated question
         self.repo_slug = repo_slug if spannercg.available_for(repo_slug) else None
-        write = [] if mode == "plan" else [t for t in WRITE_TOOLS if t["name"] != "run_command" or sandbox_mode() != "off"]
-        self.specs = READ_TOOLS + write + [FINISH]
-        self.by_name = {t["name"]: t for t in self.specs}
+        self.set_mode(mode)
         self.plan: List[dict] = []
         self.seen: Dict[str, str] = {}          # path -> hash of the content the model last saw
         self.edited: set = set()
         self.baseline: Dict[str, Counter] = {}  # errors that were there before this run touched the file
         self.checks: List[dict] = []
 
+    def set_mode(self, mode: str) -> None:
+        """build changes code, plan and helper only read."""
+        extra = [DELEGATE] if mode != "helper" else []
+        if mode == "build":
+            extra += WRITE_TOOLS + ([_command_tool(get_settings().network)] if sandbox_mode() != "off" else [])
+        read = [t for t in READ_TOOLS if mode != "helper" or t["name"] != "update_plan"]
+        self.specs = read + extra + [FINISH]
+        self.by_name = {t["name"]: t for t in self.specs}
+
+    def for_helper(self) -> "Toolbox":
+        """The same code, a fresh memory of what was read, and no way to change anything."""
+        box = Toolbox(self.ws, self.graph, self.lsp, self.home, "helper", None, self.approve, self.on_plan, self.cap, self.hide)
+        box.repo_slug = self.repo_slug
+        return box
+
     async def run(self, name: str, args: Optional[dict]) -> ToolResult:
+        result = await self._run(name, args)
+        result.content = self.hide(result.content)
+        return result
+
+    async def _run(self, name: str, args: Optional[dict]) -> ToolResult:
         spec = self.by_name.get(name)
         try:
             if spec is None:
@@ -331,6 +377,11 @@ class Toolbox:
                 rows = [f"{n.where}: {n.signature}" for n in nodes]
             return f"[{e}. From the code graph instead:]\n" + ("\n".join(rows) or "nothing found")
 
+    async def _delegate(self, question: str) -> str:
+        if not self.helper:
+            raise ToolError("Helpers are not available here. Look it up yourself.")
+        return self._clip(await self.helper(question))
+
     async def _update_plan(self, steps: list) -> str:
         clean = [{"step": str(s.get("step", ""))[:200], "status": s.get("status") if s.get("status") in ("in_progress", "done") else "pending"}
                  for s in steps if isinstance(s, dict) and s.get("step")]
@@ -357,7 +408,7 @@ class Toolbox:
         raw = p.read_bytes().decode("utf-8")
         crlf = "\r\n" in raw
         after, note = apply_edit(raw.replace("\r\n", "\n"), old_text.replace("\r\n", "\n"), new_text.replace("\r\n", "\n"), replace_all)
-        return await self._save(p, rel, after.replace("\n", "\r\n") if crlf else after, note)
+        return await self._save(p, rel, after.replace("\n", "\r\n") if crlf else after, note, show=True)
 
     async def _write_file(self, path: str, content: str) -> ToolResult:
         p = self.ws.path(path, write=True)
@@ -374,6 +425,7 @@ class Toolbox:
             raise await self._missing(path)
         rel = self.ws.rel(p)
         users = [c for n in self.graph.find_in(rel) for c, *_ in self.graph.callers(n) if c.path != rel]
+        await self._allow_edit(rel, f"Delete {rel}", "")
         p.unlink()
         self.lsp.forget(rel)
         self.edited.discard(rel)
@@ -381,24 +433,36 @@ class Toolbox:
         used = f" Still used by {', '.join(sorted({c.path for c in users})[:8])}." if users else ""
         return ToolResult(f"Deleted {rel}.{used}", meta={"path": rel})
 
-    async def _save(self, p: Path, rel: str, text: str, note: str) -> ToolResult:
+    async def _save(self, p: Path, rel: str, text: str, note: str, show: bool = False) -> ToolResult:
         if rel not in self.baseline:
             self.baseline[rel] = Counter(m for _, m in await self._errors(rel)) if p.exists() else Counter()
-        before = p.read_bytes().decode("utf-8", "replace") if p.exists() else ""
+        existed = p.exists()
+        raw = p.read_bytes() if existed else b""
+        before = raw.decode("utf-8", "replace")
+        diff = "\n".join(list(difflib.unified_diff(before.splitlines(), text.splitlines(), rel, rel, lineterm="", n=2))[2:])
+        await self._allow_edit(rel, f"{'Change' if existed else 'Create'} {rel}", diff)
+        if (p.read_bytes() if p.exists() else b"") != raw:  # the user may have saved it while deciding
+            raise ToolError(f"{rel} was changed by someone else in the meantime. Read it again.")
         p.parent.mkdir(parents=True, exist_ok=True)
         p.write_bytes(text.encode("utf-8"))
         self._saw(rel)
         self.edited.add(rel)
         await asyncio.to_thread(self.graph.update, rel)
-        diff = list(difflib.unified_diff(before.splitlines(), text.splitlines(), rel, rel, lineterm="", n=2))
-        meta = {"path": rel, "diff": "\n".join(diff[2:])[:6000],
-                "added": sum(d[:1] == "+" for d in diff[2:]), "removed": sum(d[:1] == "-" for d in diff[2:])}
+        rows = diff.split("\n")
+        meta = {"path": rel, "diff": diff[:6000], "added": sum(d[:1] == "+" for d in rows), "removed": sum(d[:1] == "-" for d in rows)}
         problems = await self.new_errors(rel)
         meta["errors"] = len(problems)
+        after = text
         text = f"Saved {rel} (+{meta['added']} -{meta['removed']}){', ' + note if note else ''}."
+        if show:
+            text += _now_reads(before, after)
         if problems:
             text += "\nNew problems:\n" + "\n".join(f"  line {ln}: {msg}" for ln, msg in problems[:12])
         return ToolResult(text, meta=meta)
+
+    async def _allow_edit(self, rel: str, what: str, diff: str) -> None:
+        if not await self.approve("edit", path=rel, text=what, diff=diff[:20_000]):
+            raise ToolError(f"The user did not allow this change to {rel}. Do not repeat it. Try what they would accept, or finish and explain.")
 
     async def _errors(self, rel: str) -> List[Tuple[int, str]]:
         if not language_of(rel):
@@ -420,15 +484,16 @@ class Toolbox:
 
     # ---- commands ------------------------------------------------------------
 
-    async def _run_command(self, command: str, timeout: int = 0) -> ToolResult:
+    async def _run_command(self, command: str, timeout: int = 0, network: bool = False) -> ToolResult:
         asked = time.monotonic()
-        allowed = await self.approve(command)
+        network = network and get_settings().network == "ask"
+        allowed = await self.approve("network" if network else "command", text=command)
         waited = round((time.monotonic() - asked) * 1000)  # the user's time, not the command's
         if not allowed:
             raise ToolError("The user did not allow this command. Do not try it again in another form. Continue without it, or finish and say what is left.")
         before = {c["path"] for c in await self.ws.changes()}
         limit = min(timeout or get_settings().command_timeout_seconds, 600)
-        code, out, timed_out = await run_shell(command, self.ws.repo, self.home, limit)
+        code, out, timed_out = await run_shell(command, self.ws.repo, self.home, limit, net=network or None, own_folder=self.ws.in_place)
         await asyncio.to_thread(self.graph.sync)
         after = {c["path"] for c in await self.ws.changes()}
         if after:
@@ -440,10 +505,12 @@ class Toolbox:
         head = f"timed out after {limit}s" if timed_out else f"exit code {code}"
         created = sorted(after - before)
         extra = f"\n[the command also changed: {', '.join(created[:10])}]" if created else ""
-        if code and re.search(r"Could not resolve host|ENOTFOUND|Temporary failure in name resolution|NameResolutionError|network is unreachable", text):
-            extra += "\n[commands have no network access here, so packages cannot be installed]"
+        if code and not network and re.search(r"Could not resolve host|ENOTFOUND|EAI_AGAIN|name resolution|NameResolutionError|network is unreachable"
+                                              r"|nodename nor servname|from versions: none|Failed to establish a new connection", text):
+            extra += ("\n[this command had no network access. Set network to true to ask the user for it]" if get_settings().network == "ask"
+                      else "\n[commands have no network access here, so packages cannot be installed]")
         return ToolResult(f"[{head}]\n{self._clip(text) or '(no output)'}{extra}", is_error=code != 0,
-                          meta={"exit": code, "command": command, "check": check, "waited_ms": waited})
+                          meta={"exit": code, "command": command, "check": check, "waited_ms": waited, "network": network})
 
     async def passing_check(self) -> Optional[dict]:
         """The latest test or build that passed on exactly the code as it is now."""

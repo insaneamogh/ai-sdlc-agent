@@ -12,10 +12,10 @@ from fastapi import HTTPException
 def test_everything_but_health_needs_a_login(server):
     server.cookies.clear()
     assert server.get("/api/v1/health").status_code == 200
-    for path in ("/keys", "/runs", "/capabilities", "/config/check", "/tickets/A-1"):
+    for path in ("/keys", "/runs", "/capabilities", "/runs/x/trace"):
         assert server.get(f"/api/v1{path}").status_code == 401, path
-    assert server.post("/api/v1/analyze", json={"ticket_id": "A-1"}).status_code == 401
-    assert server.post("/api/v1/github/file", json={"repo": "a/b", "path": "c"}).status_code == 401
+    assert server.post("/api/v1/runs", json={"source": {"type": "demo"}}).status_code == 401
+    assert server.post("/api/v1/runs/x/undo").status_code == 401
 
 
 def test_sign_up_sign_in_sign_out(client):

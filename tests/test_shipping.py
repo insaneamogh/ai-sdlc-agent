@@ -9,6 +9,7 @@ import httpx
 import pytest
 
 from app.api import runs as runs_api
+from app.services import github_service
 from app.config import get_settings
 from app.db import engine, runs
 from app.harness.workspace import Workspace
@@ -70,7 +71,7 @@ async def test_pull_request(keyed, provider, project, tmp_path, monkeypatch):
         sent.append(json.loads(request.content))
         return httpx.Response(201, json={"html_url": "https://github.com/acme/pay/pull/7"})
     monkeypatch.setattr(Workspace, "push_branch", push)
-    monkeypatch.setattr(runs_api.httpx, "AsyncClient", lambda **kw: real_client(transport=httpx.MockTransport(github), **kw))
+    monkeypatch.setattr(github_service.httpx, "AsyncClient", lambda **kw: real_client(transport=httpx.MockTransport(github), **kw))
     r = keyed.post(f"/api/v1/runs/{run}/pull-request", json={"title": "Fix add"})
     assert r.status_code == 201, r.text
     branch = r.json()["branch"]

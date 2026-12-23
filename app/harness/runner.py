@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import re
 import shutil
 import textwrap
 import time
@@ -14,14 +15,16 @@ from app.codegraph.store import CodeGraph
 from app.config import get_settings
 from app.credentials import github_token, open_llm, secrets_of
 from app.db import data_dir, engine, new_id, now_ms, run_events, runs
+from app.harness import requirements
 from app.harness.loop import Agent, Limits, Outcome, Totals
 from app.harness.sandbox import sandbox_mode, scratch_home
 from app.harness.tools import Toolbox
 from app.harness.trace import Tracer
-from app.harness.workspace import Workspace, WorkspaceError, parse_repo
+from app.harness.workspace import Workspace, WorkspaceError, is_secret, parse_repo
 from app.llm.client import LLMError
+from app.llm.demo import DemoClient
 from app.lsp.manager import LSPManager
-from app.security import redact
+from app.security import redact, redact_known
 from app.utils.logger import logger
 
 ACTIVE = ("queued", "running", "waiting")
@@ -42,11 +45,12 @@ class LiveRun:
         self.known_secrets = secrets_of(user_id)
         self.subscribers: Set[asyncio.Queue] = set()
         self.approvals: Dict[str, asyncio.Future] = {}
+        self.asked: Dict[str, str] = {}  # approval id -> kind
         self.task: Optional[asyncio.Task] = None
         self.agent: Optional[Agent] = None
         self.graph: Optional[CodeGraph] = None
         self.lsp: Optional[LSPManager] = None
-        self.always_allow = False
+        self.always: Set[str] = set()  # kinds of action the user has allowed for the rest of the session
         with engine().connect() as c:
             self.seq = c.execute(select(func.max(run_events.c.seq)).where(run_events.c.run_id == run_id)).scalar() or 0
 
@@ -79,14 +83,20 @@ class LiveRun:
             c.execute(update(runs).where(runs.c.id == self.id).values(status=status, **values))
         await self.emit("status", status=status, error=values.get("error"))
 
-    async def approve(self, command: str) -> bool:
-        row = get_run(self.id)
-        # With no sandbox around it, a command always needs a person to say yes.
-        if self.always_allow or (row["options"].get("permission") == "auto" and sandbox_mode() != "none"):
+    async def approve(self, kind: str, text: str = "", **detail) -> bool:
+        """Ask the user where their settings say so. ask: every edit and command. edits: commands only. auto: neither.
+        Network access is always asked for, and so is every command when no sandbox contains it."""
+        options = get_run(self.id)["options"]
+        level = options.get("permission", "auto")
+        needed = {"edit": level == "ask", "command": level != "auto" or sandbox_mode() == "none", "network": True}[kind]
+        if not needed or kind in self.always:
             return True
+        if options.get("unattended"):
+            return False
         aid, fut = new_id()[:12], asyncio.get_running_loop().create_future()
         self.approvals[aid] = fut
-        await self.emit("approval", id=aid, command=command)
+        self.asked[aid] = kind
+        await self.emit("approval", id=aid, kind=kind, text=text, **detail)
         await self.set_status("waiting")
         try:
             allowed = await asyncio.wait_for(fut, 3600)
@@ -121,7 +131,9 @@ class RunManager:
     def recover(self) -> None:
         """Runs do not survive a restart. Say so instead of leaving them spinning, and clear old workspaces."""
         with engine().begin() as c:
-            c.execute(update(runs).where(runs.c.status.in_(ACTIVE)).values(
+            active = c.execute(select(runs.c.id, runs.c.options).where(runs.c.status.in_(ACTIVE))).all()
+            lost = [r.id for r in active if r.options.get("client") != "terminal"]  # a terminal may be busy with its own right now
+            c.execute(update(runs).where(runs.c.id.in_(lost)).values(
                 status="failed", error="The server restarted while this was running. Send a message to continue.", finished_at=now_ms()))
             keep = {r.id for r in c.execute(select(runs.c.id))}
         base = data_dir() / "workspaces"
@@ -156,8 +168,17 @@ class RunManager:
         if busy >= get_settings().max_concurrent_runs_per_user:
             raise RunBusy(f"You already have {busy} tasks running. Wait for one to finish or stop it.")
 
+    def _check_folder(self, source: dict, but: str = "") -> None:
+        """Two agents in one real folder would undo and overwrite each other's work."""
+        for live in self._live.values():
+            if live.busy and live.id != but and source.get("in_place"):
+                other = get_run(live.id)["source"]
+                if other.get("in_place") and other["path"] == source["path"]:
+                    raise RunBusy("Another task is working in this folder. Wait for it or stop it.")
+
     async def start(self, user_id: str, task: str, source: dict, options: dict, credential: dict, model: str) -> str:
         self._check_capacity(user_id)
+        self._check_folder(source)
         run_id = new_id()
         title = textwrap.shorten(task, 90, placeholder="...") or task[:87]
         with engine().begin() as c:
@@ -169,9 +190,59 @@ class RunManager:
         await self._evict()
         return run_id
 
-    async def message(self, run: dict, text: str) -> str:
+    def configure(self, run: dict, **options) -> dict:
+        """Change the options of a run, such as its permission level. Takes effect at once."""
+        merged = {**run["options"], **options}
+        with engine().begin() as c:
+            c.execute(update(runs).where(runs.c.id == run["id"]).values(options=merged))
+        return {**run, "options": merged}
+
+    async def use_model(self, run: dict, credential: dict, model: str) -> None:
+        live = self._live_run(run["id"], run["user_id"])
+        if live.busy:
+            raise RunBusy("Stop the task before changing its model")
+        llm = open_llm(run["user_id"], credential["id"], model)
+        with engine().begin() as c:
+            c.execute(update(runs).where(runs.c.id == run["id"]).values(credential_id=credential["id"], provider=credential["provider"], model=model))
+        if live.agent:
+            await live.agent.switch_model(llm)
+        else:
+            await llm.close()
+
+    async def undo(self, run: dict) -> dict:
+        """Take back the file changes of the latest request that made any."""
+        live, ws = self._live_run(run["id"], run["user_id"]), workspace_for(run["id"])
+        if live.busy:
+            raise RunBusy("Stop the task before undoing its changes")
+        turns = _read_turns(ws)
+        if not ws.exists or not turns:
+            raise RunBusy("There is nothing to undo")
+        turn = turns.pop()
+        restored, kept = await ws.undo(turn["before"], turn["after"])
+        _write_turns(ws, turns)
+        files = await ws.changes()
+        # The verdict was about code that is no longer there.
+        result = {**(run["result"] or {}), "files": files, "outcome": "undone", "evidence": None, "caution": "", "reason": "The last changes were undone"}
+        with engine().begin() as c:
+            c.execute(update(runs).where(runs.c.id == run["id"]).values(result=result, diff=live.clean(await ws.diff())))
+        if live.agent and restored:
+            live.agent.preface += (f"[The user undid your changes to {', '.join(restored)}, so those files are back to how they were before "
+                                   "that request. Do not redo them unless asked.]\n\n")
+            await asyncio.to_thread(live.graph.sync)
+            live.lsp.files_changed(restored)
+        done = {"restored": restored, "kept": kept, "request": turn["request"]}
+        await live.emit("undo", **done)
+        return {**done, "left": len(turns)}
+
+    async def message(self, run: dict, text: str, mode: Optional[str] = None) -> str:
         """Steer a running task, or carry on with a finished one."""
         live = self._live_run(run["id"], run["user_id"])
+        if live.busy and mode and mode != run["options"].get("mode", "build"):
+            raise RunBusy("Stop the task before switching between planning and building")
+        if not live.busy:
+            self._check_folder(run["source"], run["id"])
+        if mode:
+            run = self.configure(run, mode=mode)
         await live.emit("user", text=text)
         if live.busy and live.agent:
             live.agent.inbox.append(text)
@@ -187,7 +258,8 @@ class RunManager:
         fut = live.approvals.get(approval_id) if live else None
         if fut is None or fut.done():
             return False
-        live.always_allow = live.always_allow or (allowed and always)
+        if allowed and always:
+            live.always.add(live.asked[approval_id])
         fut.set_result(allowed)
         return True
 
@@ -235,7 +307,7 @@ class RunManager:
         row, tracer = get_run(live.id), Tracer(live.id, live.clean)
         ws = workspace_for(live.id)
         final: Dict[str, Any] = {}
-        status = "failed"
+        status, before, request = "failed", "", text
         try:
             await live.set_status("running", error=None)
             async with tracer.span("run", row["title"], input=text, provider=row["provider"], model=row["model"]) as span:
@@ -243,6 +315,8 @@ class RunManager:
                     text = await self._prepare(live, row, ws, tracer, text)
                 else:
                     live.agent.tracer = tracer
+                    live.agent.switch_mode(row["options"].get("mode", "build"))
+                before = await ws.tree()
                 outcome = await live.agent.run(text)
                 span.output = f"{outcome.status}: {outcome.summary}"
                 span.attrs["outcome"] = outcome.status
@@ -260,6 +334,9 @@ class RunManager:
             final |= {"steps": t.steps, "input_tokens": t.input, "cached_tokens": t.cached, "output_tokens": t.output}
         try:
             if ws.exists:
+                if before and (after := await ws.tree()) != before:
+                    _write_turns(ws, [*_read_turns(ws), {"before": before, "after": after, "request": request[:200]}])
+                    await live.emit("checkpoint", turns=len(_read_turns(ws)))
                 final["diff"] = live.clean(await ws.diff())
                 if status != "completed" and (files := await ws.changes()):
                     final["result"] = {**(row["result"] or {}), "outcome": "stopped", "files": files, "summary": "", "reason": final.get("error") or "Stopped"}
@@ -275,16 +352,17 @@ class RunManager:
         """Workspace, code graph, language servers and model. Returns the opening message for the agent."""
         source, options = row["source"], row["options"]
         repo = parse_repo(source["url"]) if source.get("type") == "git" else None
-        llm = open_llm(live.user_id, row["credential_id"], row["model"])
+        llm = DemoClient() if source.get("type") == "demo" else open_llm(live.user_id, row["credential_id"], row["model"])
         if not ws.exists:
             if ws.dir.exists():
                 ws.remove()
             if row["result"] and row["steps"]:
                 await live.emit("notice", level="warning", text="The earlier workspace has expired, so this starts from a fresh copy.")
             async with tracer.span("index", "workspace", input=repo["slug"] if repo else source.get("path", "empty")):
-                await live.emit("setup", text=f"Cloning {repo['slug']}" if repo else "Preparing the workspace")
+                await live.emit("setup", text=f"Cloning {repo['slug']}" if repo else
+                                f"Working in {source['path']}" if source.get("in_place") else "Preparing the workspace")
                 await ws.create(source, github_token(live.user_id) if repo and repo["host"] == "github.com" else "")
-        live.graph = CodeGraph(ws.repo, ws.dir / "graph.db")
+        live.graph = CodeGraph(ws.repo, ws.dir / "graph.db", ws.files_now)
         async with tracer.span("index", "code graph") as span:
             stats = await asyncio.to_thread(live.graph.sync)
             span.attrs.update(stats)
@@ -296,7 +374,8 @@ class RunManager:
             await live.emit("plan", steps=steps)
 
         tools = Toolbox(ws, live.graph, live.lsp, home, options.get("mode", "build"), repo["slug"] if repo and repo["host"] == "github.com" else None,
-                        live.approve, on_plan, output_cap=max(4_000, min(24_000, int(llm.context * 0.35))))
+                        live.approve, on_plan, max(4_000, min(24_000, int(llm.context * 0.35))),
+                        lambda t, hidden=_dotenv_secrets(ws.repo): redact_known(t, hidden))
         s = get_settings()
         live.agent = Agent(llm, tools, tracer, live.emit, Limits(s.run_max_steps, s.run_max_tokens), options.get("mode", "build"))
         live.agent.totals = Totals(row["steps"], row["input_tokens"], row["cached_tokens"], row["output_tokens"])
@@ -309,26 +388,22 @@ class RunManager:
             parts.append(await self._requirements(live, llm, tracer, text))
         overview = await asyncio.to_thread(live.graph.overview, min(5000, int(llm.context * 0.2)))
         files = await ws.files()
-        docs = [f for f in files if f in ("AGENTS.md", "CLAUDE.md", "CONTRIBUTING.md")]
-        parts.append(f"<repository_map>\n{overview}\n</repository_map>\n{len(files)} files in total."
-                     + (f" Conventions are in {', '.join(docs)}." if docs else ""))
+        rules = _conventions(ws.repo, files, min(12_000, int(llm.context * 0.3)))
+        parts.append(f"<repository_map>\n{overview}\n</repository_map>\n{len(files)} files in total.")
+        parts.append(rules)
         if "run_command" not in tools.by_name and options.get("mode") != "plan":
             parts.append("Commands cannot be run in this environment, so check your work by reading it.")
         return "\n\n".join([f"Task:\n{text}", *filter(None, parts)])
 
     async def _requirements(self, live: LiveRun, llm, tracer: Tracer, text: str) -> str:
         """Turn a ticket into numbered requirements the agent can be held to."""
-        from app.agents.requirement_agent_strict import RequirementAgentStrict
         async with tracer.span("llm", "requirements", input=text) as span:
             try:
-                spec = await RequirementAgentStrict(llm=llm).analyze(
-                    ticket_id="TASK", title=text.split("\n")[0][:200], description=text, codebase_context=live.graph.overview(3000))
+                items = await requirements.extract(llm, text, live.graph.overview(3000))
             except Exception as e:  # noqa: BLE001 - helpful but not essential, so the task goes on without it
                 span.status, span.output = "error", str(e)
                 await live.emit("notice", level="warning", text="Could not turn the task into a list of requirements. Continuing with the task as written.")
                 return ""
-            items = [{"id": r.id, "type": r.type.value, "priority": r.priority.value, "description": r.description,
-                      "acceptance": r.acceptance_criteria or []} for r in spec.get_all_requirements()]
             span.output = json.dumps(items, indent=1)
         await live.emit("requirements", items=items)
         rows = "\n".join(f"- {r['id']}: {r['description']}" + "".join(f"\n    must: {a}" for a in r["acceptance"]) for r in items)
@@ -337,9 +412,43 @@ class RunManager:
     async def _result(self, live: LiveRun, ws: Workspace, outcome: Outcome, row: dict) -> dict:
         files = await ws.changes()
         previous = row["result"] or {}
-        return {"outcome": outcome.status, "summary": outcome.summary, "reason": outcome.reason, "evidence": outcome.evidence,
+        return {"outcome": outcome.status, "summary": outcome.summary, "reason": outcome.reason, "evidence": outcome.evidence, "caution": outcome.caution,
                 "files": files, "pull_request": previous.get("pull_request"),
                 "checks": [{"command": c["command"], "exit": c["exit"]} for c in live.agent.tools.checks][-10:]}
+
+
+def _read_turns(ws: Workspace) -> List[dict]:
+    path = ws.dir / "turns.json"
+    return json.loads(path.read_text("utf-8")) if path.exists() else []
+
+
+def _write_turns(ws: Workspace, turns: List[dict]) -> None:
+    (ws.dir / "turns.json").write_text(json.dumps(turns[-50:]), "utf-8")
+
+
+def _conventions(repo, files: List[str], limit: int) -> str:
+    """The project's own instructions for people and agents."""
+    parts, left, seen = [], limit, set()
+    for name in ("AGENTS.md", "CLAUDE.md", "CONTRIBUTING.md"):
+        if name in files and left > 500:
+            text = (repo / name).read_text("utf-8", "replace").strip()
+            if text and text not in seen:  # one is often a copy of the other
+                seen.add(text)
+                parts.append(f"## {name}\n{text[:left]}" + ("\n[cut short, read the file for the rest]" if len(text) > left else ""))
+                left -= len(text)
+    return "<project_conventions>\n" + "\n\n".join(parts) + "\n</project_conventions>" if parts else ""
+
+
+def _dotenv_secrets(repo) -> List[str]:
+    """Values a command could print from the project's .env files. The files themselves are never opened by a tool."""
+    out = set()
+    for path in repo.glob(".env*"):
+        if path.is_file() and is_secret(path.name):
+            for key, value in re.findall(r"^\s*(?:export\s+)?(\w+)\s*=\s*(.+?)\s*$", path.read_text("utf-8", "replace"), re.M):
+                value = value.strip("'\"")
+                if len(value) >= 8 and re.search(r"KEY|TOKEN|SECRET|PASS|PWD|CREDENTIAL|_URL|DSN", key, re.I) and not re.fullmatch(r"https?://[^@]*", value):
+                    out.add(value)
+    return sorted(out, key=len, reverse=True)
 
 
 manager = RunManager()

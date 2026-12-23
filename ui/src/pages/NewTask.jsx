@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { ArrowRight, ChevronDown } from 'lucide-react';
+import { ArrowRight, ChevronDown, Play } from 'lucide-react';
 import api from '../api';
 import { go } from '../App';
 import { ModelList } from '../components/ConnectModel';
@@ -12,12 +12,13 @@ export default function NewTask({ keys }) {
   const [caps, setCaps] = useState(null);
   const [task, setTask] = useState('');
   const [ticket, setTicket] = useState('');
-  const [source, setSource] = useState(saved.source || 'git');
+  const [source, setSource] = useState(saved.source || '');
   const [url, setUrl] = useState(saved.url || '');
   const [ref, setRef] = useState('');
   const [path, setPath] = useState(saved.path || '');
   const [mode, setMode] = useState('build');
-  const [ask, setAsk] = useState(!!saved.ask);
+  const [permission, setPermission] = useState(saved.permission || 'auto');
+  const [inPlace, setInPlace] = useState(!!saved.inPlace);
   const [requirements, setRequirements] = useState(false);
   const [keyId, setKeyId] = useState(llm.some((k) => k.id === saved.keyId) ? saved.keyId : llm[0]?.id || '');
   const [model, setModel] = useState('');
@@ -27,7 +28,10 @@ export default function NewTask({ keys }) {
   const chosen = model || key?.meta.model || '';
 
   useEffect(() => { api.capabilities().then(setCaps).catch(() => {}); }, []);
-  const effectiveSource = source === 'local' && caps && !caps.local_folders ? 'git' : source;
+  const local = !!caps?.local_folders.length;
+  const effectiveSource = !source ? (local ? 'local' : 'git') : source === 'local' && caps && !local ? 'git' : source;
+  const direct = effectiveSource === 'local' && inPlace;
+  const issue = /^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/(issues|pull)\/\d+|^[\w.-]+\/[\w.-]+#\d+$/.test(ticket.trim());
 
   const start = async (e) => {
     e?.preventDefault();
@@ -35,23 +39,23 @@ export default function NewTask({ keys }) {
     setError('');
     try {
       const run = await api.startRun({
-        task, ticket_id: ticket.trim(), mode, requirements: requirements && mode === 'build', permission: ask ? 'ask' : 'auto',
-        credential_id: keyId || null, model: chosen || null, source: { type: effectiveSource, url: url.trim(), ref: ref.trim(), path: path.trim() },
+        task, ticket_id: ticket.trim(), mode, requirements: requirements && mode === 'build', permission,
+        credential_id: keyId || null, model: chosen || null, source: { type: effectiveSource, url: url.trim(), ref: ref.trim(), path: path.trim(), in_place: direct },
       });
-      localStorage.setItem('last-task', JSON.stringify({ source: effectiveSource, url, path, ask, keyId }));
+      localStorage.setItem('last-task', JSON.stringify({ source: effectiveSource, url, path, permission, inPlace, keyId }));
       go(`run/${run.id}`);
     } catch (err) {
       setError(err.message);
       setBusy(false);
     }
   };
-  const ready = (task.trim() || ticket.trim()) && chosen && (effectiveSource === 'git' ? url.trim() : effectiveSource === 'local' ? path.trim() : true);
+  const ready = (task.trim() || ticket.trim()) && chosen && (effectiveSource === 'git' ? url.trim() || issue : effectiveSource === 'local' ? path.trim() : true);
 
   return (
     <main className="h-full overflow-y-auto">
       <form onSubmit={start} className="mx-auto max-w-2xl px-4 py-8 sm:py-14">
-        <h1 className="text-2xl font-semibold tracking-tight">What should change?</h1>
-        <p className="mt-1 text-sm text-soft">The agent works on its own copy of the code, runs the tests, and shows you the diff.</p>
+        <h1 className="text-2xl font-semibold tracking-tight">What should we build?</h1>
+        <p className="mt-1 text-sm text-soft">{direct ? 'The agent edits your folder directly and runs the tests. You can undo each request.' : 'The agent writes the code in its own copy, runs the tests, and shows you the diff.'}</p>
 
         <div className="panel mt-6 focus-within:border-brand">
           <textarea aria-label="Task" value={task} onChange={(e) => setTask(e.target.value)} rows={6} autoFocus
@@ -70,7 +74,7 @@ export default function NewTask({ keys }) {
             <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
               <span className="text-sm font-medium">Code</span>
               <Segmented label="Where the code is" value={effectiveSource} onChange={setSource} options={[
-                { value: 'git', label: 'Repository' }, ...(caps?.local_folders ? [{ value: 'local', label: 'Local folder' }] : []), { value: 'empty', label: 'Start empty' }]} />
+                { value: 'git', label: 'Repository' }, ...(local ? [{ value: 'local', label: 'Local folder' }] : []), { value: 'empty', label: 'Start empty' }]} />
             </div>
             {effectiveSource === 'git' && (
               <div className="flex flex-col gap-2 sm:flex-row">
@@ -79,8 +83,8 @@ export default function NewTask({ keys }) {
               </div>
             )}
             {effectiveSource === 'git' && caps && !caps.github && <p className="mt-1.5 text-xs text-faint">Public repositories work now. For private ones, <a className="text-brand-ink underline" href="#/settings">add a GitHub token</a>.</p>}
-            {effectiveSource === 'local' && <Input aria-label="Folder" value={path} onChange={(e) => setPath(e.target.value)} placeholder="/Users/me/projects/app" spellCheck={false} />}
-            {effectiveSource === 'local' && <p className="mt-1.5 text-xs text-faint">Your folder is copied. The original is never changed.</p>}
+            {effectiveSource === 'local' && <Input aria-label="Folder" value={path} onChange={(e) => setPath(e.target.value)} placeholder={`${caps?.local_folders[0] || '/path/to'}/my-project`} spellCheck={false} />}
+            {effectiveSource === 'local' && <div className="mt-3"><Toggle checked={inPlace} onChange={setInPlace} label="Edit this folder directly" hint={inPlace ? 'Changes appear in your editor as they are made. Your commits and branches are not touched.' : 'Off: the agent works on a copy and your folder stays as it is.'} /></div>}
           </div>
 
           <ModelChoice llm={llm} keyId={keyId} setKeyId={(k) => { setKeyId(k); setModel(''); }} model={chosen} setModel={setModel} />
@@ -88,23 +92,37 @@ export default function NewTask({ keys }) {
           <details className="group">
             <summary className="flex cursor-pointer list-none items-center gap-1.5 text-sm font-medium"><ChevronDown size={16} className="-rotate-90 transition-transform group-open:rotate-0" aria-hidden />More options</summary>
             <div className="mt-4 space-y-4 pl-5">
-              {caps?.jira
-                ? <Field label="Jira ticket" hint="Its title, description and acceptance criteria are added to the task"><Input value={ticket} onChange={(e) => setTicket(e.target.value)} placeholder="PROJ-123" /></Field>
-                : <p className="text-sm text-soft">To start from a Jira ticket, <a className="text-brand-ink underline" href="#/settings">connect Jira</a>.</p>}
+              <Field label="Start from a ticket" hint={caps?.jira ? 'A GitHub issue or a Jira ticket. Its text is added to the task.' : <>A GitHub issue. To use Jira tickets, <a className="text-brand-ink underline" href="#/settings">connect Jira</a>.</>}>
+                <Input value={ticket} onChange={(e) => setTicket(e.target.value)} placeholder={caps?.jira ? 'owner/name#12 or PROJ-123' : 'owner/name#12'} spellCheck={false} /></Field>
               <Toggle checked={requirements} onChange={setRequirements} label="List requirements first" hint="Turns a long ticket into numbered requirements the agent must meet. One extra model call." />
-              <Toggle checked={ask} onChange={setAsk} label="Ask me before running commands" hint={caps ? sandboxText(caps) : ''} />
+              <Field label="Ask me first" hint={caps ? sandboxText(caps) : ''}>
+                <Select value={permission} onChange={(e) => setPermission(e.target.value)}>
+                  <option value="auto">Never, work on its own</option><option value="edits">Before running commands</option><option value="ask">Before every edit and command</option>
+                </Select></Field>
             </div>
           </details>
         </div>
+        <p className="mt-10 border-t border-line pt-4 text-sm text-soft">New here? <DemoButton /> It fixes two bugs in a small project and needs no key.</p>
       </form>
     </main>
+  );
+}
+
+export function DemoButton() {
+  const [busy, setBusy] = useState(false);
+  const toast = useToast();
+  return (
+    <button type="button" disabled={busy} className="inline-flex items-center gap-1 text-brand-ink underline disabled:opacity-50" onClick={async () => {
+      setBusy(true);
+      try { go(`run/${(await api.startRun({ source: { type: 'demo' } })).id}`); } catch (e) { toast(e.message, 'error'); setBusy(false); }
+    }}><Play size={14} aria-hidden />Watch the demo.</button>
   );
 }
 
 function sandboxText(caps) {
   if (caps.sandbox === 'off') return 'This server has no sandbox, so commands are turned off and results cannot be tested.';
   if (caps.sandbox === 'none') return 'This server runs commands without a sandbox, so it always asks.';
-  return `Commands run in a sandbox ${caps.network ? 'with' : 'without'} network access either way.`;
+  return `Commands always run in a sandbox. ${{ on: 'It has network access.', ask: 'If one needs the network, for example to install packages, you are asked.', off: 'It has no network access.' }[caps.network]}`;
 }
 
 function ModelChoice({ llm, keyId, setKeyId, model, setModel }) {

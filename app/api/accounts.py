@@ -15,6 +15,7 @@ from app.config import get_settings
 from app.db import credentials, engine, new_id, now_ms, users
 from app.llm.catalog import PROVIDERS, check_endpoint, public_catalog
 from app.llm.client import LLMClient, LLMError
+from app.services.jira_service import auth_for
 from app.security import (COOKIE, SESSION_DAYS, RateLimiter, create_session, current_user, dummy_hash, encrypt, end_session,
                           hash_password, verify_password)
 
@@ -149,16 +150,16 @@ async def add_key(body: NewKey, user: Dict[str, str] = Depends(current_user)):
     elif body.kind == "github":
         if not secret:
             raise HTTPException(status_code=422, detail="Paste a GitHub token")
-        login = await _probe("https://api.github.com/user", {"Authorization": f"Bearer {secret}"}, "GitHub")
+        login = await _probe("https://api.github.com/user", "GitHub", auth_for("", secret))
         provider, label = "github", body.label.strip() or f"GitHub ({login.get('login', 'connected')})"
     else:
         try:
             base_url = check_endpoint(body.base_url)
         except ValueError as e:
             raise HTTPException(status_code=422, detail=str(e))
-        if not (secret and body.email):
-            raise HTTPException(status_code=422, detail="Jira needs your account email and an API token")
-        await _probe(f"{base_url}/rest/api/2/myself", {}, "Jira", auth=(body.email, secret))
+        if not secret or ("atlassian.net" in base_url and not body.email):
+            raise HTTPException(status_code=422, detail="Jira needs an API token, and your account email on atlassian.net")
+        await _probe(f"{base_url}/rest/api/2/myself", "Jira", auth_for(body.email, secret))
         provider, label, meta = "jira", body.label.strip() or "Jira", {"email": body.email}
     row = {"id": new_id(), "user_id": user["id"], "kind": body.kind, "provider": provider, "label": label, "base_url": base_url,
            "secret_enc": encrypt(secret), "hint": f"...{secret[-4:]}" if len(secret) >= 12 else "", "meta": meta, "created_at": now_ms()}
@@ -180,10 +181,10 @@ async def _models(client: LLMClient, tolerate_missing: bool = False):
         await client.close()
 
 
-async def _probe(url: str, headers: dict, name: str, auth=None) -> dict:
+async def _probe(url: str, name: str, sign_in: dict) -> dict:
     try:
-        async with httpx.AsyncClient(timeout=15, follow_redirects=False) as c:
-            r = await c.get(url, headers={"User-Agent": "ai-sdlc-agent", **headers}, auth=auth)
+        async with httpx.AsyncClient(timeout=15, follow_redirects=False, **sign_in) as c:
+            r = await c.get(url, headers={"User-Agent": "ai-sdlc-agent"})
     except httpx.HTTPError:
         raise HTTPException(status_code=422, detail=f"Could not reach {name}")
     if r.status_code in (401, 403):
