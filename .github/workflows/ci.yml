@@ -8,6 +8,7 @@ permissions:
 jobs:
   backend:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     strategy:
       matrix:
         python-version: ["3.11", "3.13"]
@@ -17,10 +18,11 @@ jobs:
         with:
           python-version: ${{ matrix.python-version }}
           cache: pip
-      - run: pip install -r requirements.txt
+      # The launcher that the terminal tests start expects .venv.
+      - run: python -m venv .venv && .venv/bin/pip install -r requirements.txt
       # The sandbox needs user namespaces, which Ubuntu restricts by default.
       - run: sudo apt-get update && sudo apt-get install -y bubblewrap && sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
-      - run: python -m pytest -q
+      - run: .venv/bin/python -m pytest -q -n 4
   ui:
     runs-on: ubuntu-latest
     steps:

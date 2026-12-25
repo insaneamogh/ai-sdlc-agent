@@ -16,7 +16,32 @@ body {
   .input {
     @apply w-full bg-zinc-950/80 border border-zinc-700 rounded-lg px-3 py-2.5 text-sm text-zinc-100 placeholder:text-zinc-500 transition-colors hover:border-zinc-600 focus:border-orange-500;
   }
+  .panel { @apply rounded-xl border border-line bg-card; }
+  .prose-md { @apply text-sm leading-relaxed break-words; }
+  .prose-md > * + * { @apply mt-3; }
+  .prose-md h1, .prose-md h2, .prose-md h3 { @apply font-semibold text-ink; }
+  .prose-md h1, .prose-md h2 { @apply text-base; }
+  .prose-md ul { @apply list-disc pl-5; }
+  .prose-md ol { @apply list-decimal pl-5; }
+  .prose-md li + li { @apply mt-1; }
+  .prose-md code { @apply rounded bg-sunk px-1 py-0.5 font-mono text-[0.85em]; }
+  .prose-md pre { @apply overflow-x-auto rounded-lg bg-sunk p-3 text-xs; }
+  .prose-md pre code { @apply bg-transparent p-0; }
+  .prose-md a { @apply text-brand-ink underline; }
+  .prose-md table { @apply block overflow-x-auto text-left; }
+  .prose-md th, .prose-md td { @apply border border-line px-2 py-1; }
   .link { @apply text-orange-400 hover:text-orange-300 underline underline-offset-2; }
+}
+
+/* The timeline follows its own width, not the window's: opening the details panel can halve it. */
+.timeline { container-type: inline-size; }
+.timeline-row { display: grid; grid-template-columns: minmax(0, 1fr) 5rem; align-items: center; gap: 0.75rem; }
+.timeline-bar { display: none; }
+.timeline-stats { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1px; }
+@container (min-width: 560px) {
+  .timeline-row { grid-template-columns: minmax(0, 2fr) minmax(0, 3fr) 5rem; }
+  .timeline-bar { display: block; }
+  .timeline-stats { grid-template-columns: repeat(4, minmax(0, 1fr)); }
 }
 
 @media (prefers-reduced-motion: reduce) {

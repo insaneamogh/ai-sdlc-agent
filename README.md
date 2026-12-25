@@ -1,7 +1,9 @@
 # AI SDLC Agent
 
-A coding agent harness for any model. Paste one link and press start:
+A coding agent for your terminal and your browser, on your own model key. Three ways to work with it:
 
+- **A conversation.** Say what you want, in the terminal or the browser. The agent reads your code, edits it, runs the
+  tests, and keeps going as you talk to it. Approve each step or let it work alone; undo any request.
 - **A ticket** from Jira, ClickUp or GitHub, or a task in your own words. The agent explores your repository, writes the
   code and the tests, runs them, repairs what fails, and hands you a diff or a draft pull request.
 - **A pull request.** The agent runs the checks, looks for what will go wrong, tries to refute its own findings, and
@@ -18,6 +20,7 @@ A change ends with a verdict you can rely on:
 | **unverified** | Something could not be checked. The run says what and why |
 | **failed** | A check failed and the repair attempts did not fix it. It cannot be published |
 
+![A coding session](docs/screenshots/05-session.jpg)
 ![Start a run](docs/screenshots/01-landing-page.png)
 ![A reviewed pull request](docs/screenshots/04-review.png)
 ![A verified run](docs/screenshots/02-verified-run.png)
@@ -25,19 +28,20 @@ A change ends with a verdict you can rely on:
 
 ## Quick start
 
-You need Python 3.11+ and Node 20.19+. Tests run in a sandbox, so also set up one of these:
-
-- **macOS, or any system with Docker:** run `make sandbox` once, after `make install`. It builds the image tests run in.
-- **Linux:** `apt install bubblewrap`.
+You need git, Python 3.11+ and Node 20.19+. Commands and tests run in a sandbox. macOS has one built in; on Linux, run
+`apt install bubblewrap`. Anywhere else, use Docker: run `make sandbox` once after `make install`.
 
 ```bash
 git clone https://github.com/insaneamogh/ai-sdlc-agent.git
 cd ai-sdlc-agent
-make install
-make dev
+make install link
+sdlc demo             # no key needed: the model's replies are scripted, the edits and tests are real
 ```
 
-Open http://localhost:5000 and create an account. The first account becomes the owner of the server. Then:
+Then go to any project and type `sdlc`. The first start asks for a key from any provider, or uses Ollama.
+
+For the browser, run `sdlc web` in the folder that holds your projects and create an account. The first account becomes
+the owner of the server, and takes over the keys and sessions of the terminal. Then:
 
 1. Paste a key and choose a model.
 2. In **Settings**, connect GitHub, and Jira or ClickUp if you use them. Your open tickets and the pull requests waiting
@@ -50,6 +54,7 @@ is real: the first version of the code has a bug, the generated tests catch it, 
 Other ways to run it:
 
 ```bash
+make dev              # for working on this project: API with reload, UI on http://localhost:5000
 make start            # one process: API and built UI on http://localhost:8001
 docker compose up     # the same, in a container
 ```
@@ -57,7 +62,53 @@ docker compose up     # the same, in a container
 On Windows, use WSL or Docker. A forgotten password is reset on the server with
 `python -m app.accounts reset-password EMAIL`.
 
-## How it works
+## Coding sessions
+
+```
+› Two tests fail in test_shop.py. Find out why and fix shop.py.
+
+  Explored parse_price cheapest
+  Edited shop.py +1 -1
+    -    return max(prices)
+    +    return min(prices)
+  Ran pytest test_shop.py passed
+
+● Done and checked  pytest test_shop.py passed on the final code
+```
+
+`sdlc` works directly in the current folder. Your commits and branches are never touched. In the browser, the owner can
+open a local folder too, as a copy or directly; everyone can start from a repository or an empty project.
+
+| | |
+|---|---|
+| Type while it works | Add a detail or change direction |
+| `/plan`, `/build` | Plan without changing anything, then carry the plan out |
+| `/undo`, `/diff` | Take back the last request's edits, or see everything that changed |
+| `/permission ask`, `edits`, `auto` | Ask about every edit and command, about commands only, or about neither |
+| `/model`, `/login` | Switch model in the middle of a session, or add a key |
+| `/sessions`, `/resume`, `sdlc -c` | Carry on with earlier work |
+
+For scripts and CI, this uses `ANTHROPIC_API_KEY` from the environment, asks nothing, and refuses whatever would need an
+answer. The exit code is 0 when the result is checked, 2 when it is not verified and 1 when it failed. `--events` prints
+every step as a line of JSON.
+
+```bash
+sdlc -p --json --provider anthropic --model claude-opus-5-6 "Fix the failing test"
+```
+
+What keeps it honest:
+
+- **Done means checked.** The agent is sent back until a test or build has passed on exactly the final code. If it cannot
+  show that, the result says **not verified** and why.
+- **Tests are not the way out.** If it changed what an existing test expects, it is told to fix the code instead, and you
+  are warned if the change stays.
+- **Edits are checked at once** for new syntax and type errors, and the model sees the lines as they are afterwards.
+- **Network is yours to give.** Commands have none unless you allow it for that command, for example to install packages.
+- **Helpers.** Wide questions go to helper agents that read in their own context.
+- **Smaller models get help:** a text format when they cannot call tools, rescue of tool calls written as prose, and edits
+  that match despite wrong indentation.
+
+## Tickets and reviews
 
 ```mermaid
 graph TD
@@ -116,6 +167,8 @@ the ticket, then calls tools on a private copy until it is done:
 
 | Folder | Contents |
 |---|---|
+| `sdlc`, `app/cli.py` | The terminal app |
+| `app/coding` | Coding sessions: agent loop, tools, workspace and undo, sandbox, traces, session manager |
 | `app/agents` | Prompts, the model-backed steps, and the tools |
 | `app/codegraph` | Parsing, the symbol graph, the language server client |
 | `app/llm` | Provider catalog, both wire formats, the agent loop, the MCP client, the demo |
@@ -135,7 +188,10 @@ People connect their own model, GitHub, Jira, ClickUp and MCP servers in **Setti
 | `COOKIE_SECURE` | `false` | Set to `true` behind HTTPS |
 | `APP_SECRET_KEY` | created in `DATA_DIR` | Encrypts stored keys. Losing or changing it means connecting again |
 | `RUN_GENERATED_TESTS` | `auto` | `auto`: only in a sandbox. `true`: without one too, for the owner. `false`: never |
-| `SANDBOX` | `auto` | `bubblewrap` or `docker`; `auto` prefers bubblewrap |
+| `SANDBOX` | `auto` | `bubblewrap`, `seatbelt` (macOS) or `docker`; `auto` takes the first that works |
+| `SANDBOX_NETWORK` | | Network for commands in sessions: `off`, `ask` or `on`. By default the owner is asked and others get none |
+| `WORKSPACE_ALLOWED_ROOTS` | | Folders the owner may open from the browser. `sdlc web` sets it |
+| `OTEL_EXPORTER_OTLP_ENDPOINT` | | Sends traces of sessions to a collector: structure and token counts only |
 | `INSTALL_DEPENDENCIES` | `true` | Install what a repository declares before running its tests |
 | `MAX_RUN_TOKENS` | `5000000` | Stops a run that uses more |
 | `OPENAI_*`, `GITHUB_TOKEN`, `JIRA_*`, `CLICKUP_TOKEN` | | Credentials for the owner, instead of the Settings page |
@@ -145,7 +201,10 @@ People connect their own model, GitHub, Jira, ClickUp and MCP servers in **Setti
 - **Keys** are encrypted at rest, sent only to their provider, and never returned by the API or written to a trace.
   Whoever can read both the database and the secret key on the server can decrypt them.
 - **The first account is the owner.** Create it before others can reach the server. Only the owner can use the
-  credentials in `.env`, run tests without a sandbox, or connect servers on a private network.
+  credentials in `.env`, run tests without a sandbox, open folders of this machine, give commands network access, or connect
+  servers on a private network. Whoever has a shell on the machine is the owner in the terminal.
+- **Commands of a session** can write only to the project, and cannot read the rest of your home folder, change the
+  project's `.git` or see the app's environment. `.env` files and private keys are never shown to the model.
 - **Tests are untrusted code.** In the sandbox they have no network and cannot see the app's files. With
   `RUN_GENERATED_TESTS=true` and no sandbox they have the app's user, files and network, so use that only with
   repositories and tickets you trust. When the app itself runs in Docker it has no sandbox, so this applies there too.
@@ -155,7 +214,7 @@ People connect their own model, GitHub, Jira, ClickUp and MCP servers in **Setti
   network: custom server addresses are checked before each use, but DNS answers can change right after.
 - Pull requests are opened only when a person clicks the button, always as drafts, on a new branch. Reviews are posted the
   same way, and never approve or block.
-- **Connector tools run without asking you.** Agents read tickets and code that others wrote, which can try to misuse them.
+- **Connector tools run without asking you** in ticket runs, and in sessions set to `auto`. Agents read tickets and code that others wrote, which can try to misuse them.
   Tools the server marks as read-only are preselected; add others only if you would let a stranger trigger them. Code
   excerpts can end up in the questions an agent asks a connector.
 - Files that look like secrets (`.env`, private keys) are never sent to the model. Common kinds of keys inside other files
@@ -169,6 +228,11 @@ Interactive docs are at http://localhost:8001/docs. Requests need the session co
 |---|---|
 | `POST /api/v1/auth/signup`, `/auth/login`, `/auth/logout` | Accounts |
 | `POST /api/v1/providers/{id}/models`, `PUT /api/v1/providers/{id}` | Check a key, connect a model |
+| `POST /api/v1/sessions` | Start a coding session: `task`, `source`, `mode`, `permission` |
+| `GET /api/v1/sessions/{id}/events` | Follow it live (server-sent events), resumable with `after` |
+| `POST /api/v1/sessions/{id}/messages`, `/undo`, `/cancel` | Steer it, take back its latest edits, stop it |
+| `GET /api/v1/sessions/{id}/diff`, `/trace`, `/graph` | Results |
+| `POST /api/v1/sessions/{id}/pull-request` | Push a branch and open a draft pull request |
 | `POST /api/v1/runs` | Start a run and return at once |
 | `POST /api/v1/resolve` | What a link, id or text refers to |
 | `GET /api/v1/work` | Your open tickets and pull requests |
@@ -214,7 +278,8 @@ OpenAI, Anthropic, GitHub, ClickUp and MCP servers.
 - Links between symbols come from names and imports, not from a compiler. Uncertain ones are marked as likely.
 - Repositories over 100 MB compressed are refused, and reviews of more than 400 changed files.
 - MCP servers that only allow a browser sign-in (OAuth), or that run as a local program, cannot be connected.
-- One server process. Runs are not shared between several.
+- One server process. Runs are not shared between several. Terminals can work next to it; the browser shows their sessions
+  live, but only the terminal can stop them.
 
 ## License
 

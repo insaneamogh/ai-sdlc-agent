@@ -1,0 +1,139 @@
+import React, { useEffect, useState } from 'react';
+import { ArrowRight, ChevronDown, Play } from 'lucide-react';
+import { listModels, listRepositories } from '../api';
+import api from './api';
+import { ago, Button, ErrorNote, Field, Input, Segmented, Select, Status, Toggle } from './ui';
+
+const saved = (() => { try { return JSON.parse(localStorage.getItem('last-session')) || {}; } catch { return {}; } })();
+
+export default function Start({ user, onOpen }) {
+  const connected = Object.entries(user.providers);
+  const [caps, setCaps] = useState(null);
+  const [recent, setRecent] = useState(null);
+  const [repositories, setRepositories] = useState([]);
+  const [task, setTask] = useState('');
+  const [source, setSource] = useState(saved.source || '');
+  const [url, setUrl] = useState(saved.url || '');
+  const [ref, setRef] = useState('');
+  const [path, setPath] = useState(saved.path || '');
+  const [inPlace, setInPlace] = useState(!!saved.inPlace);
+  const [mode, setMode] = useState('build');
+  const [permission, setPermission] = useState(saved.permission || 'auto');
+  const [provider, setProvider] = useState(user.default_provider);
+  const [model, setModel] = useState('');
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    api.capabilities().then(setCaps).catch((e) => setError(e.message));
+    api.recent().then(setRecent).catch(() => setRecent([]));
+    if (user.github) listRepositories().then(setRepositories).catch(() => {});
+  }, []);
+
+  const local = !!caps?.local_folders.length;
+  const where = !source ? (local ? 'local' : 'git') : source === 'local' && caps && !local ? 'git' : source;
+  const direct = where === 'local' && inPlace;
+  const chosen = model || user.providers[provider]?.model || '';
+  const ready = task.trim() && connected.length > 0 && (where === 'git' ? url.trim() : where === 'local' ? path.trim() : true);
+
+  const start = async (body) => {
+    setBusy(true);
+    setError('');
+    try { onOpen((await api.start(body)).id); } catch (e) { setError(e.message); setBusy(false); }
+  };
+  const submit = (e) => {
+    e?.preventDefault();
+    localStorage.setItem('last-session', JSON.stringify({ source: where, url, path, permission, inPlace }));
+    start({ task, mode, permission, provider, model: chosen, source: { type: where, url: url.trim(), ref: ref.trim(), path: path.trim(), in_place: direct } });
+  };
+  const demo = () => start({ source: { type: 'demo' } });
+
+  return (
+    <div className="grid items-start gap-8 lg:grid-cols-[minmax(0,1fr)_20rem]">
+      <form onSubmit={submit} className="min-w-0 space-y-6">
+        <div>
+          <h1 className="text-3xl font-bold tracking-tight sm:text-4xl">What should we build?</h1>
+          <p className="mt-3 max-w-xl text-soft">{direct ? 'The agent edits your folder directly and runs the tests. You can undo each request.' : 'The agent writes the code in its own copy, runs the tests and shows you the diff. Keep talking to it until it is right.'}</p>
+        </div>
+
+        {!connected.length && (
+          <div className="panel flex flex-wrap items-center justify-between gap-4 border-brand/50 p-5">
+            <p className="min-w-0 flex-1 basis-60 text-sm">Connect a model with your own key, or watch the agent fix two bugs in a sample project first.</p>
+            <div className="flex gap-2"><Button icon={Play} busy={busy} onClick={demo}>Run the demo</Button><a href="#/welcome" className="inline-flex items-center rounded-lg bg-brand px-3 py-2 text-sm font-medium text-on-brand hover:opacity-90">Connect a model</a></div>
+          </div>)}
+
+        <div className="panel focus-within:border-brand">
+          <textarea aria-label="Task" value={task} onChange={(e) => setTask(e.target.value)} rows={5} autoFocus
+            onKeyDown={(e) => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey) && ready && !busy) submit(); }}
+            placeholder={mode === 'plan' ? 'Describe the change you want a plan for' : 'Describe a feature, a bug or a question about the code'}
+            className="block w-full resize-y rounded-t-xl bg-transparent px-4 py-3 text-base leading-relaxed placeholder:text-faint focus:outline-none" />
+          <div className="flex flex-wrap items-center justify-between gap-3 border-t border-line p-3">
+            <Segmented label="Mode" value={mode} onChange={setMode} options={[{ value: 'build', label: 'Build' }, { value: 'plan', label: 'Plan first' }]} />
+            <Button kind="primary" type="submit" busy={busy} disabled={!ready}>{mode === 'plan' ? 'Make a plan' : 'Start'} {!busy && <ArrowRight size={16} aria-hidden />}</Button>
+          </div>
+        </div>
+        <ErrorNote>{error}</ErrorNote>
+
+        <div>
+          <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+            <span className="text-sm font-medium">Code</span>
+            <Segmented label="Where the code is" value={where} onChange={setSource} options={[
+              ...(local ? [{ value: 'local', label: 'Local folder' }] : []), { value: 'git', label: 'Repository' }, { value: 'empty', label: 'New project' }]} />
+          </div>
+          {where === 'git' && (
+            <div className="flex flex-col gap-2 sm:flex-row">
+              <Input aria-label="Repository" list="code-repositories" value={url} onChange={(e) => setUrl(e.target.value)} placeholder="owner/name or an address" spellCheck={false} className="sm:flex-[2]" />
+              <Input aria-label="Branch" value={ref} onChange={(e) => setRef(e.target.value)} placeholder="Default branch" spellCheck={false} className="sm:flex-1" />
+              <datalist id="code-repositories">{repositories.map((name) => <option key={name} value={name} />)}</datalist>
+            </div>)}
+          {where === 'git' && !user.github && <p className="mt-1.5 text-xs text-faint">Public repositories work now. For private ones, <a className="link" href="#/settings">connect GitHub</a>.</p>}
+          {where === 'local' && <Input aria-label="Folder" value={path} onChange={(e) => setPath(e.target.value)} placeholder={`${caps?.local_folders[0] || '/path/to'}/my-project`} spellCheck={false} />}
+          {where === 'local' && <div className="mt-3"><Toggle checked={inPlace} onChange={setInPlace} label="Edit this folder directly" hint={inPlace ? 'Changes appear in your editor as they are made. Your commits and branches are not touched.' : 'Off: the agent works on a copy and your folder stays as it is.'} /></div>}
+        </div>
+
+        <div className="grid gap-4 sm:grid-cols-2">
+          <Field label="Ask me first" hint={caps ? sandboxText(caps) : ''}>
+            <Select value={permission} onChange={(e) => setPermission(e.target.value)}>
+              <option value="auto">Never, work on its own</option><option value="edits">Before running commands</option><option value="ask">Before every edit and command</option>
+            </Select></Field>
+          {connected.length > 0 && <Model connected={connected} provider={provider} setProvider={(p) => { setProvider(p); setModel(''); }} model={chosen} setModel={setModel} />}
+        </div>
+      </form>
+
+      <section className="panel p-5" aria-label="Recent sessions">
+        <h2 className="mb-3 font-semibold">Recent sessions</h2>
+        {recent?.length === 0 && <p className="text-sm text-faint">Your sessions will appear here, also the ones you start in the terminal with <code className="font-mono text-xs">sdlc</code>.</p>}
+        <ul className="-mx-2 max-h-[28rem] space-y-1 overflow-auto">
+          {recent?.map((s) => (
+            <li key={s.id}><a href={`#/sessions/${s.id}`} className="block rounded-lg px-2 py-2 hover:bg-sunk">
+              <span className="line-clamp-2 text-sm leading-snug">{s.title}</span>
+              <span className="mt-1 flex items-center justify-between text-xs text-faint"><Status run={s} /><span>{ago(s.created_at)}</span></span></a></li>))}
+        </ul>
+        {connected.length > 0 && <p className="mt-3 border-t border-line pt-3 text-xs text-faint"><button type="button" className="link" disabled={busy} onClick={demo}>Run the demo</button> on a sample project</p>}
+      </section>
+    </div>
+  );
+}
+
+function sandboxText(caps) {
+  if (caps.sandbox === 'off') return 'There is no sandbox here, so commands are turned off and results cannot be tested.';
+  if (caps.sandbox === 'none') return 'Commands run without a sandbox here, so each one is asked for.';
+  return `Commands run in a sandbox. ${{ on: 'It has network access.', ask: 'If one needs the network, for example to install packages, you are asked.', off: 'It has no network access.' }[caps.network]}`;
+}
+
+function Model({ connected, provider, setProvider, model, setModel }) {
+  const [models, setModels] = useState([]);
+  const [open, setOpen] = useState(false);
+  useEffect(() => {
+    setModels([]);
+    if (open && provider !== 'server') listModels(provider, {}).then((r) => setModels(r.models)).catch(() => {});
+  }, [open, provider]);
+  return (
+    <div>
+      <Field label="Model"><Select value={provider} onChange={(e) => setProvider(e.target.value)}>{connected.map(([id, p]) => <option key={id} value={id}>{p.name}: {p.model}</option>)}</Select></Field>
+      {open
+        ? <><Input aria-label="Model name" className="mt-2 font-mono" list="models" value={model} onChange={(e) => setModel(e.target.value)} spellCheck={false} /><datalist id="models">{models.map((m) => <option key={m} value={m} />)}</datalist></>
+        : <button type="button" className="mt-1.5 inline-flex items-center gap-1 text-xs text-soft hover:text-ink" onClick={() => setOpen(true)}><ChevronDown size={13} aria-hidden />Use another model of this provider</button>}
+    </div>
+  );
+}

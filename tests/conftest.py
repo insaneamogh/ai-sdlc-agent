@@ -10,6 +10,7 @@ from fastapi.testclient import TestClient
 
 from app.config import Settings, get_settings
 from app.main import app
+from tests.streaming import FakeProvider
 
 SHA = "a" * 40
 REPO_FILES = {
@@ -165,3 +166,58 @@ def github_server(monkeypatch):
     monkeypatch.setenv("NO_PROXY", "127.0.0.1")
     yield server
     server.stop()
+
+
+# ---- coding sessions ---------------------------------------------------------
+
+
+@pytest.fixture
+def provider():
+    p = FakeProvider()
+    yield p
+    p.server.shutdown()
+
+
+@pytest.fixture
+def quick(request, monkeypatch):
+    """Starting a language server takes about a second of CPU, so only tests marked `lsp` do it."""
+    from app.coding import demo, lsp
+
+    monkeypatch.setattr(demo, "PACE", 0)
+    if "lsp" not in request.keywords:
+        monkeypatch.setattr(lsp, "_find", lambda server: None)
+
+
+@pytest.fixture
+def coder(provider, tmp_path, monkeypatch, quick):
+    """The owner, signed in, with a connected model and folders to work in."""
+    monkeypatch.setenv("SANDBOX", "auto")
+    monkeypatch.setenv("WORKSPACE_ALLOWED_ROOTS", str(tmp_path))
+    get_settings.cache_clear()
+    with signed_in() as c:
+        body = {"base_url": provider.url + "/v1", "api_key": provider.key, "model": "fake-coder"}
+        r = c.put("/api/v1/providers/custom", json=body)
+        assert r.status_code == 200, r.text
+        yield c
+
+
+@pytest.fixture
+def stranger(coder):
+    """Someone else on the same server."""
+    c = TestClient(app)
+    c.portal = coder.portal  # sessions live on the event loop of the started app
+    assert c.post("/api/v1/auth/signup", json={**LOGIN, "email": "bob@example.com"}).status_code == 201
+    return c
+
+
+@pytest.fixture
+def project(tmp_path):
+    """A small package with a bug and a failing test."""
+    root = tmp_path / "proj"
+    root.mkdir()
+    (root / "calc.py").write_text(
+        'def add(a: int, b: int) -> int:\n    """Add two numbers."""\n    return a - b\n\n\n'
+        "def total(items: list[int]) -> int:\n    out = 0\n    for i in items:\n        out = add(out, i)\n    return out\n"
+    )
+    (root / "test_calc.py").write_text("from calc import total\n\n\ndef test_total():\n    assert total([1, 2]) == 3\n")
+    return str(root)

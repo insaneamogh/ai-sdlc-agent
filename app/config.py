@@ -53,13 +53,27 @@ class Settings(BaseSettings):
     # machine when there is no sandbox (owner only). false: never.
     run_generated_tests: str = Field("auto", pattern="^(auto|true|false)$")
     test_timeout_seconds: int = 60
-    # auto: bubblewrap if it works here, else Docker if `make sandbox` was run.
-    sandbox: str = Field("auto", pattern="^(auto|bubblewrap|docker)$")
+    # auto: bubblewrap on Linux, seatbelt on macOS, else Docker if `make sandbox` was run.
+    sandbox: str = Field("auto", pattern="^(auto|bubblewrap|seatbelt|docker)$")
     sandbox_image: str = "ai-sdlc-sandbox"
     # Install the packages a repository declares before running its tests.
     install_dependencies: bool = True
     install_timeout_seconds: int = 600
     max_repair_attempts: int = 2
+
+    # Coding sessions (the terminal app and "Code" in the browser)
+    # Folders the owner may open from the browser, comma-separated. `sdlc web` sets this.
+    workspace_allowed_roots: str = ""
+    git_allowed_hosts: str = "github.com,gitlab.com,bitbucket.org"
+    # off, ask (each command that needs the network is asked for) or on. Empty: ask for the owner, off for others.
+    sandbox_network: str = Field("", pattern="^(|off|ask|on)$")
+    command_timeout_seconds: int = 180
+    max_session_steps: int = 80
+    workspace_retention_days: int = 14
+
+    # Send traces of coding sessions to a collector: structure and token counts, never code or prompts.
+    otel_exporter_otlp_endpoint: str = ""
+    otel_exporter_otlp_headers: str = ""
 
     # Lets a user turn a finished run into a draft pull request.
     enable_pr_creation: bool = False
@@ -68,7 +82,7 @@ class Settings(BaseSettings):
     debug: bool = False
     log_level: str = "INFO"
     api_title: str = "AI SDLC Agent"
-    api_version: str = "2.2.0"
+    api_version: str = "3.0.0"
     cors_origins: str = "http://localhost:5000,http://127.0.0.1:5000"
 
     # Set per user, never from the environment (see Accounts.settings_for).

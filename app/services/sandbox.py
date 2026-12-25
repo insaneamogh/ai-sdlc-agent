@@ -2,6 +2,7 @@
 
 - bubblewrap (Linux): a command sees only system libraries, this Python environment and its
   own workspace. It has no network and no view of other processes or the app's data.
+- seatbelt (macOS): the same limits on files and network, set by the system for this command.
 - docker (any system): the same in a throwaway container, with memory and process limits.
 - host: directly on this machine. Only for the owner, with RUN_GENERATED_TESTS=true.
 
@@ -20,7 +21,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
-from app.config import Settings, get_settings
+from app.config import PROJECT_ROOT, Settings, get_settings
 
 MAX_OUTPUT_CHARS = 8_000
 WORK, ENV = "/work", "/env"  # inside a container
@@ -52,6 +53,58 @@ def _bubblewrap(command: List[str], cwd: Path, writable: bool, folders: Folders)
     if "node" in folders:
         wrapped += ["--ro-bind", str(folders["node"] / "node_modules"), str(cwd / "node_modules")]
     return [*wrapped, "--chdir", str(cwd), "--", *command]
+
+
+def seatbelt(command: List[str], rules: List[Tuple[str, str]], network: bool = False) -> List[str]:
+    """Wrap `command` for macOS. Rules are (hide | read | write | freeze, folder); a later one wins over an earlier one."""
+
+    def quoted(path: str) -> str:
+        return '"' + os.path.realpath(path).replace("\\", "\\\\").replace('"', '\\"') + '"'
+
+    kinds = {
+        "hide": "deny file-read* file-write*",
+        "read": "allow file-read*",
+        "write": "allow file-read* file-write*",
+        "freeze": "deny file-write*",
+    }
+    profile = ["(version 1)", "(allow default)", "(deny file-write*)"]
+    profile += [f"({kinds[kind]} (subpath {quoted(path)}))" for kind, path in rules]
+    devices = " ".join(f'(literal "/dev/{name}")' for name in ("null", "tty", "stdout", "stderr"))
+    profile += ["(allow file-read-metadata)", f"(allow file-write* {devices})"]
+    # Without these a command could ask launchd, Finder or the keychain to act for it outside the sandbox.
+    profile += ["(deny mach-lookup)", "(deny job-creation)", "(deny appleevent-send)", "(deny signal)"]
+    profile += ["(allow signal (target same-sandbox))"]
+    services = ["com.apple.system.opendirectoryd.libinfo", "com.apple.system.logger"]
+    services += ["com.apple.system.notification_center"]
+    if network:  # certificate checks go through a system service
+        services += ["com.apple.trustd", "com.apple.trustd.agent", "com.apple.SystemConfiguration.configd"]
+        services += ["com.apple.dnssd.service"]
+    else:
+        profile.append("(deny network*)")
+    profile.append("(allow mach-lookup " + " ".join(f'(global-name "{name}")' for name in services) + ")")
+    return ["/usr/bin/sandbox-exec", "-p", "\n".join(profile), *command]
+
+
+@lru_cache
+def seatbelt_available() -> bool:
+    if sys.platform != "darwin" or not os.path.exists("/usr/bin/sandbox-exec"):
+        return False
+    try:
+        return subprocess.run(seatbelt(["/usr/bin/true"], []), capture_output=True, timeout=10).returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+
+
+def _seatbelt(command: List[str], cwd: Path, writable: bool, folders: Folders, scratch: str) -> List[str]:
+    hidden = [str(Path.home()), str(PROJECT_ROOT), str(Path(get_settings().data_dir).resolve()), tempfile.gettempdir()]
+    readable = [sys.prefix, sys.base_prefix, os.path.realpath(sys.base_prefix), *map(str, folders.values())]
+    for tool in ("node", command[0]):
+        found = shutil.which(tool)
+        if found:
+            folder = Path(found).resolve().parent
+            readable.append(str(folder.parent if folder.name == "bin" else folder))
+    rules = [("hide", p) for p in hidden] + [("read", p) for p in readable if p not in ("/", *hidden)]
+    return seatbelt(command, [*rules, ("write" if writable else "read", str(cwd)), ("write", scratch)])
 
 
 def _docker(command: List[str], cwd: Path, writable: bool, folders: Folders, name: str, network: bool) -> List[str]:
@@ -141,9 +194,11 @@ def execution_mode(settings: Settings) -> str:
     """How unreviewed code may run for this user: sandbox (bubblewrap), docker, host or off."""
     if settings.run_generated_tests == "false":
         return "off"
-    if settings.sandbox != "docker" and available():
+    if settings.sandbox in ("auto", "bubblewrap") and available():
         return "sandbox"
-    if settings.sandbox != "bubblewrap" and docker_available(settings.sandbox_image):
+    if settings.sandbox in ("auto", "seatbelt") and seatbelt_available():
+        return "sandbox"
+    if settings.sandbox in ("auto", "docker") and docker_available(settings.sandbox_image):
         return "docker"
     return "host" if settings.run_generated_tests == "true" and settings.is_owner else "off"
 
@@ -152,7 +207,7 @@ def why_off(settings: Settings) -> str:
     if settings.run_generated_tests == "false":
         return "running code is turned off (RUN_GENERATED_TESTS=false)"
     if settings.is_owner:
-        return "there is no sandbox here. Run `make sandbox` with Docker running, or install bubblewrap on Linux"
+        return "there is no sandbox here. Install bubblewrap on Linux, or run `make sandbox` with Docker running"
     return "this server has no sandbox to run code in"
 
 
@@ -178,17 +233,25 @@ def start(
         process = subprocess.Popen(_docker(command, cwd, writable, folders, name, False), **streams, **options)
         process.container = name  # type: ignore[attr-defined]
         return process
-    if mode == "sandbox":
+    scratch = tempfile.mkdtemp(prefix="sdlc-home-") if mode == "sandbox" and sys.platform == "darwin" else None
+    if mode == "sandbox" and not scratch:
         command = _bubblewrap(command, cwd, writable, folders)
     elif "node" in folders and not os.path.lexists(cwd / "node_modules"):
         (cwd / "node_modules").symlink_to(folders["node"] / "node_modules")
     variables = _variables(str(cwd), {kind: str(folder) for kind, folder in folders.items()})
     variables["PATH"] = os.pathsep.join([str(Path(sys.executable).parent), os.environ.get("PATH", "/usr/bin:/bin")])
+    if scratch:
+        command = _seatbelt(command, cwd, writable, folders, scratch)
+        variables.update(HOME=scratch, TMPDIR=scratch, GOCACHE=f"{scratch}/go-build", GOPATH=f"{scratch}/go")
+        if "go" not in folders:
+            variables["GOMODCACHE"] = f"{scratch}/go/modules"
     if mode == "host":
         variables.update(HOME=str(cwd), GOCACHE=str(cwd / ".sdlc-go-build"))
     if os.name == "posix":
         options["preexec_fn"] = _limits
-    return subprocess.Popen(command, cwd=cwd, env=variables, **streams, **options)
+    process = subprocess.Popen(command, cwd=cwd, env=variables, **streams, **options)
+    process.scratch = scratch  # type: ignore[attr-defined]
+    return process
 
 
 def stop(process: subprocess.Popen) -> None:
@@ -204,6 +267,8 @@ def stop(process: subprocess.Popen) -> None:
     elif process.poll() is None:
         process.kill()
     process.wait()
+    if getattr(process, "scratch", None):
+        shutil.rmtree(process.scratch, ignore_errors=True)
 
 
 def _finish(start_process, timeout: int, max_output: int) -> Tuple[Optional[int], str]:

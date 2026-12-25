@@ -227,6 +227,11 @@ class GitHubService:
         payload = {"title": title, "body": body, "head": branch, "base": base, "draft": True}
         return (await self._write("POST", repo, "/pulls", payload))["html_url"], commit
 
+    async def open_pull(self, repo: str, base: str, branch: str, title: str, body: str) -> str:
+        """A draft pull request for a branch that was pushed already. Returns its URL."""
+        payload = {"title": title, "body": body, "head": branch, "base": base, "draft": True}
+        return (await self._write("POST", repo, "/pulls", payload))["html_url"]
+
     async def update_branch(
         self, repo: str, base_sha: str, branch: str, head: str, message: str, files: List[ResolvedFile]
     ) -> str:

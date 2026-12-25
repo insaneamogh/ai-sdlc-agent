@@ -9,6 +9,10 @@ pydantic-settings==2.7.1
 loguru==0.7.3
 cryptography==51.0.1
 
+# Terminal app
+rich==14.2.0
+prompt_toolkit==3.0.52
+
 # Code graph: one parser per language
 tree-sitter==0.27.0
 tree-sitter-c==0.24.2
@@ -30,3 +34,7 @@ basedpyright==1.40.2
 pytest==8.3.4
 # Reads the dependencies a repository declares
 packaging>=24
+
+# Only for this project's own tests
+pytest-asyncio==0.25.2
+pytest-xdist==3.9.0

@@ -21,6 +21,7 @@ from app.errors import AuthError, ConflictError, NotFoundError, RateLimitedError
 from app.llm.providers import DEMO, PROVIDERS, Connection
 
 MIN_PASSWORD = 10
+LOCAL = "terminal@localhost"  # who works in the terminal before anyone signed up. Nobody can sign in as this.
 MAX_FAILURES, FAILURE_WINDOW = 10, 900
 
 
@@ -99,11 +100,18 @@ class Accounts:
 
     @property
     def is_empty(self) -> bool:
-        return self._one("SELECT 1 FROM users") is None
+        """Nobody has signed up yet."""
+        return self._one("SELECT 1 FROM users WHERE email != ?", LOCAL) is None
 
     def owner_id(self) -> Optional[str]:
         row = self._one("SELECT id FROM users WHERE is_owner = 1")
         return row["id"] if row else None
+
+    def local_user(self) -> dict:
+        """Whoever has a shell here is the owner. Their sessions and keys are the same in the terminal and the browser."""
+        if not self.owner_id():
+            self._run("INSERT OR IGNORE INTO users VALUES (?, ?, '00$00', 1, NULL, ?)", secrets.token_hex(8), LOCAL, time.time())
+        return self.user(self.owner_id())
 
     @staticmethod
     def _check_password(password: str) -> None:
@@ -118,6 +126,8 @@ class Accounts:
         if not self.settings.allow_signup and not self.is_empty:
             raise SDLCError("Sign-up is closed on this server.")
         user_id, hashed = secrets.token_hex(8), hash_password(password)
+        if self._run("UPDATE users SET email = ?, password = ? WHERE email = ?", email, hashed, LOCAL):
+            return self._one("SELECT * FROM users WHERE email = ?", email)  # the first account takes over from the terminal
         try:
             self._run(
                 "INSERT INTO users SELECT ?, ?, ?, NOT EXISTS (SELECT 1 FROM users), NULL, ?",

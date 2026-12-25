@@ -1,9 +1,14 @@
-.PHONY: install dev build start test sandbox
+.PHONY: install link dev build start test sandbox
 
 install:
 	python3 -m venv .venv
 	.venv/bin/pip install -r requirements.txt
 	cd ui && npm ci
+
+# Makes `sdlc` available in every folder
+link:
+	mkdir -p $(HOME)/.local/bin && ln -sf "$(CURDIR)/sdlc" $(HOME)/.local/bin/sdlc
+	@case ":$$PATH:" in *":$(HOME)/.local/bin:"*) ;; *) echo "Add $(HOME)/.local/bin to your PATH" ;; esac
 
 # API on :8001 with reload, UI on http://localhost:5000
 dev:
@@ -20,7 +25,7 @@ start: build
 	.venv/bin/uvicorn app.main:app --port 8001
 
 test:
-	.venv/bin/python -m pytest -q
+	.venv/bin/python -m pytest -q -n 4
 	cd ui && npm run build
 
 # The image that tests run in when bubblewrap is not available, such as on a Mac

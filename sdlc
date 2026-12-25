@@ -1,0 +1,9 @@
+#!/bin/sh
+# Starts the coding agent on the folder you are in. Link this file into your PATH to use it anywhere.
+here=$(dirname "$(readlink -f "$0")")
+if [ ! -x "$here/.venv/bin/python" ]; then
+  echo "Set it up first: cd '$here' && make install" >&2
+  exit 1
+fi
+# -P keeps modules in your project from being imported in place of the agent's own.
+PYTHONPATH="$here" exec "$here/.venv/bin/python" -P -m app.cli "$@"

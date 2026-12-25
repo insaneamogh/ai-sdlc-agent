@@ -10,6 +10,8 @@ from fastapi.staticfiles import StaticFiles
 from app.accounts import Accounts
 from app.api.account import router as account_router
 from app.api.routes import router
+from app.api.sessions import router as sessions_router
+from app.coding.manager import SessionManager
 from app.config import PROJECT_ROOT, get_settings
 from app.errors import SDLCError
 from app.orchestration.runner import RunManager
@@ -23,9 +25,12 @@ async def lifespan(app: FastAPI):
     current = get_settings()
     app.state.accounts = Accounts(current)
     app.state.runs = RunManager(current, app.state.accounts)
+    app.state.sessions = SessionManager(current, app.state.accounts, app.state.runs.cache)
+    app.state.sessions.recover()
     if app.state.accounts.is_empty:
         logger.warning("There are no accounts yet. The first person to sign up becomes the owner of this server.")
     yield
+    await app.state.sessions.shutdown()
     await app.state.runs.shutdown()
     app.state.accounts.close()
 
@@ -34,7 +39,7 @@ settings = get_settings()
 app = FastAPI(
     title=settings.api_title,
     version=settings.api_version,
-    description="Turns a ticket into requirements, code and tests, and verifies the result.",
+    description="A coding agent on your own model key: interactive sessions, tickets to tested changes, and pull request reviews.",
     lifespan=lifespan,
 )
 app.add_middleware(
@@ -64,6 +69,7 @@ async def show_error(request: Request, exc: SDLCError):
 
 app.include_router(account_router, prefix="/api/v1")
 app.include_router(router, prefix="/api/v1")
+app.include_router(sessions_router, prefix="/api/v1")
 
 
 @app.get("/health")
