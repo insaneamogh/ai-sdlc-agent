@@ -2,8 +2,11 @@
 
 import asyncio
 import os
+import shutil
 import signal
+import subprocess
 import sys
+from functools import lru_cache
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
@@ -29,14 +32,26 @@ def network_policy(settings: Settings) -> str:
     return settings.sandbox_network or ("ask" if settings.is_owner else "off")
 
 
+_LOCALE = "en_US.UTF-8" if sys.platform == "darwin" else "C.UTF-8"
+
+
+@lru_cache
+def _runs_tests(path: str) -> bool:
+    python = shutil.which("python", path=path) or shutil.which("python3", path=path)
+    try:
+        return bool(python) and subprocess.run([python, "-c", "import pytest"], capture_output=True, timeout=10).returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+
+
 def clean_env(home: Path, workdir: Optional[Path] = None, own_folder: bool = False) -> Dict[str, str]:
     """No inherited variables: the server's own environment holds its keys. The project's own tools come first on the
-    PATH. In the user's own folder their tools beat ours; elsewhere ours do, so that pytest is always there."""
+    PATH. In the user's own folder their Python beats ours when it can run tests; otherwise ours is there for that."""
     ours, theirs = [str(Path(sys.prefix) / "bin")], [p for p in os.environ.get("PATH", "").split(os.pathsep) if p]
     project = [str(p) for d in (".venv/bin", "venv/bin", "node_modules/.bin") if workdir and (p := Path(workdir) / d).is_dir()]
     path = os.pathsep.join(dict.fromkeys(
-        project + (theirs + ours if own_folder else ours + theirs) + ["/usr/local/bin", "/usr/bin", "/bin"]))
-    return {"PATH": path, "HOME": str(home), "TMPDIR": str(home), "LANG": "en_US.UTF-8", "LC_ALL": "en_US.UTF-8", "CI": "1",
+        project + (theirs + ours if own_folder and _runs_tests(os.pathsep.join(theirs)) else ours + theirs) + ["/usr/local/bin", "/usr/bin", "/bin"]))
+    return {"PATH": path, "HOME": str(home), "TMPDIR": str(home), "LANG": _LOCALE, "LC_ALL": _LOCALE, "CI": "1",
             "TERM": "dumb", "NO_COLOR": "1", "PYTHONDONTWRITEBYTECODE": "1", "GIT_TERMINAL_PROMPT": "0", "PAGER": "cat"}
 
 

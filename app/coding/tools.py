@@ -155,6 +155,9 @@ def apply_edit(text: str, old: str, new: str, replace_all: bool) -> Tuple[str, s
     if old.endswith("\n") and new and not new.endswith("\n"):
         new += "\n"  # otherwise the next line would be glued onto the last new one
     count = text.count(old)
+    if count == 1 and _splits_a_word(text, old):
+        raise ToolError("old_text ends or starts in the middle of a word or number, so replacing it would leave a piece behind. "
+                        + _closest(text.split("\n"), old.strip("\n").split("\n")))
     if count == 1 or (count and replace_all):
         return text.replace(old, new), f"{count} places" if count > 1 else ""
     if count > 1:
@@ -173,7 +176,7 @@ def apply_edit(text: str, old: str, new: str, replace_all: bool) -> Tuple[str, s
         hits = [i for i in range(len(lines) - len(want) + 1) if [key(ln) for ln in lines[i:i + len(want)]] == target]
         if len(hits) == 1:
             return _splice(lines, hits[0], hits[0] + len(want), want, new, key is str.strip), note
-    if len(want) == 1 and len(want[0].strip()) > 5 and text.count(want[0].strip()) == 1:  # part of a line, wrongly indented
+    if len(want) == 1 and len(want[0].strip()) > 5 and text.count(want[0].strip()) == 1 and not _splits_a_word(text, want[0].strip()):  # part of a line, wrongly indented
         return text.replace(want[0].strip(), new.strip()), "matched despite different indentation"
     # Blank lines are the detail models lose most often when they copy a longer block.
     solid = [(i, ln.strip()) for i, ln in enumerate(lines) if ln.strip()]
@@ -195,9 +198,17 @@ def _splice(lines: List[str], start: int, end: int, want: List[str], new: str, r
         first = next(j for j, w in enumerate(want) if w.strip())
         found = next(ln for ln in lines[start:end] if ln.strip())
         has, had = _indent(found), _indent(want[first])
-        body = body if had else textwrap.dedent("\n".join(body)).split("\n")
+        if not had or not all(b.startswith(had) for b in body if b.strip()):  # the new text has an indentation of its own
+            body, had = textwrap.dedent("\n".join(body)).split("\n"), ""
         body = [has + b.removeprefix(had) if b.strip() else b for b in body]
     return "\n".join(lines[:start] + body + lines[end:])
+
+
+def _splits_a_word(text: str, part: str) -> bool:
+    """Does the only match of `part` begin or end inside a longer name or number, like `== 3` in `== 300`?"""
+    at = text.find(part)
+    end = at + len(part)
+    return bool(re.match(r"\w\w", text[max(0, at - 1):at + 1]) if at else False) or bool(re.match(r"\w\w", text[end - 1:end + 1]))
 
 
 def _indent(line: str) -> str:

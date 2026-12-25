@@ -30,6 +30,12 @@ def test_edit_matching():
     assert apply_edit(line, "            return x if x", "            return abs(x) if x", False)[0] == "def f(x):\n    return abs(x) if x else 0\n"
     assert _now_reads(line, line.replace("return x if x", "return 1")) == "\nIt now reads:\n1\tdef f(x):\n2\t    return 1 else 0"
     assert _now_reads("a\nb\nc\nd\n", "a\nd\n") == "\nIt now reads:\n1\ta\n2\td" and "..." in _now_reads("", "x\n" * 40)
+    numbers = "    assert f(1) == 300\n    assert f(2) == 4\n"
+    for wrong in ("    assert f(1) == 3", "assert f(1) == 3", "            assert f(1) == 3"):
+        with pytest.raises(ToolError, match="middle of a word|not found"):
+            apply_edit(numbers, wrong, "    assert f(1) == 5", False)
+    fixed, _ = apply_edit(numbers, "        assert f(1) == 300\n        assert f(2) == 4", "    assert f(1) == 300\n    assert f(2) == 5", False)
+    assert fixed == "    assert f(1) == 300\n    assert f(2) == 5\n"
     with pytest.raises(ToolError, match="1 to 5 lines"):
         apply_edit(src, "\n".join(f"line {i}" for i in range(12)), "zz", False)
     with pytest.raises(ToolError, match="already made"):
@@ -105,9 +111,9 @@ async def test_commands_cannot_reach_out(tmp_path, monkeypatch):
         return await run_shell(cmd, work, home, 20, MODE)
     results = await asyncio.gather(sh("echo hi > a && cat a"), sh(f"cat {secret}"), sh(f"touch {outside}"), sh("env"),
                                    sh("python -c \"import urllib.request as u; u.urlopen('http://1.1.1.1', timeout=3)\""), sh("false | true"))
-    (ok, read, write, env, net, pipe) = results
+    (ok, read, _, env, net, pipe) = results
     assert ok[0] == 0 and ok[1].strip() == "hi"
-    assert read[0] != 0 and write[0] != 0 and not outside.exists() and net[0] != 0
+    assert read[0] != 0 and not outside.exists() and net[0] != 0  # on Linux the write lands in a private /tmp
     assert "APP_SECRET_KEY" not in env[1] and "test-secret" not in env[1]
     assert pipe[0] == 1  # pipefail
 
