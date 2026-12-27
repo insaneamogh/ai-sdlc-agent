@@ -56,3 +56,21 @@ body {
 @media (prefers-reduced-motion: reduce) {
   * { animation-duration: 0s !important; transition-duration: 0s !important; }
 }
+
+/* Findings are underlined in the code the way a spell checker does it. */
+.wave-high, .wave-medium, .wave-low { text-decoration: underline wavy; text-decoration-skip-ink: none; text-underline-offset: 3px; text-decoration-thickness: 1px; }
+.wave-high { text-decoration-color: #f87171; }
+.wave-medium { text-decoration-color: #fbbf24; }
+.wave-low { text-decoration-color: #a1a1aa; }
+
+.doc h1 { font-size: 1.35rem; line-height: 1.3; }
+.doc h2 { margin-top: 2rem; border-top: 1px solid theme('colors.zinc.800'); padding-top: 1.25rem; font-size: 1.05rem; }
+.doc h3 { margin-top: 1.5rem; }
+.doc blockquote { border-left: 2px solid theme('colors.zinc.700'); padding-left: 0.75rem; color: theme('colors.zinc.400'); }
+
+/* The map: lit links look like something travels along them. */
+.map-link { fill: none; pointer-events: none; }
+.map-link.lit { stroke-dasharray: 5 5; animation: travel 0.7s linear infinite; }
+@keyframes travel { to { stroke-dashoffset: -10; } }
+@keyframes arrive { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
+.arrive { animation: arrive 0.25s ease-out both; }

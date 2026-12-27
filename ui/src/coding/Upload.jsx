@@ -5,7 +5,7 @@ import { Button, cx, ErrorNote } from './ui';
 import { pack, readDropped, skipped } from './zip';
 
 /** Sends a folder or a ZIP and hands back { id, name, files }. */
-export default function Upload({ value, onChange }) {
+export default function Upload({ value, onChange, note = 'When the agent is done, download the result.' }) {
   const folder = useRef(null);
   const archive = useRef(null);
   const [state, setState] = useState('');
@@ -61,7 +61,7 @@ export default function Upload({ value, onChange }) {
       </div>
       <input ref={folder} type="file" hidden webkitdirectory="" multiple onChange={picked} />
       <input ref={archive} type="file" hidden accept=".zip,application/zip" onChange={(e) => { pickedZip(e.target.files[0]); e.target.value = ''; }} />
-      <p className="mt-1.5 text-xs text-faint">Your own files stay as they are. Files that hold keys, such as .env, and folders such as .git and node_modules are left out. When the agent is done, download the result.</p>
+      <p className="mt-1.5 text-xs text-faint">Your own files stay as they are. Files that hold keys, such as .env, and folders such as .git and node_modules are left out. {note}</p>
       {error && <div className="mt-2"><ErrorNote>{error}</ErrorNote></div>}
     </div>
   );

@@ -1,5 +1,6 @@
 """FastAPI application: the API, plus the built web UI when it exists."""
 
+import asyncio
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Request
@@ -9,15 +10,28 @@ from fastapi.staticfiles import StaticFiles
 
 from app.accounts import Accounts
 from app.api.account import router as account_router
+from app.api.insights import router as insights_router
 from app.api.routes import router
 from app.api.sessions import router as sessions_router
 from app.coding.manager import SessionManager
 from app.config import PROJECT_ROOT, get_settings
 from app.errors import SDLCError
+from app.insight.manager import InsightManager
 from app.orchestration.runner import RunManager
 from app.utils.logger import logger
 
 UI_DIR = PROJECT_ROOT / "ui" / "dist"
+
+
+async def clean_up(app: FastAPI) -> None:
+    """Free the disk space of old work while the server runs, which can be for months."""
+    while True:
+        await asyncio.sleep(6 * 3600)
+        try:
+            await asyncio.to_thread(app.state.sessions.clear_old)
+            await asyncio.to_thread(app.state.insights.clear_old)
+        except Exception:  # the next round may work, and the server must go on either way
+            logger.exception("Could not clear old workspaces")
 
 
 @asynccontextmanager
@@ -27,9 +41,14 @@ async def lifespan(app: FastAPI):
     app.state.runs = RunManager(current, app.state.accounts)
     app.state.sessions = SessionManager(current, app.state.accounts, app.state.runs.cache)
     app.state.sessions.recover()
+    app.state.insights = InsightManager(current, app.state.accounts)
+    app.state.insights.recover()
     if app.state.accounts.is_empty:
         logger.warning("There are no accounts yet. The first person to sign up becomes the owner of this server.")
+    cleaning = asyncio.create_task(clean_up(app))
     yield
+    cleaning.cancel()
+    await app.state.insights.shutdown()
     await app.state.sessions.shutdown()
     await app.state.runs.shutdown()
     app.state.accounts.close()
@@ -70,6 +89,7 @@ async def show_error(request: Request, exc: SDLCError):
 app.include_router(account_router, prefix="/api/v1")
 app.include_router(router, prefix="/api/v1")
 app.include_router(sessions_router, prefix="/api/v1")
+app.include_router(insights_router, prefix="/api/v1")
 
 
 @app.get("/health")

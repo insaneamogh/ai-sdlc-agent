@@ -1,10 +1,8 @@
 import React, { useEffect, useState } from 'react';
-import { ArrowRight, Check, ChevronDown, Github, Minus, Play } from 'lucide-react';
-import { listModels, listRepositories } from '../api';
-import GitHubConnect from '../components/GitHubConnect';
+import { ArrowRight, Check, ChevronDown, Minus, Play } from 'lucide-react';
+import { listModels } from '../api';
 import api from './api';
-import RepoPicker, { ownerOf } from './RepoPicker';
-import Upload from './Upload';
+import Source, { useSource } from './Source';
 import { ago, Button, ErrorNote, Field, Input, Segmented, Select, Status, Toggle } from './ui';
 
 const saved = (() => { try { return JSON.parse(localStorage.getItem('last-session')) || {}; } catch { return {}; } })();
@@ -12,41 +10,24 @@ const IDEAS = ['Explain how this project is put together', 'Find a bug, fix it a
 
 export default function Start({ user, onChange, onOpen }) {
   const connected = Object.entries(user.providers);
-  const [caps, setCaps] = useState(null);
+  const code = useSource(user, saved);
+  const { caps, where } = code;
   const [recent, setRecent] = useState(null);
-  const [repositories, setRepositories] = useState([]);
-  const [listError, setListError] = useState('');
-  const [connecting, setConnecting] = useState(false);
   const [task, setTask] = useState('');
-  const [source, setSource] = useState(saved.source || '');
-  const [url, setUrl] = useState(saved.url || '');
-  const [ref, setRef] = useState('');
-  const [path, setPath] = useState(saved.path || '');
-  const [upload, setUpload] = useState(null);
   const [inPlace, setInPlace] = useState(!!saved.inPlace);
   const [mode, setMode] = useState('build');
   const [permission, setPermission] = useState(saved.permission || 'auto');
   const [provider, setProvider] = useState(user.default_provider);
   const [model, setModel] = useState('');
-  const [error, setError] = useState('');
+  const [failed, setError] = useState('');
+  const error = failed || code.error;
   const [busy, setBusy] = useState(false);
 
-  useEffect(() => {
-    api.capabilities().then(setCaps).catch((e) => setError(e.message));
-    api.recent().then(setRecent).catch(() => setRecent([]));
-  }, []);
-  useEffect(() => {
-    setListError('');
-    if (user.github) listRepositories().then(setRepositories).catch((e) => setListError(e.message));
-    else setRepositories([]);
-  }, [user.github]);
+  useEffect(() => { api.recent().then(setRecent).catch(() => setRecent([])); }, []);
 
-  const local = !!caps?.local_folders.length;
-  const where = !source ? (local ? 'local' : 'git') : source === 'local' && caps && !local ? 'git' : source;
   const direct = where === 'local' && inPlace;
   const chosen = model || user.providers[provider]?.model || '';
-  const code = { git: url.trim(), local: path.trim(), upload }[where] ?? true;
-  const missing = !connected.length ? 'Connect a model first' : !task.trim() ? 'Describe the task' : !code ? { git: 'Choose a repository', local: 'Enter a folder', upload: 'Choose the code to upload' }[where] : '';
+  const missing = !connected.length ? 'Connect a model first' : !task.trim() ? 'Describe the task' : code.missing;
 
   const start = async (body) => {
     setBusy(true);
@@ -54,14 +35,13 @@ export default function Start({ user, onChange, onOpen }) {
     try { onOpen((await api.start(body)).id); } catch (e) {
       setError(e.message);
       setBusy(false);
-      if (where === 'git' && /connect (GitHub|another)|token/i.test(e.message)) setConnecting(true);
+      code.onError(e);
     }
   };
   const submit = () => {
     if (missing || busy) return;
-    localStorage.setItem('last-session', JSON.stringify({ source: where, url, path, permission, inPlace }));
-    const from = where === 'upload' ? { type: 'upload', id: upload.id, name: upload.name } : { type: where, url: url.trim(), ref: ref.trim(), path: path.trim(), in_place: direct };
-    start({ task, mode, permission, provider, model: chosen, source: from });
+    localStorage.setItem('last-session', JSON.stringify({ ...code.remember, permission, inPlace }));
+    start({ task, mode, permission, provider, model: chosen, source: { ...code.body, in_place: direct } });
   };
   const demo = () => start({ source: { type: 'demo' } });
 
@@ -86,28 +66,8 @@ export default function Start({ user, onChange, onOpen }) {
             {!task && <div className="flex flex-wrap gap-2 px-5 pb-4">{IDEAS.map((idea) => <button key={idea} type="button" onClick={() => setTask(idea)} className="rounded-full border border-line px-3 py-1 text-xs text-soft hover:border-zinc-600 hover:text-ink">{idea}</button>)}</div>}
 
             <div className="border-t border-line p-5">
-              <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-                <span className="text-sm font-medium">Code</span>
-                <Segmented label="Where the code is" value={where} onChange={setSource} options={[
-                  ...(local ? [{ value: 'local', label: 'Local folder' }] : []), { value: 'git', label: 'Repository' }, { value: 'upload', label: 'Upload' }, { value: 'empty', label: 'New project' }]} />
-              </div>
-              {where === 'git' && (
-                <>
-                  <RepoPicker url={url} setUrl={setUrl} branch={ref} setBranch={setRef} repositories={repositories} connected={!!user.github} />
-                  <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-faint">
-                    <span className="inline-flex items-center gap-1.5"><Github size={13} aria-hidden />{!user.github ? 'Public repositories work now.' : user.github.private === false ? 'Your token only covers public repositories.' : `Connected${user.github.hint ? ` as ${user.github.login}` : ''}, including the private repositories your token covers.`}</span>
-                    <button type="button" className="link" aria-expanded={connecting} onClick={() => setConnecting(!connecting)}>{connecting ? 'Close' : user.github ? 'Use another token' : 'Open a private repository'}</button>
-                  </div>
-                  {listError && <div className="mt-2"><ErrorNote>{`Your repositories could not be listed. ${listError}`}</ErrorNote></div>}
-                  {connecting && (
-                    <div className="mt-4 rounded-lg border border-line bg-page p-4">
-                      <GitHubConnect owner={ownerOf(url)} onChange={(me) => { onChange(me); setConnecting(false); setError(''); }} />
-                      <p className="mt-3 border-t border-line pt-3 text-xs text-faint">No token, or the code is somewhere else? <button type="button" className="link" onClick={() => { setSource('upload'); setConnecting(false); }}>Upload the folder</button> instead.</p>
-                    </div>)}
-                </>)}
-              {where === 'upload' && <Upload value={upload} onChange={setUpload} />}
+              <Source s={code} onChange={(me) => { onChange(me); setError(''); }} extra={[{ value: 'empty', label: 'New project' }]} />
               {where === 'empty' && <p className="text-sm text-faint">Starts in an empty folder. Download the project when it is done.</p>}
-              {where === 'local' && <Input aria-label="Folder" value={path} onChange={(e) => setPath(e.target.value)} placeholder={`${caps?.local_folders[0] || '/path/to'}/my-project`} spellCheck={false} />}
               {where === 'local' && <div className="mt-3"><Toggle checked={inPlace} onChange={setInPlace} label="Edit this folder directly" hint={inPlace ? 'Changes appear in your editor as they are made. Your commits and branches are not touched.' : 'Off: the agent works on a copy and your folder stays as it is.'} /></div>}
             </div>
 

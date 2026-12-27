@@ -1,16 +1,16 @@
 // Coding sessions. Accounts, keys and connections are in ../api.js.
 const BASE = '/api/v1/sessions';
 
-async function call(method, path, body, raw) {
+export async function request(base, method, path, body, raw) {
   let res;
   try {
-    res = await fetch(BASE + path, { method, headers: body ? { 'Content-Type': 'application/json' } : undefined, body: body ? JSON.stringify(body) : undefined, ...(raw && { body: raw }) });
+    res = await fetch(base + path, { method, headers: body ? { 'Content-Type': 'application/json' } : undefined, body: body ? JSON.stringify(body) : undefined, ...(raw && { body: raw }) });
   } catch {
     throw new Error('Could not reach the server. Check that it is running.');
   }
   const text = await res.text();
   let data = text;
-  try { data = text ? JSON.parse(text) : null; } catch { /* plain text, such as a diff */ }
+  if (/json/.test(res.headers.get('content-type'))) data = text ? JSON.parse(text) : null; // the rest is plain text, such as a diff
   if (!res.ok) {
     if (res.status === 401) window.dispatchEvent(new Event('signed-out'));
     const detail = Array.isArray(data?.detail) ? data.detail.map((d) => `${d.loc?.at(-1)}: ${d.msg}`).join('. ') : data?.detail;
@@ -18,6 +18,8 @@ async function call(method, path, body, raw) {
   }
   return data;
 }
+
+const call = (...args) => request(BASE, ...args);
 
 export default {
   capabilities: () => call('GET', '/capabilities'),
