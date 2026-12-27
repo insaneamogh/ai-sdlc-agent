@@ -94,6 +94,7 @@ export default function MapView({ id, data, file, line, onOpen, onClose, trail, 
   const [view, setView] = useState({ x: 0, y: 0, k: 1 });
   const drag = useRef(null);
   const counts = useMemo(() => map.files.reduce((c, f) => ({ ...c, [f.layer]: (c[f.layer] || 0) + 1 }), {}), [map]);
+  const edited = useMemo(() => new Set((data.change?.steps || []).map((s) => s.file)), [data]);
   const wrong = useMemo(() => findings.reduce((c, f) => { if (f.severity !== 'low') c.set(f.file, (c.get(f.file) || 0) + 1); return c; }, new Map()), [findings]);
   const byPath = useMemo(() => new Map(map.files.map((f) => [f.path, f])), [map]);
   const homeOf = useCallback((path) => scene.home.get(byPath.get(path)?.id), [scene, byPath]);
@@ -243,7 +244,7 @@ export default function MapView({ id, data, file, line, onOpen, onClose, trail, 
               return <Link key={l.key} a={a} b={b} color={LAYERS[from]?.color} look={look} sure={l.sure} heavy={Math.min(3, 1 + l.n / 6)} round={layout === 'galaxy'} />;
             })}
             {scene.nodes.map((n) => placed.spot[n.id] && (
-              <Node key={n.id} n={n} p={placed.spot[n.id]} dim={nodeDim(n)} picked={n.id === selected} wrong={n.group ? 0 : wrong.get(n.path)} wave={waves?.get(n.id)} step={steps?.at.get(n.id)} big={near?.lit.has(n.id)} onHover={setHover} onPick={pick} />))}
+              <Node key={n.id} n={n} p={placed.spot[n.id]} dim={nodeDim(n)} picked={n.id === selected} edited={n.group ? n.files.some((f) => edited.has(f.path)) : edited.has(n.path)} wrong={n.group ? 0 : wrong.get(n.path)} wave={waves?.get(n.id)} step={steps?.at.get(n.id)} big={near?.lit.has(n.id)} onHover={setHover} onPick={pick} />))}
           </g>
         </svg>
 
@@ -264,6 +265,7 @@ export default function MapView({ id, data, file, line, onOpen, onClose, trail, 
         </div>
         <div className="absolute bottom-3 left-3 flex items-center gap-2" onPointerDown={(e) => e.stopPropagation()}>
           <Segmented label="Arrangement" value={layout} onChange={setLayout} options={[{ value: 'columns', label: 'By layer' }, { value: 'galaxy', label: 'By connection' }]} />
+          {edited.size > 0 && <span className="inline-flex items-center gap-1.5 rounded-lg border border-line bg-card px-2.5 py-2 text-xs text-soft"><span className="h-3 w-3 rounded-[3px] border-2 border-orange-400" />In this change</span>}
           {scene.closed && open.size > 0 && <Button icon={ChevronsDownUp} onClick={() => setOpen(new Set())}>Close folders</Button>}
         </div>
         <div className="absolute bottom-3 right-3 flex flex-col overflow-hidden rounded-lg border border-line bg-card" onPointerDown={(e) => e.stopPropagation()}>
@@ -302,7 +304,7 @@ const Link = React.memo(function Link({ a, b, color, look, sure, heavy, round })
   return <path d={path} className={cx('map-link', look === 'lit' && 'lit')} stroke={look === 'lit' ? color : look === 'dim' ? '#3f3f46' : color} strokeWidth={look === 'lit' ? 2 : heavy} strokeOpacity={look === 'lit' ? 0.95 : look === 'dim' ? 0.12 : 0.3} strokeDasharray={!sure && look !== 'lit' ? '2 4' : undefined} />;
 });
 
-const Node = React.memo(function Node({ n, p, dim, picked, wrong, wave, step, big, onHover, onPick }) {
+const Node = React.memo(function Node({ n, p, dim, picked, edited, wrong, wave, step, big, onHover, onPick }) {
   const color = wave > 0 ? WAVES[Math.min(wave, 4) - 1] : LAYERS[n.layer].color;
   const label = n.table ? n.path : n.group ? n.path : base(n.path);
   const events = { onPointerEnter: () => onHover(n.id), onPointerLeave: () => onHover(null), onClick: () => onPick(n), style: { cursor: 'pointer' }, opacity: dim ? 0.22 : 1 };
@@ -310,14 +312,14 @@ const Node = React.memo(function Node({ n, p, dim, picked, wrong, wave, step, bi
     return (
       <g transform={`translate(${p.x},${p.y})`} {...events}>
         <circle r={Math.max(p.r, 12)} fill="transparent" />
-        <circle r={p.r} fill={color} stroke={picked || wave === 0 ? '#fafafa' : '#09090b'} strokeWidth={picked || wave === 0 ? 2.5 : 2} strokeDasharray={n.group ? '3 2' : undefined} />
+        <circle r={p.r} fill={color} stroke={picked || wave === 0 ? '#fafafa' : edited ? '#fb923c' : '#09090b'} strokeWidth={picked || wave === 0 ? 2.5 : 2} strokeDasharray={n.group ? '3 2' : undefined} />
         {(p.r > 12 || big || picked || step || wave !== undefined) && <text y={p.r + 13} textAnchor="middle" className="pointer-events-none fill-zinc-300 text-[11px]" style={{ paintOrder: 'stroke', stroke: '#09090b', strokeWidth: 3 }}>{cut(label, 26)}</text>}
         {step && <Badge x={p.r} y={-p.r} text={step} />}
       </g>);
   }
   return (
     <g transform={`translate(${p.x - PILL.w / 2},${p.y - PILL.h / 2})`} {...events}>
-      <rect width={PILL.w} height={PILL.h} rx={7} fill={picked ? '#3f3f46' : '#1f1f23'} stroke={picked || wave === 0 ? '#fafafa' : wave > 0 ? color : '#323238'} strokeWidth={picked || wave === 0 ? 1.8 : wave > 0 ? 1.6 : 1} />
+      <rect width={PILL.w} height={PILL.h} rx={7} fill={picked ? '#3f3f46' : '#1f1f23'} stroke={picked || wave === 0 ? '#fafafa' : wave > 0 ? color : edited ? '#fb923c' : '#323238'} strokeWidth={picked || wave === 0 ? 1.8 : wave > 0 ? 1.6 : 1} />
       <rect width={5} height={PILL.h} rx={2.5} fill={color} />
       {n.group && <Folder x={12} y={7} size={14} className="text-zinc-400" />}
       {n.table && <Database x={12} y={7} size={14} className="text-zinc-400" />}

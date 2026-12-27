@@ -1,5 +1,6 @@
 """Understanding a codebase: start an analysis, read its map, ask about parts of it, and take the documents along."""
 
+import re
 from typing import List, Literal, Optional
 
 from fastapi import APIRouter, Depends, Query, Request
@@ -12,7 +13,8 @@ from app.coding import uploads
 from app.coding.workspace import check_local, parse_repo
 from app.config import Settings
 from app.errors import ConflictError, NotFoundError, SDLCError
-from app.insight import ask, documents
+from app.insight import ask, documents, versions
+from app.insight.change import looks_like_diff
 from app.insight.manager import InsightManager, display_name, snippet_file
 from app.llm.client import LLMClient
 from app.services.github_service import GitHubService
@@ -22,18 +24,24 @@ Level = Literal["new", "experienced"]
 
 
 class Source(BaseModel):
-    type: Literal["git", "upload", "local", "snippet", "demo"] = "git"
+    type: Literal["auto", "git", "change", "diff", "session", "upload", "local", "edits", "snippet", "demo", "example"] = "auto"
+    text: str = Field("", max_length=1_000_000, description="auto only: a link to a repository, pull request or commit, a diff, or code")
     url: str = Field("", max_length=500)
     ref: str = Field("", max_length=200)
     path: str = Field("", max_length=1000)
-    id: str = Field("", max_length=64, description="upload only: what POST /sessions/uploads answered")
+    id: str = Field("", max_length=64, description="upload: what POST /sessions/uploads answered. session: the coding session")
     name: str = Field("", max_length=200, description="upload and snippet only: what to call it")
-    code: str = Field("", max_length=200_000, description="snippet only")
+    code: str = Field("", max_length=1_000_000, description="snippet and diff only")
     language: str = Field("", max_length=20, description="snippet only; found out when left empty")
 
 
 class NewInsight(BaseModel):
     source: Source
+    level: Level = "new"
+
+
+class Told(BaseModel):
+    level: Level = "new"
 
 
 class Model(BaseModel):
@@ -64,6 +72,22 @@ def _public(record: dict) -> dict:
     return {k: v for k, v in record.items() if k != "user_id"}
 
 
+def recognise(given: Source) -> Source:
+    """What a person put into the one box."""
+    text = given.text.strip()
+    if not text:
+        raise SDLCError("Paste a link or some code first")
+    if looks_like_diff(text):
+        return Source(type="diff", code=given.text)
+    if "\n" not in text and versions.parse_change(text):
+        return Source(type="change", url=text)
+    if "\n" not in text and re.fullmatch(r"(https://|git@)\S+|[\w.-]+/[\w.-]+", text):
+        return Source(type="git", url=text, ref=given.ref)
+    if "\n" not in text and not re.search(r"[(){}=;<>]", text):
+        raise SDLCError("That is neither a link nor code. Paste a link to a repository, a pull request or a commit, or paste code.")
+    return Source(type="snippet", code=given.text, name=given.name)
+
+
 @router.get("")
 def recent(request: Request, user: dict = Depends(current_user)):
     return [_public(r) for r in insights(request).recent(user)]
@@ -72,8 +96,21 @@ def recent(request: Request, user: dict = Depends(current_user)):
 @router.post("", status_code=201)
 async def create(body: NewInsight, request: Request, user: dict = Depends(current_user), settings: Settings = Depends(user_settings)):
     """Start an analysis. No model is needed for it."""
-    given = body.source
-    if given.type == "git":
+    given, session = body.source if body.source.type != "auto" else recognise(body.source), None
+    if given.type == "change":
+        source = await versions.describe({"url": given.url, "name": given.name.strip()}, settings)
+    elif given.type == "diff":
+        source = {"type": "diff", "code": given.code}
+    elif given.type == "session":
+        found = request.app.state.sessions.get(given.id, user)
+        source, session = {"type": "session", "id": given.id, "name": found["title"]}, request.app.state.sessions.workspace(given.id)
+    elif given.type == "edits":
+        if not _roots(settings):
+            raise SDLCError("Local folders are turned off here. Start the server with `sdlc web`.")
+        source = {"type": "edits", "path": str(check_local(given.path)), "ref": given.ref.strip()}
+    elif given.type == "example":
+        source = {"type": "example"}
+    elif given.type == "git":
         repo = parse_repo(given.url)
         source = {"type": "git", "url": given.url.strip(), "ref": given.ref.strip()}
         if repo["host"] == "github.com":
@@ -90,10 +127,12 @@ async def create(body: NewInsight, request: Request, user: dict = Depends(curren
     elif given.type == "snippet":
         if not given.code.strip():
             raise SDLCError("Paste some code first")
+        if len(given.code) > 200_000:
+            raise SDLCError("That is too much for one paste. Upload the folder instead.")
         source = {"type": "snippet", "code": given.code.replace("\r\n", "\n"), "file": snippet_file(given.name, given.language, given.code)}
     else:
         source = {"type": "demo"}
-    return _public(await insights(request).start(user, source, display_name(source)))
+    return _public(await insights(request).start(user, source, display_name(source), body.level, session))
 
 
 @router.get("/{insight_id}")
@@ -110,6 +149,15 @@ async def delete(request: Request, record: dict = Depends(owned)):
 def result(request: Request, record: dict = Depends(owned)):
     """The map, the flows, the findings and everything else the pages show."""
     return insights(request).result(record["id"])
+
+
+@router.post("/{insight_id}/story", status_code=202)
+async def story(body: Told, request: Request, record: dict = Depends(owned), user: dict = Depends(current_user)):
+    """Let the connected model write the explanation again, for another reader or after a failure."""
+    if request.app.state.accounts.connection(user).kind == "demo":
+        raise ConflictError("Connect a model in Settings first")
+    insights(request).tell_again(record, user, body.level)
+    return {"telling": True}
 
 
 @router.get("/{insight_id}/file")
@@ -152,7 +200,7 @@ def context(q: str = Query(min_length=1, max_length=2000), request: Request = No
 
 @router.get("/{insight_id}/documents/{name}.md", response_class=PlainTextResponse)
 def document(name: str, request: Request, record: dict = Depends(owned)):
-    if name not in documents.DOCUMENTS:
+    if name not in documents.DOCUMENTS or name == "change" and not insights(request).result(record["id"])["change"]:
         raise NotFoundError(f"There is no document {name}")
     text = documents.DOCUMENTS[name](record["name"], insights(request).result(record["id"]))
     return PlainTextResponse(text, headers={"Content-Disposition": f'inline; filename="{documents.FILENAMES[name]}"'})

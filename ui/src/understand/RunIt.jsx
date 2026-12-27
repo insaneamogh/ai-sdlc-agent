@@ -11,7 +11,7 @@ export default function RunIt({ data, onOpen, onTab }) {
   const line = (c) => (c.folder ? `cd ${c.folder} && ${c.command}` : c.command);
   const copies = run.kubernetes.find((k) => k.copies)?.copies;
   return (
-    <div className="grid items-start gap-6 xl:grid-cols-2">
+    <div className="grid grid-cols-1 items-start gap-6 xl:grid-cols-2">
       <Panel title="How others reach it" className="xl:col-span-2">
         {!run.transports.length && <p className="text-sm text-soft">It does not listen for anything. Other code imports it, or a person opens it.</p>}
         <ul className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">

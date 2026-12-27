@@ -1,6 +1,34 @@
 # AI SDLC Agent
 
-A coding agent for your terminal and your browser, on your own model key. Three ways to work with it:
+Understand the code an AI wrote before you accept it. Paste a link to a pull request, a commit or a repository, or paste
+a diff or some code. You are walked through it one step at a time:
+
+1. **The idea.** What is different now, and the way from a click through the server to the database, with the changed parts
+   marked.
+2. **Each file, in the order the parts build on each other.** What it is for, what is different in words, the lines, who
+   notices although it was not changed, and the ideas behind it (a port, a migration, `async`) where they are used.
+3. **Before you accept it.** Bugs, risks and slop in the changed lines, things that were removed but are still used, and
+   whether a test covers any of it.
+4. **Did it stick?** A few questions. The answers are facts of the code.
+
+All of this is worked out from the code before and after, without a model. Connect your own model and it also tells the
+reasons, other ways it could have been done, and what the change leaves open, for a beginner or for an expert.
+
+For a whole project there is a map of every file, what breaks when one changes, a review with exact lines, and documents to
+keep: an audit, the coding standards measured from the code (and compared with the code from before AI assistants, when
+there is any), and steps to run it on a server.
+
+In a terminal, inside a project:
+
+```bash
+sdlc explain            # what is not committed yet
+sdlc explain HEAD       # the last commit, or any other
+```
+
+## It can write the code too
+
+The same app has a coding agent for your terminal and your browser, on your own model key. When it is done, press
+**Explain it to me**. Three ways to work with it:
 
 - **A conversation.** Say what you want, in the terminal or the browser. The agent reads your code, edits it, runs the
   tests, and keeps going as you talk to it. Approve each step or let it work alone; undo any request.
@@ -38,7 +66,7 @@ make install link
 sdlc demo             # no key needed: the model's replies are scripted, the edits and tests are real
 ```
 
-Then go to any project and type `sdlc`. The first start asks for a key from any provider, or uses Ollama.
+Then go to any project and type `sdlc explain`, or `sdlc` for the coding agent. The first start asks for a key from any provider, or uses Ollama.
 
 For the browser, run `sdlc web` in the folder that holds your projects and create an account. The first account becomes
 the owner of the server, and takes over the keys and sessions of the terminal. Then:
@@ -48,12 +76,19 @@ the owner of the server, and takes over the keys and sessions of the terminal. T
    for your review then appear on the start page.
 3. Click one, or paste any link, and press start.
 
+### Languages
+
+Python, JavaScript, TypeScript, Vue, Svelte, HTML, Go, Rust, Java, Kotlin, Scala, C, C++, C#, Swift, Ruby, PHP, R, Lua and
+shell are read with their functions, calls and imports. Web routes are found in FastAPI, Flask, Django, Express, NestJS,
+Next.js, Gin, `net/http`, axum, actix, Spring, ASP.NET, Laravel, Rails and plumber. SQL, Docker, Compose, Kubernetes and
+GitHub Actions files are read for what they set up.
+
 ### Private code
 
-- **GitHub:** choose **Open a private repository** on the start page. It links to a GitHub token with the right permissions
+- **GitHub:** choose **Private repository** on the start page. It links to a GitHub token with the right permissions
   filled in; pick the repositories, paste the token, and they appear in the list. The agent clones with it and can open
   pull requests, and push later changes to the same one. The token is stored encrypted and never reaches the model.
-- **Anything else** (GitLab, Bitbucket, no Git at all): choose **Upload** and drop the folder or a ZIP, up to 100 MB zipped.
+- **Anything else** (GitLab, Bitbucket, no Git at all): choose **Upload a folder** and drop the folder or a ZIP, up to 100 MB zipped.
   `.env` files, keys, `.git` and `node_modules` stay on your computer. Download the result, or a patch.
 - **Keep it on your machine:** run `sdlc` in the folder.
 
@@ -178,6 +213,7 @@ the ticket, then calls tools on a private copy until it is done:
 |---|---|
 | `sdlc`, `app/cli.py` | The terminal app |
 | `app/coding` | Coding sessions: agent loop, tools, workspace and undo, sandbox, traces, session manager |
+| `app/insight` | Explaining: before and after (`change.py`), the map, routes and data (`wiring.py`), review rules, documents |
 | `app/agents` | Prompts, the model-backed steps, and the tools |
 | `app/codegraph` | Parsing, the symbol graph, the language server client |
 | `app/llm` | Provider catalog, both wire formats, the agent loop, the MCP client, the demo |
@@ -237,6 +273,11 @@ Interactive docs are at http://localhost:8001/docs. Requests need the session co
 |---|---|
 | `POST /api/v1/auth/signup`, `/auth/login`, `/auth/logout` | Accounts |
 | `POST /api/v1/providers/{id}/models`, `PUT /api/v1/providers/{id}` | Check a key, connect a model |
+| `POST /api/v1/insights` | Explain something: `source: {type: auto, text}` with a link, a diff or code |
+| `GET /api/v1/insights/{id}`, `/result` | How far it is, and everything the pages show |
+| `GET /api/v1/insights/{id}/file`, `/symbol`, `/impact`, `/context` | One file, one function, what depends on it, and the code that fits a question |
+| `GET /api/v1/insights/{id}/documents/{name}.md` | `change`, `overview`, `audit`, `standards` or `runbook` |
+| `POST /api/v1/insights/{id}/story`, `/explain`, `/review` | What your own model adds |
 | `POST /api/v1/sessions/uploads` | Send a project as a ZIP (the raw request body), for `source: {type: upload, id}` |
 | `POST /api/v1/sessions` | Start a coding session: `task`, `source`, `mode`, `permission` |
 | `GET /api/v1/sessions/{id}/code.zip` | The whole project as the agent left it |
@@ -282,12 +323,14 @@ OpenAI, Anthropic, GitHub, ClickUp and MCP servers.
 
 ## Limits
 
+- Explanations come from reading the code, never from running it. Calls that are put together while the program runs are
+  missed, and connections that are only likely say so. No finding means no known mistake was found, not that there is none.
 - Dependencies are read from the root of the repository. Private registries, git dependencies and Python packages without
   a wheel are not installed; the verdict is then *unverified* and says why.
 - Tests run with pytest, `node:test`, Jest, Vitest or `go test`, without a network, database or browser. Other languages get the code graph and syntax checks, but
   their runs end *unverified*.
 - Links between symbols come from names and imports, not from a compiler. Uncertain ones are marked as likely.
-- Repositories over 100 MB compressed are refused, and reviews of more than 400 changed files.
+- Repositories over 2 GB are not cloned, those over 100 MB compressed are refused for tickets, and reviews of more than 400 changed files.
 - MCP servers that only allow a browser sign-in (OAuth), or that run as a local program, cannot be connected.
 - One server process. Runs are not shared between several. Terminals can work next to it; the browser shows their sessions
   live, but only the terminal can stop them.

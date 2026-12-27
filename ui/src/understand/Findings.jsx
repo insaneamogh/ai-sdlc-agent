@@ -15,7 +15,8 @@ export function save(name, text) {
 }
 
 export default function Findings({ id, data, onOpen, onChange, user, whole }) {
-  const { findings } = data;
+  const [wide, setWide] = useState(!data.change);
+  const findings = useMemo(() => data.findings.filter((f) => wide || f.new || f.by !== 'rules'), [data, wide]);
   const [kind, setKind] = useState('all');
   const [chosen, setChosen] = useState(() => new Set(findings.filter((f) => f.severity !== 'low').map((f) => f.id)));
   const [most, setMost] = useState(30);
@@ -64,6 +65,7 @@ export default function Findings({ id, data, onOpen, onChange, user, whole }) {
       {!findings.length && (
         <div className="panel p-8 text-center"><Check className="mx-auto text-good" aria-hidden /><p className="mt-2 font-medium">The rules found nothing</p>
           <p className="mx-auto mt-1 max-w-md text-sm text-soft">They know common mistakes and habits, not whether the code does the right thing.{connected ? ' A deeper review with your model reads the logic too.' : ''}</p></div>)}
+      {data.change && <p className="text-sm text-soft">{wide ? 'Everything found in the project. ' : 'Only what this change brought in. '}<button type="button" className="link" onClick={() => setWide(!wide)}>{wide ? 'Only this change' : `Show the whole project, ${data.findings.length}`}</button></p>}
       {whole && <Whole id={id} data={data} path={whole} />}
       <ul className="space-y-4">
         {shown.slice(0, most).map((f) => (

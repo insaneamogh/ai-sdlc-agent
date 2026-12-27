@@ -48,6 +48,7 @@ def test_the_sample_project_end_to_end(client):
 def test_pasted_code_is_reviewed(client, code, name, rules):
     path, data = analyse(client, {"type": "snippet", "code": code})
     assert client.get(path).json()["name"] == name
+    assert [s["status"] for s in data["change"]["steps"]] == ["added"]  # told step by step, like a change
     assert {f["rule"] for f in data["findings"]} == rules
 
 
@@ -55,3 +56,136 @@ def test_an_analysis_belongs_to_one_person(client):
     path, _ = analyse(client, {"type": "snippet", "code": "x = 1\n"})
     client.post("/api/v1/auth/signup", json={"email": "bob@example.com", "password": "another horse"})
     assert client.get(path).status_code == 404 and client.get(f"{path}/result").status_code == 404
+
+
+def step(data, path):
+    return next(s for s in data["change"]["steps"] if s["file"] == path)
+
+
+def test_a_change_is_told_in_the_order_it_builds_up(client):
+    path, data = analyse(client, {"type": "example"})
+    change = data["change"]
+    assert [s["file"] for s in change["steps"]] == ["server/store.py", "server/notebook.py", "server/app.py", "web/src/api.js", "web/src/App.jsx"]
+    assert {(n["kind"], n["name"]) for n in change["news"]} == {("address", "PUT /api/notes/{note_id}/pin")}
+    parts = {p["name"]: p for p in step(data, "server/store.py")["parts"]}
+    assert parts["Store.set_pinned"]["status"] == "added" and parts["Store.set_pinned"]["users"] == ["Notebook.pin"]
+    assert "Store" not in parts  # only what is inside it changed
+    assert data["flows"][change["flows"][0]]["title"] == "Pin" and change["untested"]
+    new = {(f["rule"], f["file"]) for f in data["findings"] if f["new"]}
+    assert ("swallowed-error", "web/src/App.jsx") in new and ("unused-import", "server/app.py") not in new
+    for question in change["questions"]:
+        assert len(set(question["options"])) == 3
+    assert next(q for q in change["questions"] if "set_pinned" in q["question"])["options"].index("Notebook.pin") == change["questions"][0]["right"]
+    assert "## 1. `server/store.py`" in client.get(f"{path}/documents/change.md").text
+    assert client.get(path).json()["made_with"] == "Claude"
+
+
+def test_a_pasted_diff_says_what_behaves_differently(client):
+    diff = """--- a/shop/cart.py
++++ b/shop/cart.py
+@@ -1,9 +1,10 @@
+ LIMIT = 10
+-RATE = 2
++RATE = 3
+ 
+-def total(prices, tax):
+-    return sum(prices)
++def total(prices, voucher):
++    if not prices:
++        raise EmptyCart()
++    return sum(prices) * RATE
+ 
+ def old():
+     return total([1], 2)
+ 
+-def gone():
+-    pass
+"""
+    _, data = analyse(client, {"type": "auto", "text": diff})
+    cart = step(data, "shop/cart.py")
+    assert cart["notes"] == ["`RATE` goes from `2` to `3`."]
+    parts = {p["name"]: p for p in cart["parts"]}
+    said = " ".join(parts["total"]["said"])
+    assert "Takes `voucher` now." in said and "No longer takes `tax`" in said and "`not prices`" in said and "stop with `EmptyCart`" in said
+    assert parts["gone"]["status"] == "removed" and "old" not in parts
+
+
+def test_a_project_is_compared_with_its_older_self(tmp_path):
+    from app.insight.worker import analyse as run
+
+    for side, text in (("old", "def f():\n    return 1\n"), ("now", 'def f() -> int:\n    """One."""\n    return 1\n')):
+        (tmp_path / side).mkdir()
+        (tmp_path / side / "a.py").write_text(text)
+    result, _ = run(tmp_path / "now", ["a.py"], past=(tmp_path / "old", ["a.py"]))
+    typed = next(c for c in result["standards"]["change"] if c["id"] == "typed")
+    assert (typed["before"], typed["now"], result["change"]) == (0, 100, None)
+
+
+def test_what_was_removed_but_is_still_used(client, tmp_path):
+    from app.insight.worker import analyse as run
+
+    for side, text in (("a", "def load(): pass\ndef keep(): pass\n"), ("b", "def keep(): pass\n")):
+        (tmp_path / side).mkdir()
+        (tmp_path / side / "lib.py").write_text(text)
+        (tmp_path / side / "use.py").write_text("from lib import load\n\n\ndef go():\n    load()\n")
+    files = ["lib.py", "use.py"]
+    result, _ = run(tmp_path / "b", files, before=(tmp_path / "a", files))
+    assert step(result, "lib.py")["left_behind"] == [{"name": "load", "file": "use.py", "line": 1}]
+
+
+@pytest.mark.parametrize("text, kind", [
+    ("https://github.com/a/b/pull/12/files", {"slug": "a/b", "pull": "12"}), ("a/b#12", {"slug": "a/b", "pull": "12"}),
+    ("https://github.com/a/b/commit/0123456789", {"slug": "a/b", "commit": "0123456789"}),
+    ("https://gitlab.com/g/s/b/-/commit/0123456789", {"slug": "g/s/b", "commit": "0123456789"}),
+    ("https://github.com/a/b/compare/main...x/y", {"slug": "a/b", "base": "main", "head": "x/y"}),
+    ("https://github.com/a/b", None), ("http://github.com/a/b/pull/1", None),
+])  # fmt: skip
+def test_links_to_changes(text, kind):
+    from app.insight.versions import parse_change
+
+    found = parse_change(text)
+    assert found is None if kind is None else {k: v for k, v in found.items() if k != "url"} == kind
+
+
+def test_what_cannot_be_recognised_is_refused(client):
+    for text in ("", "hello there"):
+        assert client.post("/api/v1/insights", json={"source": {"type": "auto", "text": text}}).status_code == 400
+
+
+STORY = {
+    "headline": "Notes can be pinned.", "story": "A mark in the database.", "watch": [], "questions": [],
+    "steps": [{"file": "server/store.py", "what": "Keeps the mark.", "why": "It has to last."}],
+}  # fmt: skip
+
+
+def test_the_model_tells_the_story_and_a_wrong_file_is_sent_back(client, model_server):
+    model_server.replies.append("ok")  # the test of the connection
+    connection = {"base_url": model_server.url + "/v1", "api_key": "k", "model": "test-model"}
+    assert client.put("/api/v1/providers/custom", json=connection).status_code == 200
+    model_server.replies += [{**STORY, "steps": [{**STORY["steps"][0], "file": "made/up.py"}]}, STORY]
+    path, _ = analyse(client, {"type": "example"})
+    for _ in range(100):
+        record = client.get(path).json()
+        if not record["telling"]:
+            break
+        time.sleep(0.05)
+    story = client.get(f"{path}/result").json()["story"]
+    assert story["headline"] == "Notes can be pinned." and record["untold"] == ""
+    assert "made/up.py is not one of the files" in str(model_server.requests[-1][2])
+
+
+def test_edits_in_a_folder_and_the_terminal(tmp_path):
+    import os
+    import subprocess
+    import sys
+
+    from app.config import PROJECT_ROOT
+
+    git = ["git", "-c", "user.name=a", "-c", "user.email=a@b.c"]
+    (tmp_path / "a.py").write_text("def f(x):\n    return x\n")
+    for command in (["init", "-q"], ["add", "."], ["commit", "-qm", "First"]):
+        subprocess.run([*git, *command], cwd=tmp_path, check=True)
+    (tmp_path / "a.py").write_text("def f(x, y):\n    return x + y\n")
+    env = {**os.environ, "PYTHONPATH": str(PROJECT_ROOT), "DATA_DIR": str(tmp_path / "data")}
+    now, first = (subprocess.run([sys.executable, "-m", "app.cli", "explain", *extra], cwd=tmp_path, env=env, capture_output=True, text=True).stdout for extra in ([], ["HEAD"]))
+    assert "Takes y now." in " ".join(now.split()) and "First" in first and "new" in first

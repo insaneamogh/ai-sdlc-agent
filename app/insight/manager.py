@@ -19,11 +19,13 @@ from app.coding import uploads
 from app.coding.workspace import Workspace, WorkspaceError, parse_repo
 from app.config import PROJECT_ROOT, Settings
 from app.errors import ConflictError, NotFoundError, RateLimitedError, SDLCError
-from app.insight import history
+from app.insight import ask, history, versions
 from app.insight.index import Index
+from app.llm.client import LLMClient
 from app.utils.logger import logger
 
 LIMIT_SECONDS = 420
+CHANGES = {"change", "diff", "session", "example", "edits", "snippet"}  # these have a before and an after; for a snippet, nothing was before
 KEEP = 30  # analyses per person; older ones make room
 KEEP_CODE_DAYS = 30
 # Endings for code that is pasted without a name.
@@ -83,6 +85,8 @@ class InsightManager:
             record = json.loads(raw)
             if record["status"] == "working":
                 self._save({**record, "status": "failed", "error": "The app stopped while this was running. Start it again."})
+            elif record.get("telling"):
+                self._save({**record, "telling": False, "untold": "The app stopped while your model was writing."})
         self.clear_old()
 
     def clear_old(self) -> None:
@@ -113,26 +117,27 @@ class InsightManager:
 
     # ---- one analysis -----------------------------------------------------------
 
-    async def start(self, user: dict, source: dict, name: str) -> dict:
+    async def start(self, user: dict, source: dict, name: str, level: str = "new", session: Optional[Workspace] = None) -> dict:
         busy = [r for r in self.recent(user) if r["id"] in self._tasks]
         if len(busy) >= self.settings.max_active_runs:
             raise RateLimitedError(f"You already have {len(busy)} analyses running. Wait for one to finish.")
         record = {"id": uuid.uuid4().hex, "user_id": user["id"], "created_at": int(time.time() * 1000), "source": {k: v for k, v in source.items() if k != "code"},
-                  "name": name, "status": "working", "step": "Waiting for a free place", "error": None, "totals": None, "found": None}  # fmt: skip
+                  "name": name, "is_change": source["type"] in CHANGES, "level": level, "status": "working", "step": "Waiting for a free place", "error": None, "totals": None, "found": None}  # fmt: skip
         self._save(record)
-        task = asyncio.create_task(self._work(record, source, user))
+        task = asyncio.create_task(self._work(record, source, user, session))
         self._tasks[record["id"]] = task
         task.add_done_callback(lambda _: self._tasks.pop(record["id"], None))
         for old in self.recent(user, 500)[KEEP:]:
             await self.forget(old)
         return record
 
-    async def _work(self, record: dict, source: dict, user: dict) -> None:
+    async def _work(self, record: dict, source: dict, user: dict, session: Optional[Workspace]) -> None:
         insight_id, folder = record["id"], self.place(record["id"])
         folder.mkdir(parents=True, exist_ok=True, mode=0o700)
         try:
             async with self._turns:
-                await self._analyse(insight_id, folder, source, user)
+                await self._analyse(insight_id, folder, source, user, session)
+            await self.tell(insight_id, user, record["level"])
         except asyncio.CancelledError:
             self._update(insight_id, status="failed", error="Stopped")
         except SDLCError as e:
@@ -141,37 +146,80 @@ class InsightManager:
             logger.exception(f"Analysis {insight_id} failed")
             self._update(insight_id, status="failed", error=f"Something went wrong here ({type(e).__name__}).")
 
-    async def _analyse(self, insight_id: str, folder: Path, source: dict, user: dict) -> None:
+    async def _analyse(self, insight_id: str, folder: Path, source: dict, user: dict, session: Optional[Workspace]) -> None:
         ws, settings = Workspace(folder), self.accounts.settings_for(user)
+        past, told, before, found = None, None, None, {}
+        if source["type"] in CHANGES:
+            self._update(insight_id, step="Fetching the code before and after")
+            found = await versions.prepare(source, folder, settings, session)
+            before = {"root": str(folder / "before"), "paths": await asyncio.to_thread(_walk, folder / "before")}
+            paths = await asyncio.to_thread(_walk, ws.repo)
+            if found["title"] and source["type"] in ("change", "example", "edits") and " · " not in self._name(insight_id):
+                self._update(insight_id, name=found["title"])
+        else:
+            await self._fetch(insight_id, folder, source, user, ws, settings)
+            if source["type"] in ("git", "local"):
+                self._update(insight_id, step="Reading the history")
+                token = settings.github_token if source["type"] == "git" and parse_repo(source["url"])["host"] == "github.com" else ""
+                told = await history.collect(folder / "history", source, token)
+                if told and told.get("past"):
+                    old = Workspace(folder / "history" / "past")
+                    past = {"root": str(old.repo), "paths": await asyncio.to_thread(_walk, old.repo)}
+            paths = await ws.files()
+        if not paths and not (before and before["paths"]):
+            raise SDLCError("There are no files to look at in there")
+        job = {"root": str(ws.repo), "paths": paths, "cache": None, "past": past, "history": told, "before": before, "out": str(folder)}
+        await self._run_worker(insight_id, folder, job)
+        for name in ("history", "before"):
+            await asyncio.to_thread(shutil.rmtree, folder / name, True)
+        result = self.result(insight_id)
+        shown = [f for f in result["findings"] if not before or f.get("new")]
+        counts = {s: sum(f["severity"] == s for f in shown) for s in ("high", "medium", "low")}
+        self._update(insight_id, status="done", step="", totals=result["totals"], found=counts, kind=result["kind"], made_with=found.get("with", ""))
+
+    def _name(self, insight_id: str) -> str:
+        return json.loads(self._rows("SELECT record FROM insights WHERE id = ?", insight_id)[0][0])["name"]
+
+    async def _fetch(self, insight_id: str, folder: Path, source: dict, user: dict, ws: Workspace, settings: Settings) -> None:
         repo = parse_repo(source["url"]) if source["type"] == "git" else None
-        token = settings.github_token if repo and repo["host"] == "github.com" else ""
         self._update(insight_id, step=f"Fetching {repo['slug']}" if repo else "Preparing the code")
-        if source["type"] == "snippet":
-            await ws.create({"type": "empty"})
-            (ws.repo / source["file"]).write_text(source["code"], "utf-8")
+        if source["type"] == "demo":
+            await asyncio.to_thread(shutil.copytree, PROJECT_ROOT / "data" / "tour_project", ws.repo)
+            await ws.create_around()
         else:
             upload = uploads.find(user["id"], source["id"]) if source["type"] == "upload" else None
-            if source["type"] == "demo":
-                await asyncio.to_thread(shutil.copytree, PROJECT_ROOT / "data" / "tour_project", ws.repo)
-                await ws.create_around()
-            else:
-                await ws.create(source, token, upload)
-        past, told = None, None
-        if source["type"] in ("git", "local"):
-            self._update(insight_id, step="Reading the history")
-            told = await history.collect(folder / "history", source, token)
-            if told and told.get("past"):
-                old = Workspace(folder / "history" / "past")
-                paths = await asyncio.to_thread(_walk, old.repo)
-                past = {"root": str(old.repo), "paths": paths}
-        job = {"root": str(ws.repo), "paths": await ws.files(), "cache": None, "past": past, "history": told, "out": str(folder)}
-        if not job["paths"]:
-            raise SDLCError("There are no files to look at in there")
-        await self._run_worker(insight_id, folder, job)
-        await asyncio.to_thread(shutil.rmtree, folder / "history", True)
-        result = self.result(insight_id)
-        found = {s: sum(f["severity"] == s for f in result["findings"]) for s in ("high", "medium", "low")}
-        self._update(insight_id, status="done", step="", totals=result["totals"], found=found, kind=result["kind"])
+            await ws.create(source, settings.github_token if repo and repo["host"] == "github.com" else "", upload)
+
+    async def tell(self, insight_id: str, user: dict, level: str) -> None:
+        """Let the connected model write the story. Everything else is already there, so a failure only leaves this out."""
+        connection = self.accounts.connection(user)
+        if connection.kind == "demo":
+            return
+        self._update(insight_id, telling=True, untold="")
+        llm, problem = LLMClient(connection, self.accounts.settings_for(user)), ""
+        try:
+            result = self.result(insight_id)
+            result["story"] = await ask.tell(llm, result, self._name(insight_id), level, self.settings.max_context_chars)
+            (self.place(insight_id) / "insight.json").write_text(json.dumps(result), "utf-8")
+        except SDLCError as e:
+            problem = str(e)[:400]
+        except asyncio.CancelledError:
+            problem = "Stopped"
+            raise
+        except Exception as e:  # noqa: BLE001 - what was worked out without a model stays usable
+            logger.exception(f"The story of {insight_id} failed")
+            problem = f"Something went wrong here ({type(e).__name__})."
+        finally:
+            await llm.close()
+            self._update(insight_id, telling=False, untold=problem)
+
+    def tell_again(self, record: dict, user: dict, level: str) -> None:
+        if record["id"] in self._tasks:
+            raise ConflictError("Your model is already writing")
+        self._update(record["id"], level=level, telling=True, untold="")
+        task = asyncio.create_task(self.tell(record["id"], user, level))
+        self._tasks[record["id"]] = task
+        task.add_done_callback(lambda _: self._tasks.pop(record["id"], None))
 
     async def _run_worker(self, insight_id: str, folder: Path, job: dict) -> None:
         path = folder / "job.json"
@@ -271,4 +319,4 @@ def display_name(source: dict) -> Optional[str]:
         return parse_repo(source["url"])["slug"]
     if source["type"] == "local":
         return Path(source["path"]).name
-    return {"demo": "Notes, the tour project", "snippet": source.get("file"), "upload": source.get("name")}.get(source["type"])
+    return {"demo": "Notes, a sample project", "example": "Let people pin important notes", "diff": "A pasted diff", "edits": "Changes not committed yet", "change": source.get("name"), "session": source.get("name"), "snippet": source.get("file"), "upload": source.get("name")}.get(source["type"])

@@ -1,8 +1,9 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowUp, Download, ExternalLink, FileArchive, GitPullRequest, Hammer, PanelRight, Square, Trash2, Undo2 } from 'lucide-react';
+import { ArrowUp, Download, ExternalLink, FileArchive, Footprints, GitPullRequest, Hammer, PanelRight, Square, Trash2, Undo2 } from 'lucide-react';
 import api from './api';
 import Activity, { buildFeed } from './Activity';
 import DiffView from './DiffView';
+import insights from '../understand/api';
 import GraphView from './GraphView';
 import TraceView from './TraceView';
 import { Button, cx, duration, ErrorNote, isActive, Status, tokens, useToast } from './ui';
@@ -113,6 +114,7 @@ export default function Session({ id }) {
             {active && run.elsewhere ? <span className="self-center text-xs text-faint">Running in a terminal</span> : active ? <Button icon={Square} kind="danger" onClick={act(() => api.cancel(id))}>Stop</Button> : (
               <>
                 {planned && run.result?.outcome === 'planned' && <Button kind="primary" icon={Hammer} onClick={act(() => send('Carry out the plan.', 'build'))}>Build this</Button>}
+                {files.length > 0 && <Button kind="primary" icon={Footprints} onClick={async () => { try { go(`/explain/${(await insights.start({ type: 'session', id })).id}`); } catch (e) { toast(e.message, 'error'); } }}>Explain it to me</Button>}
                 {undoable && <Button icon={Undo2} onClick={act(async () => { const r = await api.undo(id); setStream((s) => s + 1); toast(r.kept.length ? `Undone, except ${r.kept.join(', ')}, which changed since` : `Undone in ${r.restored.length} ${r.restored.length === 1 ? 'file' : 'files'}`); })}>Undo last</Button>}
                 {files.length > 0 && <Button icon={Download} title="Only the changes, for git apply" onClick={act(async () => save(`${run.id.slice(0, 8)}.patch`, await api.diff(id)))}>Patch</Button>}
                 {files.length > 0 && !run.source.in_place && <a className="inline-flex items-center gap-2 rounded-lg border border-line bg-card px-3 py-2 text-sm hover:bg-sunk" title="The whole project with the changes" href={api.codeUrl(id)} download><FileArchive size={16} aria-hidden />Download</a>}
@@ -121,7 +123,7 @@ export default function Session({ id }) {
                   : files.length > 0 && run.source.type === 'git' && <PullRequest id={id} title={run.title} onDone={refresh} />}
                 <Button kind="quiet" icon={Trash2} aria-label="Delete session" onClick={async () => {
                   if (!window.confirm(run.source.in_place ? 'Delete this session, its trace and its undo history? Your folder stays as it is. This cannot be undone.' : 'Delete this session, its trace and its copy of the code? This cannot be undone.')) return;
-                  try { await api.remove(id); window.dispatchEvent(new Event('work-changed')); go('/'); } catch (e) { toast(e.message, 'error'); }
+                  try { await api.remove(id); window.dispatchEvent(new Event('work-changed')); go('/code'); } catch (e) { toast(e.message, 'error'); }
                 }} />
               </>
             )}
@@ -200,7 +202,7 @@ function PullRequest({ id, title, update, onDone }) {
   };
   return (
     <div className="relative">
-      <Button kind="primary" icon={GitPullRequest} aria-expanded={open} onClick={() => setOpen(!open)}>{update ? 'Push new changes' : 'Open pull request'}</Button>
+      <Button icon={GitPullRequest} aria-expanded={open} onClick={() => setOpen(!open)}>{update ? 'Push new changes' : 'Open pull request'}</Button>
       {open && (
         <form onSubmit={make} className="panel absolute right-0 top-full z-20 mt-2 w-80 max-w-[calc(100vw-2rem)] space-y-3 p-4 shadow-lg">
           <label className="block text-sm font-medium">{update ? 'What changed' : 'Title'}<input className="input mt-1.5 font-normal" value={name} onChange={(e) => setName(e.target.value)} maxLength={200} autoFocus /></label>

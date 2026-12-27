@@ -41,7 +41,7 @@ export default function Flows({ id, data, onOpen, onMap }) {
   const here = flow.steps[step];
   const choose = (i) => { setAt(i); setStep(0); setPlaying(false); };
   return (
-    <div className="grid items-start gap-6 lg:grid-cols-[17rem_minmax(0,1fr)]">
+    <div className="grid grid-cols-1 items-start gap-6 lg:grid-cols-[17rem_minmax(0,1fr)]">
       <section className="panel min-w-0 p-3 lg:sticky lg:top-4" aria-label="Things that happen">
         {flows.length > 8 && <Input aria-label="Filter" placeholder="Filter" value={text} onChange={(e) => setText(e.target.value)} className="mb-2 !py-2" />}
         <ul className="max-h-56 space-y-0.5 overflow-y-auto lg:max-h-[calc(100dvh-14rem)]">

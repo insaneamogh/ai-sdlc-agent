@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Code2, Compass, Layers, Loader2, LogOut, Plus, Settings as SettingsIcon, Ticket } from 'lucide-react';
+import { Code2, Footprints, Layers, Loader2, LogOut, Plus, Settings as SettingsIcon, Ticket } from 'lucide-react';
 import { listRuns } from '../api';
 import api from '../coding/api';
 import { ago, cx, isActive, Status } from '../coding/ui';
@@ -9,8 +9,8 @@ import { RunBadge } from './ui';
 const item = (on) => cx('flex items-center gap-2.5 rounded-lg px-2.5 py-2 text-sm', on ? 'bg-zinc-800 text-zinc-100' : 'text-zinc-400 hover:bg-zinc-900 hover:text-zinc-100');
 
 const KINDS = {
-  '/': { name: 'sessions', add: 'New session', list: () => api.recent(), busy: (r) => isActive(r.status), to: (r) => `/sessions/${r.id}`, title: (r) => r.title, state: (r) => <Status run={r} />, at: (r) => r.created_at },
-  '/understand': { name: 'analyses', add: 'New analysis', list: () => understand.recent(), busy: (r) => r.status === 'working', to: (r) => `/understand/${r.id}`, title: (r) => r.name, state: (r) => <Found r={r} />, at: (r) => r.created_at },
+  '/code': { name: 'sessions', add: 'New session', list: () => api.recent(), busy: (r) => isActive(r.status), to: (r) => `/sessions/${r.id}`, title: (r) => r.title, state: (r) => <Status run={r} />, at: (r) => r.created_at },
+  '/': { name: 'explanations', add: 'Explain something', list: () => understand.recent(), busy: (r) => r.status === 'working', to: (r) => `/explain/${r.id}`, title: (r) => r.name, state: (r) => <Found r={r} />, at: (r) => r.created_at },
   '/tickets': { name: 'runs', add: 'New ticket or review', list: () => listRuns(), busy: (r) => r.status === 'running', to: (r) => `/runs/${r.request_id}`, title: (r) => r.ticket.title, state: (r) => <RunBadge run={r} plain />, at: (r) => Date.parse(r.started_at) },
 };
 
@@ -50,8 +50,8 @@ export default function Sidebar({ user, path, tab, onLeave }) {
       </a>
       <nav aria-label="Main" className="space-y-0.5 px-3">
         <a href={`#${KINDS[tab] ? tab : '/'}`} className="mb-3 flex items-center justify-center gap-2 rounded-lg bg-brand px-3 py-2 text-sm font-medium text-on-brand hover:opacity-90"><Plus size={16} />{kind.add}</a>
-        <a href="#/" aria-current={tab === '/' ? 'page' : undefined} className={item(tab === '/')}><Code2 size={16} />Code</a>
-        <a href="#/understand" aria-current={tab === '/understand' ? 'page' : undefined} className={item(tab === '/understand')}><Compass size={16} />Understand</a>
+        <a href="#/" aria-current={tab === '/' ? 'page' : undefined} className={item(tab === '/')}><Footprints size={16} />Explain</a>
+        <a href="#/code" aria-current={tab === '/code' ? 'page' : undefined} className={item(tab === '/code')}><Code2 size={16} />Build with an agent</a>
         <a href="#/tickets" aria-current={tab === '/tickets' ? 'page' : undefined} className={item(tab === '/tickets')}><Ticket size={16} />Tickets and reviews</a>
         <a href="#/settings" aria-current={path === '/settings' ? 'page' : undefined} className={item(path === '/settings')}><SettingsIcon size={16} />Settings</a>
       </nav>

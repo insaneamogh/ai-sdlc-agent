@@ -13,17 +13,18 @@ const DOCUMENTS = [
 ];
 
 export default function Documents({ id, data, onTab }) {
-  const [at, setAt] = useState('audit');
+  const list = data.change ? [['change', 'This change, explained', 'EXPLAINED.md', 'To keep with the change, or to send to whoever reviews it'], ...DOCUMENTS] : DOCUMENTS;
+  const [at, setAt] = useState(list[0][0]);
   const [texts, setTexts] = useState({});
   const [error, setError] = useState('');
   const text = texts[at];
   useEffect(() => { if (texts[at] === undefined) api.document(id, at).then((t) => setTexts((x) => ({ ...x, [at]: t }))).catch((e) => setError(e.message)); }, [id, at]);
-  const [, , file] = DOCUMENTS.find(([key]) => key === at);
+  const [, , file] = list.find(([key]) => key === at);
   const { history } = data.standards;
   return (
-    <div className="grid items-start gap-6 lg:grid-cols-[17rem_minmax(0,1fr)]">
+    <div className="grid grid-cols-1 items-start gap-6 lg:grid-cols-[17rem_minmax(0,1fr)]">
       <nav aria-label="Documents" className="space-y-1.5 lg:sticky lg:top-4">
-        {DOCUMENTS.map(([key, title, , about]) => <button key={key} type="button" aria-current={at === key || undefined} onClick={() => { setAt(key); setError(''); }} className={cx('block w-full rounded-xl border p-3.5 text-left', at === key ? 'border-brand/60 bg-card' : 'border-transparent hover:bg-card')}><span className="block text-sm font-medium">{title}</span><span className="mt-0.5 block text-xs leading-relaxed text-faint">{about}</span></button>)}
+        {list.map(([key, title, , about]) => <button key={key} type="button" aria-current={at === key || undefined} onClick={() => { setAt(key); setError(''); }} className={cx('block w-full rounded-xl border p-3.5 text-left', at === key ? 'border-brand/60 bg-card' : 'border-transparent hover:bg-card')}><span className="block text-sm font-medium">{title}</span><span className="mt-0.5 block text-xs leading-relaxed text-faint">{about}</span></button>)}
         <button type="button" onClick={() => onTab('review')} className="block w-full rounded-xl p-3.5 text-left hover:bg-card"><span className="block text-sm font-medium">Fix list</span><span className="mt-0.5 block text-xs leading-relaxed text-faint">Choose findings on the review page and take them along as FIXES.md</span></button>
       </nav>
       <div className="min-w-0 space-y-6">

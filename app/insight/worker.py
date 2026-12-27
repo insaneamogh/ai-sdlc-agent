@@ -9,6 +9,7 @@ from typing import Dict, List
 
 from app.codegraph.graph import FactsCache
 from app.insight import map as project_map
+from app.insight import change as changes
 from app.insight import running, standards
 from app.insight.concepts import CONCEPTS
 from app.insight.project import Project, in_tests
@@ -58,7 +59,7 @@ def index(project: Project) -> dict:
     }  # fmt: skip
 
 
-def analyse(root: Path, paths: List[str], cache: Path = None, past: tuple = None, history: dict = None, say=lambda text: None) -> tuple:
+def analyse(root: Path, paths: List[str], cache: Path = None, past: tuple = None, history: dict = None, say=lambda text: None, before: tuple = None) -> tuple:
     """(everything the pages show, the index for later questions)."""
     say("Reading the files")
     facts = FactsCache(cache) if cache else None
@@ -78,9 +79,14 @@ def analyse(root: Path, paths: List[str], cache: Path = None, past: tuple = None
         say("Comparing with the code before AI assistants")
         old = Project(*past, facts)
         if any(True for _ in old.code):
-            before = standards.numbers(old)
-            before["slop"] = slop(review(old, Wiring(old)), before["lines"])
-            change = standards.compare(before, now)
+            then = standards.numbers(old)
+            then["slop"] = slop(review(old, Wiring(old)), then["lines"])
+            change = standards.compare(then, now)
+    flows, edited = wiring.flows(), None
+    if before:
+        say("Comparing before and after")
+        old = Project(*before, facts)
+        edited = changes.explain(changes.Version(old, Wiring(old)), changes.Version(project, wiring), findings, flows)
     languages = Counter()
     for source in project.code:
         languages[project_map.language_name(source.path)] += len(source.lines)
@@ -88,7 +94,7 @@ def analyse(root: Path, paths: List[str], cache: Path = None, past: tuple = None
     result = {
         "version": VERSION, "kind": running.kind_of(project, wiring, how), "about": _about(project), "languages": [{"name": n, "lines": k} for n, k in languages.most_common(12)],
         "totals": {"files": len(project.paths), "read": len(project.sources), "lines": sum(len(s.lines) for s in project.sources.values()), "symbols": project.graph.stats()["symbols"], "links": len(drawn["links"])},
-        "map": drawn, "flows": wiring.flows(), "findings": findings, "concepts": concepts(project),
+        "map": drawn, "change": edited, "story": None, "flows": flows, "findings": findings, "concepts": concepts(project),
         "start_here": [f["path"] for f in sorted(code, key=lambda f: (-(f["in"] + f["out"]), f["path"]))[:8]],
         "run": {"commands": running.commands(project), "ports": running.ports(project), "settings": settings, "transports": how, "state": held, "costs": running.costs(project, wiring), **around},
         "checks": [c._asdict() for c in running.checks(project, wiring, around, settings, findings, held)],
@@ -123,7 +129,8 @@ def main(job_file: str) -> None:
     _limit()
     job: Dict = json.loads(Path(job_file).read_text("utf-8"))
     past = (Path(job["past"]["root"]), job["past"]["paths"]) if job.get("past") else None
-    result, told = analyse(Path(job["root"]), job["paths"], Path(job["cache"]) if job.get("cache") else None, past, job.get("history"), _steady)
+    result, told = analyse(Path(job["root"]), job["paths"], Path(job["cache"]) if job.get("cache") else None, past, job.get("history"), _steady,
+                           (Path(job["before"]["root"]), job["before"]["paths"]) if job.get("before") else None)  # fmt: skip
     out = Path(job["out"])
     for name, data in (("insight.json", result), ("index.json", told)):
         # Half of a character pair can be in the source of a file, and cannot be written as UTF-8.

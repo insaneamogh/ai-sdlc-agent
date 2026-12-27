@@ -6,7 +6,8 @@ const q = encodeURIComponent;
 
 export default {
   recent: () => call('GET', ''),
-  start: (source) => call('POST', '', { source }),
+  start: (source, level = localStorage.getItem('reader') || 'new') => call('POST', '', { source, level }),
+  story: (id, level) => call('POST', `/${id}/story`, { level }),
   read: (id) => call('GET', `/${id}`),
   remove: (id) => call('DELETE', `/${id}`),
   result: (id) => call('GET', `/${id}/result`),

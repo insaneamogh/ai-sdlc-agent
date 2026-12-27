@@ -123,7 +123,8 @@ def purpose_of(project: Project, wiring: Wiring, source: Source, layer: str) -> 
     if layer == "tests" and names:
         return f"Checks: {_listed([re.sub(r'^test_?', '', n).replace('_', ' ') for n in names if n.lower().startswith('test')] or names)}.", False
     if names:
-        return f"Defines {_listed(names)}.", False
+        told = next(((project.graph.symbols[n].name, a) for n in nodes if (a := project.about(n))), None)
+        return f"Defines {_listed(names)}." + (f" {told[0]}: {told[1]}" if told else ""), False
     found = {"CSS": "Colours, sizes and layout of the interface.", "SQL": "SQL statements for the database.", "JSON": "Data or settings in JSON form.",
              "YAML": "Settings in YAML form.", "TOML": "Settings in TOML form.", "HTML": "A web page.", "Notebook": "A notebook: code, results and notes together."}  # fmt: skip
     return found.get(language_name(source.path), "Code that runs when the file is loaded." if language_of(source.path) else f"Settings for {source.name.strip('.')}." if source.name.startswith(".") else "A text file."), False

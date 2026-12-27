@@ -34,7 +34,7 @@ HELP = """\
 
 def parse(argv: List[str]) -> argparse.Namespace:
     p = argparse.ArgumentParser(prog="sdlc", description="A coding agent that works in the current folder, on your own model key.",
-                                epilog="Other commands: sdlc login, sdlc web, sdlc undo, sdlc demo")
+                                epilog="Other commands: sdlc explain [commit], sdlc login, sdlc web, sdlc undo, sdlc demo")
     p.add_argument("task", nargs="*", help="what to do; leave out to start a conversation")
     p.add_argument("-C", dest="folder", default=".", metavar="DIR", help="work in this folder")
     p.add_argument("-p", "--print", dest="headless", action="store_true", help="do the task without asking anything, print the result and exit")
@@ -47,6 +47,9 @@ def parse(argv: List[str]) -> argparse.Namespace:
     p.add_argument("-c", "--continue", dest="resume", action="store_true", help="carry on with the last session in this folder")
     p.add_argument("--port", type=int, default=8001, help="for sdlc web")
     a = p.parse_args(argv)
+    if a.task and a.task[0] == "explain" and len(a.task) <= 2 and (len(a.task) == 1 or re.fullmatch(r"HEAD[~^\d]*|[0-9a-f]{7,40}", a.task[1])):
+        a.command, a.commit, a.task = "explain", (a.task[1:] or [""])[0], []
+        return a
     a.command = a.task.pop(0) if a.task and a.task[0] in ("login", "web", "undo", "demo") and (len(a.task) == 1) else ""
     if a.headless and not a.task and not a.command and not sys.stdin.isatty():
         a.task = [sys.stdin.read()]
@@ -679,6 +682,57 @@ async def headless(session: Session) -> int:
     return EXITS.get(done["outcome"], 1)
 
 
+# ---- explain ------------------------------------------------------------------
+
+async def explain(folder: Path, commit: str) -> int:
+    """What a commit does, or what is not committed yet, told from the code alone. Nothing leaves this machine."""
+    import tempfile
+    os.environ["WORKSPACE_ALLOWED_ROOTS"] = str(folder)
+    from app.config import get_settings
+    get_settings.cache_clear()
+    from app.insight import versions, worker
+    from app.insight.manager import _walk
+    with tempfile.TemporaryDirectory(prefix="sdlc-") as scratch:
+        place = Path(scratch)
+        told = await versions.prepare({"type": "edits", "path": str(folder), "ref": commit}, place, get_settings())
+        result, _ = worker.analyse(place / "repo", _walk(place / "repo"), before=(place / "before", _walk(place / "before")))
+    change, out = result["change"], console()
+    code = lambda text: re.sub(r"`([^`]+)`", lambda m: f"[cyan]{_plain(m[1])}[/cyan]", _plain(text))  # noqa: E731
+    if not change["steps"]:
+        out.print("Nothing is different from the last commit. For an earlier one: [b]sdlc explain HEAD[/b]" if not commit else change["summary"])
+        return 0
+    out.print(f"\n[b]{_plain(told['title'])}[/b]\n{code(change['summary'])}")
+    for news in change["news"]:
+        out.print(f"  [green]new[/green] {_plain(news['name'])}  [dim]{_plain(news['what'])}[/dim]")
+    found = {f["id"]: f for f in result["findings"]}
+    for number, step in enumerate(change["steps"], 1):
+        out.print(f"\n[b]{number}. {_plain(step['file'])}[/b]  [green]+{step['added']}[/green] [red]-{step['removed']}[/red]\n   [dim]{_plain(step['purpose'])}[/dim]")
+        for note in step["notes"]:
+            out.print(f"   {code(note)}")
+        for part in step["parts"]:
+            mark = {"added": "[green]new[/green]    ", "changed": "[yellow]changed[/yellow]", "removed": "[red]removed[/red]"}[part["status"]]
+            out.print(f"   {mark} [b]{_plain(part['name'])}[/b]  {code(' '.join(x for x in (part['about'], *part['said']) if x))}")
+        for left in step["left_behind"]:
+            out.print(f"   [red]still used[/red] {_plain(left['name'])} in {left['file']}:{left['line']}, although it is gone")
+        outside = [r["file"] for r in step["reaches"] if not r["changed"]]
+        if outside:
+            out.print(f"   [dim]not changed, but uses this:[/dim] {_plain(', '.join(outside[:4]))}")
+    marks = [found[i] for s in change["steps"] for i in s["findings"]]
+    if marks or change["untested"]:
+        out.print("\n[b]Before you accept it[/b]")
+    for f in marks:
+        out.print(f"  {f['file']}:{f['line']}  [b]{_plain(f['title'])}[/b]. {code(f['why'])}")
+    if change["untested"]:
+        out.print("  No test covers this change.")
+    out.print("\n[dim]Walk through it in the browser: sdlc web[/dim]")
+    return 0
+
+
+def _plain(text: str) -> str:
+    """Square brackets in code are not markup."""
+    return text.replace("[", "\\[")
+
+
 # ---- web ----------------------------------------------------------------------
 
 def web(args: argparse.Namespace, folder: Path) -> int:
@@ -738,6 +792,8 @@ def main(argv: Optional[List[str]] = None) -> int:
         folder = Path(args.folder).expanduser().resolve()
         if args.command == "web":
             return web(args, folder)
+        if args.command == "explain":
+            return asyncio.run(explain(folder, args.commit))
         if args.command not in ("login", "demo"):
             check_in_place(folder)
         return asyncio.run(run(args, folder))

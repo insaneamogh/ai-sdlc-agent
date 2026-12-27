@@ -11,7 +11,7 @@ import Session from './coding/Session';
 import Start from './coding/Start';
 import { ToastProvider } from './coding/ui';
 import Insight from './understand/Insight';
-import Understand from './understand/Understand';
+import ExplainHome from './understand/Home';
 
 const go = (path) => { window.location.hash = path; };
 
@@ -53,11 +53,11 @@ export default function App() {
 
   const runId = path.match(/^\/runs\/([\w-]+)$/)?.[1];
   const sessionId = path.match(/^\/sessions\/(\w+)$/)?.[1];
-  const [, insightId, insightTab] = path.match(/^\/understand\/(\w+)(?:\/(\w+))?$/) || [];
-  const tab = insightId || path === '/understand' ? '/understand' : runId || path === '/tickets' ? '/tickets' : sessionId || path === '/' ? '/' : '';
-  let page = <Start user={user} onChange={setUser} onOpen={(id) => go(`/sessions/${id}`)} />;
+  const [, insightId, insightTab] = path.match(/^\/(?:explain|understand)\/(\w+)(?:\/(\w+))?$/) || [];
+  const tab = runId || path === '/tickets' ? '/tickets' : sessionId || path === '/code' ? '/code' : insightId || path === '/' ? '/' : '';
+  let page = <ExplainHome user={user} onChange={setUser} />;
+  if (path === '/code') page = <Start user={user} onChange={setUser} onOpen={(id) => go(`/sessions/${id}`)} />;
   if (path === '/tickets') page = <Home user={user} onOpen={(id) => go(`/runs/${id}`)} />;
-  if (path === '/understand') page = <Understand user={user} onChange={setUser} />;
   if (runId) page = <Run key={runId} runId={runId} user={user} />;
   if (path === '/settings') page = <Settings user={user} onChange={setUser} />;
   if (path === '/welcome') page = <Welcome user={user} onChange={setUser} onDone={() => go('/')} />;
@@ -71,7 +71,7 @@ export default function App() {
         <div className="px-4 sm:px-6 h-14 flex items-center gap-3 sm:gap-6">
           <a href="#/" aria-label="AI SDLC Agent" className="bg-gradient-to-br from-orange-500 to-orange-700 rounded-lg p-1.5"><Layers size={17} /></a>
           <nav aria-label="Main" className="mr-auto flex gap-1 overflow-x-auto text-sm">
-            {[['/', 'Code'], ['/understand', 'Understand'], ['/tickets', 'Tickets']].map(([to, label]) => (
+            {[['/', 'Explain'], ['/code', 'Build'], ['/tickets', 'Tickets']].map(([to, label]) => (
               <a key={to} href={`#${to}`} aria-current={tab === to ? 'page' : undefined}
                 className={`whitespace-nowrap rounded-lg px-3 py-1.5 ${tab === to ? 'bg-zinc-800 text-zinc-100' : 'text-zinc-400 hover:text-zinc-100'}`}>{label}</a>
             ))}

@@ -1,0 +1,138 @@
+diff --git a/server/app.py b/server/app.py
+--- a/server/app.py
++++ b/server/app.py
+@@ -31,6 +31,19 @@ def add_note(note: NewNote):
+         raise HTTPException(400, str(error))
+ 
+ 
++class Pin(BaseModel):
++    pinned: bool
++
++
++@app.put("/api/notes/{note_id}/pin", status_code=204)
++def pin_note(note_id: int, pin: Pin):
++    """Keep a note at the top of the list, or let it go again."""
++    try:
++        notebook.pin(note_id, pin.pinned)
++    except ValueError as error:
++        raise HTTPException(409, str(error))
++
++
+ @app.delete("/api/notes/{note_id}", status_code=204)
+ def delete_note(note_id: int):
+     """Throw a note away."""
+diff --git a/server/notebook.py b/server/notebook.py
+--- a/server/notebook.py
++++ b/server/notebook.py
+@@ -1,6 +1,7 @@
+ """The rules of the notebook: what counts as a note, and what happens to it."""
+ 
+ MAX_LENGTH = 500
++MAX_PINNED = 3
+ 
+ 
+ class Notebook:
+@@ -21,6 +22,14 @@ class Notebook:
+         """Newest first. Without a word, everything."""
+         return self.store.search_notes(word) if word else self.store.all_notes()
+ 
++    def pin(self, note_id: int, pinned: bool) -> None:
++        """Keeps a note at the top. Only a few can be pinned, or the top would mean nothing."""
++        # Check if pinned
++        if pinned and self.store.count_pinned() >= MAX_PINNED:
++            raise ValueError(f"Only {MAX_PINNED} notes can be pinned")
++        if not self.store.set_pinned(note_id, pinned):
++            raise KeyError(note_id)
++
+     def remove(self, note_id: int) -> None:
+         self.store.delete_note(note_id)
+ 
+diff --git a/server/store.py b/server/store.py
+--- a/server/store.py
++++ b/server/store.py
+@@ -8,23 +8,23 @@ class Store:
+     def __init__(self, path: str = ""):
+         self.path = path or os.environ.get("NOTES_DATABASE", "notes.db")
+         with self.connect() as db:
+-            db.execute("CREATE TABLE IF NOT EXISTS notes (id INTEGER PRIMARY KEY, text TEXT, created TEXT DEFAULT CURRENT_TIMESTAMP)")
++            db.execute("CREATE TABLE IF NOT EXISTS notes (id INTEGER PRIMARY KEY, text TEXT, created TEXT DEFAULT CURRENT_TIMESTAMP, pinned INTEGER DEFAULT 0)")
+ 
+     def connect(self):
+         return sqlite3.connect(self.path)
+ 
+     def insert_note(self, text: str) -> dict:
+         with self.connect() as db:
+-            row = db.execute("INSERT INTO notes (text) VALUES (?) RETURNING id, text, created", (text,)).fetchone()
++            row = db.execute("INSERT INTO notes (text) VALUES (?) RETURNING id, text, created, pinned", (text,)).fetchone()
+         return self.as_dict(row)
+ 
+     def all_notes(self) -> list:
+         with self.connect() as db:
+-            return [self.as_dict(r) for r in db.execute("SELECT id, text, created FROM notes ORDER BY id DESC")]
++            return [self.as_dict(r) for r in db.execute("SELECT id, text, created, pinned FROM notes ORDER BY pinned DESC, id DESC")]
+ 
+     def search_notes(self, word: str) -> list:
+         with self.connect() as db:
+-            rows = db.execute(f"SELECT id, text, created FROM notes WHERE text LIKE '%{word}%' ORDER BY id DESC")
++            rows = db.execute(f"SELECT id, text, created, pinned FROM notes WHERE text LIKE '%{word}%' ORDER BY pinned DESC, id DESC")
+             return [self.as_dict(r) for r in rows]
+ 
+     def delete_note(self, note_id: int) -> None:
+@@ -34,5 +34,14 @@ class Store:
+         except Exception:
+             pass
+ 
++    def set_pinned(self, note_id: int, pinned: bool) -> int:
++        """Marks a note as pinned or not. Answers how many notes were changed: 0 when there is no such note."""
++        with self.connect() as db:
++            return db.execute("UPDATE notes SET pinned = ? WHERE id = ?", (int(pinned), note_id)).rowcount
++
++    def count_pinned(self) -> int:
++        with self.connect() as db:
++            return db.execute("SELECT COUNT(*) FROM notes WHERE pinned = 1").fetchone()[0]
++
+     def as_dict(self, row) -> dict:
+-        return {"id": row[0], "text": row[1], "created": row[2]}
++        return {"id": row[0], "text": row[1], "created": row[2], "pinned": bool(row[3])}
+diff --git a/web/src/App.jsx b/web/src/App.jsx
+--- a/web/src/App.jsx
++++ b/web/src/App.jsx
+@@ -1,6 +1,6 @@
+ import React, { useEffect, useState } from 'react';
+ import NoteForm from './NoteForm';
+-import { loadNotes, removeNote } from './api';
++import { loadNotes, pinNote, removeNote } from './api';
+ 
+ /** The whole page: a search box, a form and the list of notes. */
+ export default function App() {
+@@ -16,6 +16,13 @@ export default function App() {
+     await removeNote(id);
+     refresh();
+   };
++  const pin = async (note) => {
++    try {
++      await pinNote(note.id, !note.pinned);
++    } catch (error) {
++    }
++    refresh();
++  };
+   useEffect(() => { refresh(); }, []);
+ 
+   return (
+@@ -24,7 +31,7 @@ export default function App() {
+       <input aria-label="Search" value={word} onChange={(e) => setWord(e.target.value)} />
+       <button onClick={refresh}>Search</button>
+       <NoteForm onSaved={refresh} />
+-      <ul>{notes.map((n) => <li key={n.id}>{n.text} <button onClick={() => remove(n.id)}>Delete</button></li>)}</ul>
++      <ul>{notes.map((n) => <li key={n.id}>{n.text} <button onClick={() => pin(n)}>{n.pinned ? 'Unpin' : 'Pin'}</button> <button onClick={() => remove(n.id)}>Delete</button></li>)}</ul>
+     </main>
+   );
+ }
+diff --git a/web/src/api.js b/web/src/api.js
+--- a/web/src/api.js
++++ b/web/src/api.js
+@@ -10,3 +10,4 @@ async function send(method, path, body) {
+ export const loadNotes = (word) => send('GET', `/notes?search=${encodeURIComponent(word)}`);
+ export const saveNote = (text) => send('POST', '/notes', { text });
+ export const removeNote = (id) => send('DELETE', `/notes/${id}`);
++export const pinNote = (id, pinned) => send('PUT', `/notes/${id}/pin`, { pinned });

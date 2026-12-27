@@ -37,6 +37,44 @@ Where a simpler version would do the same, show it in `instead`: the way an expe
 Report at most 15 findings, the most important first. Each needs the exact file, the first and last line, and `quote`: the first of those lines, copied exactly. Do not repeat what the list of known findings already has. Do not report style that a formatter would change. An empty list is a good answer when the code is sound: never fill it up."""
 
 
+CHANGE = f"""You explain a code change to the person who has to answer for it. Often an AI assistant wrote the change, and this person wants to understand it, not just accept it. {RULES}
+
+You get facts worked out from the code before and after (these are right), and the diff. Tell the change as a short story:
+- `headline`: what is different for the people who use the program, in one plain sentence. If nothing is, say what is different for those who maintain it.
+- `story`: 3 to 6 sentences. The problem or wish behind the change as far as the change shows it, the idea used to solve it, and how the parts work together. No list of files.
+- `steps`: one for each file that matters, in the order given. `what`: what the new code does and how, naming the lines that carry it. `why`: why it is needed for the whole, or what would go wrong without it. `instead`: only when there is a real choice, one other way it could have been done, and what each way costs.
+- `watch`: up to three things that could go wrong or that the change leaves open. Only real ones, each with its place as `file:line`. Leave empty when there are none.
+- `questions`: up to three questions that someone who understood the change can answer and someone who only skimmed it cannot, with short answers. Ask about reasons and consequences, not names."""
+
+PROJECT = f"""You introduce a codebase to someone who opens it for the first time. {RULES}
+
+- `headline`: what this project does for its users, in one plain sentence.
+- `story`: 4 to 8 sentences on how it works: what comes in, the parts it passes through in order, what is stored where, and what comes out. Name the main files in backticks.
+- `steps`: the 3 to 6 files to read first, in order. `what`: what the file does. `why`: why to read it at this point.
+- `watch`: up to three things that surprise newcomers here.
+- `questions`: up to three questions to check whether someone understood how the project works, with short answers."""
+
+
+class Step(BaseModel):
+    file: str
+    what: str = Field(max_length=1200)
+    why: str = Field(max_length=900)
+    instead: str = Field("", max_length=900)
+
+
+class Question(BaseModel):
+    question: str = Field(max_length=400)
+    answer: str = Field(max_length=700)
+
+
+class Story(BaseModel):
+    headline: str = Field(max_length=300)
+    story: str = Field(max_length=2500)
+    steps: List[Step] = Field(max_length=40)
+    watch: List[str] = Field(default_factory=list, max_length=4)
+    questions: List[Question] = Field(default_factory=list, max_length=4)
+
+
 class Text(BaseModel):
     text: str = Field(min_length=1, max_length=12_000)
 
@@ -154,3 +192,45 @@ async def review(llm: LLMClient, index: Index, result: dict, budget: int) -> dic
         })  # fmt: skip
     return {"summary": output.summary, "findings": found, "files": chosen}
 
+
+def _diff_of(step: dict) -> str:
+    return "\n...\n".join("\n".join(f"{(n if n is not None else o):>5} {sign}{text}" for sign, o, n, text in piece) for piece in step["hunks"])
+
+
+async def tell(llm: LLMClient, result: dict, title: str, level: str, budget: int) -> dict:
+    """The story of a change, or of a whole project when nothing changed."""
+    change = result["change"]
+    parts = [READER[level], _block("project", _overview(result))]
+    if change and change["steps"] and all(s["status"] == "added" for s in change["steps"]):
+        parts.append("All of this is new to the reader. Nothing is known about what was there before, so explain what the code does rather than what changed.")
+    if change:
+        facts, diffs, left = [f"Title given by its author: {title}", change["summary"]], [], budget
+        for step in change["steps"]:
+            lines = [f"{step['file']} ({step['status']}, +{step['added']} -{step['removed']}): {step['purpose']}"]
+            lines += [f"  {p['status']} {p['name']}: {' '.join(p['said'])}" for p in step["parts"]]
+            lines += [f"  {n}" for n in step["notes"]]
+            lines += [f"  used by {r['file']}" + ("" if r["changed"] else ", which was not changed") for r in step["reaches"][:6]]
+            lines += [f"  still used in {b['file']}:{b['line']} although it was removed: {b['name']}" for b in step["left_behind"]]
+            facts.append("\n".join(lines))
+            text = f"=== {step['file']} ===\n{_diff_of(step)}"
+            if len(text) < left:
+                left -= len(text)
+                diffs.append(text)
+            else:
+                diffs.append(f"=== {step['file']} ===\n(too long to show)")
+        found = [f"{f['file']}:{f['line']} {f['title']}. {f['note']}" for f in result["findings"] if f.get("new")]
+        parts += [_block("facts", "\n\n".join(facts)), _block("findings", "\n".join(found) or "none"), _block("diff", "\n\n".join(diffs))]
+        names = {s["file"] for s in change["steps"]}
+    else:
+        names = {f["path"] for f in result["map"]["files"]}
+        flows = "\n".join(f"{f['title']}: " + " -> ".join(s["name"] for s in f["steps"]) for f in result["flows"][:12])
+        files = "\n".join(f"{f['path']}: {f['purpose']}" for f in result["map"]["files"] if f["layer"] not in ("docs", "tests"))
+        parts += [_block("paths_through_the_code", flows or "none"), _block("files", files[: budget // 2])]
+
+    def check(output: Story) -> None:
+        for step in output.steps:
+            if step.file not in names:
+                raise ValueError(f"{step.file} is not one of the files. Use the names as given")
+
+    output = await llm.ask("Storyteller", CHANGE if change else PROJECT, "\n\n".join(parts), Story, check)
+    return {**output.model_dump(), "model": llm.connection.model, "level": level}

@@ -83,6 +83,35 @@ def fixes(name: str, data: dict, chosen: List[dict]) -> str:
     return "\n\n".join(parts) + "\n"
 
 
+# ---- a change ---------------------------------------------------------------------------------
+
+
+def change(name: str, data: dict) -> str:
+    """The explanation of a change, to keep with it or to send to a reviewer."""
+    told, story = data["change"], data["story"]
+    parts = [f"# {name}", story["headline"] if story else told["summary"]]
+    if story:
+        parts.append(story["story"])
+    by = {s["file"]: s for s in story["steps"]} if story else {}
+    if told["news"]:
+        parts.append("## New to the project\n\n" + "\n".join(f"- `{n['name']}`: {n['what']} {_place(n)}" for n in told["news"]))
+    for number, step in enumerate(told["steps"], 1):
+        lines = [f"## {number}. `{step['file']}`", f"{step['purpose']} _(+{step['added']} -{step['removed']})_"]
+        if step["file"] in by:
+            lines += [by[step["file"]]["what"], f"**Why:** {by[step['file']]['why']}"] + ([f"**Another way:** {by[step['file']]['instead']}"] if by[step["file"]]["instead"] else [])
+        lines.append("\n".join(f"- {n}" for n in step["notes"]))
+        lines.append("\n".join(f"- **{p['name']}** ({p['status']}). {p['about']} {' '.join(p['said'])}".rstrip() for p in step["parts"]))
+        if step["reaches"]:
+            lines.append("Used by " + ", ".join(f"`{r['file']}`" for r in step["reaches"]) + ".")
+        lines += [f"**Careful:** `{b['name']}` is gone, but `{b['file']}:{b['line']}` still uses it." for b in step["left_behind"]]
+        parts.append("\n\n".join(x for x in lines if x))
+    found = [f for f in data["findings"] if f.get("new")]
+    open_ends = [f"- `{f['file']}:{f['line']}` {f['title']}. {f['why']}" for f in found] + [f"- {w}" for w in (story or {}).get("watch", [])]
+    if open_ends:
+        parts.append("## Look at this before you accept it\n\n" + "\n".join(open_ends))
+    return "\n\n".join(parts) + "\n"
+
+
 # ---- the audit --------------------------------------------------------------------------------
 
 
@@ -271,5 +300,5 @@ def runbook(name: str, data: dict) -> str:
     return "\n\n".join(parts) + "\n"
 
 
-DOCUMENTS: Dict[str, Callable] = {"overview": overview, "audit": audit, "standards": standards, "runbook": runbook}
-FILENAMES = {"overview": "HOW_IT_WORKS.md", "audit": "AUDIT.md", "standards": "CODING_STANDARDS.md", "runbook": "RUNBOOK.md", "fixes": "FIXES.md"}
+DOCUMENTS: Dict[str, Callable] = {"change": change, "overview": overview, "audit": audit, "standards": standards, "runbook": runbook}
+FILENAMES = {"change": "EXPLAINED.md", "overview": "HOW_IT_WORKS.md", "audit": "AUDIT.md", "standards": "CODING_STANDARDS.md", "runbook": "RUNBOOK.md", "fixes": "FIXES.md"}

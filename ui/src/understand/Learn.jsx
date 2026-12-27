@@ -12,7 +12,7 @@ export default function Learn({ data, onOpen }) {
   return (
     <div className="space-y-8">
       {c && (
-        <div className="grid items-start gap-6 lg:grid-cols-[17rem_minmax(0,1fr)]">
+        <div className="grid grid-cols-1 items-start gap-6 lg:grid-cols-[17rem_minmax(0,1fr)]">
           <nav aria-label="Ideas" className="panel max-h-64 space-y-4 overflow-y-auto p-3 lg:sticky lg:top-4 lg:max-h-[calc(100dvh-10rem)]">
             {Object.entries(groups).map(([name, items]) => (
               <div key={name}><h3 className="px-2.5 pb-1 text-xs text-faint">{name}</h3>
