@@ -2,14 +2,16 @@
 
 import json
 import re
+import uuid
 from typing import Literal, Optional
 
 from fastapi import APIRouter, Depends, Query, Request
-from fastapi.responses import PlainTextResponse, StreamingResponse
+from fastapi.responses import FileResponse, PlainTextResponse, StreamingResponse
 from pydantic import BaseModel, Field
+from starlette.background import BackgroundTask
 
 from app.api.auth import current_user, user_settings
-from app.coding import lsp
+from app.coding import lsp, uploads
 from app.coding.demo import TASK as DEMO_TASK
 from app.coding.graph import LiveGraph
 from app.coding.manager import ACTIVE, SessionManager, alive_elsewhere
@@ -25,10 +27,12 @@ Mode = Literal["build", "plan"]
 
 
 class Source(BaseModel):
-    type: Literal["git", "local", "empty", "demo"] = "git"
+    type: Literal["git", "upload", "local", "empty", "demo"] = "git"
     url: str = Field("", max_length=500)
     ref: str = Field("", max_length=200)
     path: str = Field("", max_length=1000)
+    id: str = Field("", max_length=64, description="upload only: what POST /sessions/uploads answered")
+    name: str = Field("", max_length=200, description="upload only: what to call it")
     in_place: bool = Field(False, description="local only: change the folder itself instead of a copy")
 
 
@@ -91,8 +95,15 @@ async def create(body: NewSession, request: Request, user: dict = Depends(curren
     if source["type"] == "demo":
         source, task = {"type": "demo"}, DEMO_TASK
     elif source["type"] == "git":
-        parse_repo(source["url"])
-        source.pop("in_place")
+        repo = parse_repo(source["url"])
+        source = {k: source[k] for k in ("type", "url", "ref")}
+        if repo["host"] == "github.com":
+            async with GitHubService(settings) as github:
+                await github.check_access(repo["slug"])
+    elif source["type"] == "upload":
+        if not uploads.find(user["id"], source["id"]):
+            raise SDLCError("Upload the code first")
+        source = {"type": "upload", "id": source["id"], "name": source["name"].strip() or "Uploaded project"}
     elif source["type"] == "local":
         if not _roots(settings):
             raise SDLCError("Local folders are turned off here. Start the server with `sdlc web`, or set WORKSPACE_ALLOWED_ROOTS.")
@@ -105,6 +116,12 @@ async def create(body: NewSession, request: Request, user: dict = Depends(curren
     options = {"mode": body.mode, "permission": body.permission}
     session_id = await sessions(request).start(user, task, source, options, body.provider, body.model)
     return _view(sessions(request).get(session_id))
+
+
+@router.post("/uploads", status_code=201)
+async def upload(request: Request, user: dict = Depends(current_user)):
+    """Send a project as a ZIP, as the raw body of the request. Start a session with the id this answers."""
+    return await uploads.save(user["id"], request.stream())
 
 
 @router.get("")
@@ -178,6 +195,19 @@ def diff(session: dict = Depends(owned)):
     return session["diff"] or ""
 
 
+@router.get("/{session_id}/code.zip")
+async def code(request: Request, session: dict = Depends(owned)):
+    """The whole project as the agent left it."""
+    ws = sessions(request).workspace(session["id"])
+    if session["status"] in ACTIVE:
+        raise ConflictError("Wait for the session to finish")
+    if not ws.exists:
+        raise ConflictError("The workspace has expired. Download the patch instead.")
+    path = ws.dir / f"download-{uuid.uuid4().hex}.zip"
+    await ws.archive(path)
+    return FileResponse(path, media_type="application/zip", filename=f"code-{session['id'][:8]}.zip", background=BackgroundTask(path.unlink, missing_ok=True))
+
+
 @router.get("/{session_id}/trace")
 def trace(request: Request, session: dict = Depends(owned)):
     """Every model call, tool call and check, without the bulky text."""
@@ -204,14 +234,16 @@ def graph(request: Request, symbol: str = Query("", max_length=300), session: di
 
 @router.post("/{session_id}/pull-request", status_code=201)
 async def pull_request(body: PullRequest, request: Request, session: dict = Depends(owned), settings: Settings = Depends(user_settings)):
-    """Push the changes to a new branch and open a draft pull request with the user's own GitHub token."""
+    """Push the changes to a new branch and open a draft pull request with the user's own GitHub token. Once there is
+    one, push what changed since to the same branch."""
     result, ws = session["result"] or {}, sessions(request).workspace(session["id"])
+    there = result.get("pull_request")
     if session["status"] in ACTIVE:
         raise ConflictError("Wait for the session to finish")
-    if session["source"]["type"] != "git" or not result.get("files"):
+    if session["source"]["type"] != "git" or not (there or result.get("files")):
         raise ConflictError("There is nothing to open a pull request for")
-    if result.get("pull_request"):
-        raise ConflictError("This session already has a pull request")
+    if there and not result.get("unpushed"):
+        raise ConflictError("The pull request already has these changes")
     repo = parse_repo(session["source"]["url"])
     if repo["host"] != "github.com":
         raise ConflictError("Pull requests can only be opened on GitHub. Download the patch instead.")
@@ -221,14 +253,17 @@ async def pull_request(body: PullRequest, request: Request, session: dict = Depe
         raise ConflictError("The workspace has expired. Download the patch instead.")
     title = body.title.strip() or session["title"]
     slug = re.sub(r"[^a-z0-9]+", "-", title.lower()).strip("-")[:40] or "change"
-    branch = f"sdlc-agent/{slug}-{session['id'][:6]}"
+    branch = result["branch"] if there else f"sdlc-agent/{slug}-{session['id'][:6]}"
     checked = f"Checked with `{result['evidence']}`." if result.get("evidence") else f"Not verified: {result.get('reason') or 'no check was run'}."
     async with GitHubService(settings) as github:
-        base = session["source"].get("ref") or await github.default_branch(repo["slug"])
+        base = "" if there else session["source"].get("ref") or await github.default_branch(repo["slug"])
         try:
             await ws.push_branch(branch, title, repo, settings.github_token)
         except WorkspaceError as e:
+            if "Someone else" in str(e):
+                raise
             raise SDLCError("GitHub refused the push. The token needs write access to contents and pull requests.") from e
-        url = await github.open_pull(repo["slug"], base, branch, title, f"{result.get('summary') or session['title']}\n\n{checked}")
-    sessions(request).store.update(session["id"], result={**result, "pull_request": url})
+        url = there or await github.open_pull(repo["slug"], base, branch, title, f"{result.get('summary') or session['title']}\n\n{checked}")
+    done = {"pull_request": url, "branch": branch, "pushed": await ws.tree(), "unpushed": False}
+    sessions(request).store.update(session["id"], result={**result, **done})
     return {"url": url, "branch": branch}

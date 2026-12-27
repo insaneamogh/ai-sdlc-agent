@@ -56,10 +56,11 @@ const STATES = {
 };
 
 /** What happened to a run. A finished run shows its verdict, never just "completed". */
-export const RunBadge = ({ run }) => {
+export const RunBadge = ({ run, plain }) => {
   const key =
     run.status === 'completed' && run.verdict ? (run.verdict === 'failed' ? 'rejected' : run.verdict) : run.status;
-  const [label, Icon, style] = STATES[key];
+  const [label, Icon, full] = STATES[key];
+  const style = plain ? `!border-0 !bg-transparent !p-0 ${full.split(' ')[1]}` : full;
   return (
     <span className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full border text-xs font-medium whitespace-nowrap ${style}`}>
       <Icon size={13} className={key === 'running' ? 'animate-spin' : ''} />

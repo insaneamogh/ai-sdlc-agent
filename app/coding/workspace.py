@@ -126,10 +126,10 @@ class Workspace:
                 raise
             raise WorkspaceError(f"git {args[0]} took longer than {timeout:.0f}s")
         if check and proc.returncode != 0:
-            raise WorkspaceError(_explain(err.decode("utf-8", "replace")))
+            raise WorkspaceError(_explain(err.decode("utf-8", "replace"), host, bool(token)))
         return out.decode("utf-8", "replace")
 
-    async def create(self, source: dict, token: str = "") -> None:
+    async def create(self, source: dict, token: str = "", upload: Optional[Path] = None) -> None:
         self.dir.mkdir(parents=True, exist_ok=True, mode=0o700)
         kind = source.get("type")
         if kind == "local" and source.get("in_place"):
@@ -147,6 +147,12 @@ class Workspace:
             (self.repo / ".git").unlink()
         elif kind == "local":
             await asyncio.to_thread(shutil.copytree, check_local(source["path"]), self.repo, symlinks=True, ignore=_COPY_SKIP)
+        elif kind == "upload":
+            from app.coding.uploads import unpack  # it needs this module
+
+            if not upload:
+                raise WorkspaceError("The uploaded code is no longer on this server. Start a new session and upload it again.")
+            await asyncio.to_thread(unpack, upload, self.repo)
         elif kind == "demo":
             shutil.copytree(PROJECT_ROOT / "data" / "demo_project", self.repo, ignore=_COPY_SKIP)
         else:
@@ -263,18 +269,29 @@ class Workspace:
         return todo, kept
 
     async def push_branch(self, branch: str, title: str, repo: Dict[str, str], token: str) -> None:
+        """Commit what changed and push it. A later push adds a commit to the same branch."""
         await self._stage()
         # A shallow clone can still push: the server already has the base commit.
-        await self.git("commit", "--quiet", "-m", title)
+        if await self.git("diff", "--cached", "--no-ext-diff", "--ignore-submodules", "--name-only", "HEAD"):
+            await self.git("commit", "--quiet", "-m", title)
         await self.git("push", "--quiet", repo["url"], f"HEAD:refs/heads/{branch}", token=token, host=repo["host"], timeout=300)
+
+    async def archive(self, to: Path) -> None:
+        """The project as it is now, as a ZIP. Files that hold keys are not tracked, so they are not in it."""
+        await self.git("archive", "--format=zip", "-o", str(to), await self.tree())
 
     def remove(self) -> None:
         shutil.rmtree(self.dir, ignore_errors=True)
 
 
-def _explain(err: str) -> str:
+def _explain(err: str, host: str = "", signed_in: bool = False) -> str:
     if "Remote branch" in err:
         return "That branch does not exist"
+    if re.search(r"\[rejected\]|fetch first|non-fast-forward", err):
+        return "Someone else pushed to that branch, so nothing was sent. Download the patch and apply it there."
     if re.search(r"could not read Username|Authentication failed|Repository not found|not found|403", err):
-        return "The repository was not found or is private. Check the address, or add a GitHub token in Settings."
+        if host and host != "github.com":
+            return f"The repository was not found on {host}, or it is private. For private code there, upload the folder instead."
+        return ("Your GitHub token has no access to this repository. Add the repository to the token, or connect another one."
+                if signed_in else "The repository was not found or is private. Check the address, or connect GitHub.")
     return "git: " + (err.strip().splitlines() or ["failed"])[-1][:300]

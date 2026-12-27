@@ -1,10 +1,10 @@
 // Coding sessions. Accounts, keys and connections are in ../api.js.
 const BASE = '/api/v1/sessions';
 
-async function call(method, path, body) {
+async function call(method, path, body, raw) {
   let res;
   try {
-    res = await fetch(BASE + path, { method, headers: body ? { 'Content-Type': 'application/json' } : undefined, body: body ? JSON.stringify(body) : undefined });
+    res = await fetch(BASE + path, { method, headers: body ? { 'Content-Type': 'application/json' } : undefined, body: body ? JSON.stringify(body) : undefined, ...(raw && { body: raw }) });
   } catch {
     throw new Error('Could not reach the server. Check that it is running.');
   }
@@ -23,6 +23,7 @@ export default {
   capabilities: () => call('GET', '/capabilities'),
   recent: () => call('GET', '?limit=30'),
   start: (body) => call('POST', '', body),
+  upload: (blob) => call('POST', '/uploads', undefined, blob),
   read: (id) => call('GET', `/${id}`),
   change: (id, change) => call('PATCH', `/${id}`, change),
   remove: (id) => call('DELETE', `/${id}`),
@@ -35,5 +36,6 @@ export default {
   span: (id, span) => call('GET', `/${id}/trace/${span}`),
   graph: (id, symbol = '') => call('GET', `/${id}/graph?symbol=${encodeURIComponent(symbol)}`),
   pullRequest: (id, title) => call('POST', `/${id}/pull-request`, { title }),
+  codeUrl: (id) => `${BASE}/${id}/code.zip`,
   eventsUrl: (id, after = 0) => `${BASE}/${id}/events?after=${after}`,
 };

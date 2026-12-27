@@ -13,6 +13,7 @@ from typing import Any, AsyncIterator, Dict, List, Optional, Set, Tuple
 
 from app.accounts import Accounts
 from app.codegraph.graph import FactsCache
+from app.coding import uploads
 from app.coding.demo import DemoClient
 from app.coding.graph import LiveGraph
 from app.coding.loop import Agent, Limits, Outcome, Totals
@@ -145,6 +146,7 @@ class SessionManager:
             if not alive_elsewhere(session):
                 self.store.update(session["id"], status="failed", finished_at=now_ms(),
                                   error="The app stopped while this was running. Send a message to continue.")
+        uploads.clear_old()
         base, known = self.folder / "workspaces", self.store.ids()
         limit = time.time() - self.settings.workspace_retention_days * 86_400
         for d in base.iterdir() if base.is_dir() else ():
@@ -282,7 +284,7 @@ class SessionManager:
         _write_turns(ws, turns)
         # The verdict was about code that is no longer there.
         result = {**(session["result"] or {}), "files": await ws.changes(), "outcome": "undone", "evidence": None, "caution": "",
-                  "reason": "The last changes were undone"}
+                  "reason": "The last changes were undone", **await _pull_request(ws, session["result"] or {})}
         self.store.update(session["id"], result=result, diff=live.clean(await ws.diff()))
         if live.agent and restored:
             live.agent.preface += (f"[The user undid your changes to {', '.join(restored)}, so those files are back to how they were before "
@@ -369,7 +371,7 @@ class SessionManager:
                 final["diff"] = live.clean(await ws.diff())
                 if status != "completed" and (files := await ws.changes()):
                     final["result"] = {**(row["result"] or {}), "outcome": "stopped", "files": files, "summary": "", "caution": "",
-                                       "evidence": None, "reason": final.get("error") or "Stopped"}
+                                       "evidence": None, "reason": final.get("error") or "Stopped", **await _pull_request(ws, row["result"] or {})}
         except WorkspaceError as e:
             logger.warning(f"Could not read the diff of session {live.id}: {e}")
         if "result" in final:
@@ -393,10 +395,13 @@ class SessionManager:
                 ws.remove()
             if row["result"] and row["steps"]:
                 await live.emit("notice", level="warning", text="The earlier workspace has expired, so this starts from a fresh copy.")
-            async with tracer.span("index", "workspace", input=repo["slug"] if repo else source.get("path", "empty")):
+            async with tracer.span("index", "workspace", input=repo["slug"] if repo else source.get("path") or source.get("name") or source["type"]):
                 await live.emit("setup", text=f"Cloning {repo['slug']}" if repo else
                                 f"Working in {source['path']}" if source.get("in_place") else "Preparing the workspace")
-                await ws.create(source, settings.github_token if repo and repo["host"] == "github.com" else "")
+                upload = uploads.find(live.user_id, source["id"]) if source["type"] == "upload" else None
+                await ws.create(source, settings.github_token if repo and repo["host"] == "github.com" else "", upload)
+                if upload:
+                    upload.unlink(missing_ok=True)
         live.graph = LiveGraph(ws.repo, ws.files_now, self.cache)
         async with tracer.span("index", "code graph") as span:
             stats, _ = await asyncio.gather(asyncio.to_thread(live.graph.stats), asyncio.sleep(0) if demo else llm.learn_context())
@@ -433,9 +438,17 @@ class SessionManager:
         return "\n\n".join([f"Task:\n{text}", *filter(None, parts)])
 
     async def _result(self, live: Live, ws: Workspace, outcome: Outcome, row: dict) -> dict:
+        before = row["result"] or {}
         return {"outcome": outcome.status, "summary": outcome.summary, "reason": outcome.reason, "evidence": outcome.evidence,
-                "caution": outcome.caution, "files": await ws.changes(), "pull_request": (row["result"] or {}).get("pull_request"),
+                "caution": outcome.caution, "files": await ws.changes(), **await _pull_request(ws, before),
                 "checks": [{"command": c["command"], "exit": c["exit"]} for c in live.agent.tools.checks][-10:]}
+
+
+async def _pull_request(ws: Workspace, result: dict) -> dict:
+    """The pull request of this session, and whether the code has moved on since the last push."""
+    if not result.get("pull_request"):
+        return {}
+    return {**{k: result.get(k) for k in ("pull_request", "branch", "pushed")}, "unpushed": bool(result.get("branch")) and await ws.tree() != result.get("pushed")}
 
 
 def _read_turns(ws: Workspace) -> List[dict]:

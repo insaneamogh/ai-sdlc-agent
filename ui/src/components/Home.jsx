@@ -138,7 +138,7 @@ export default function Home({ user, onOpen }) {
 
   const Chevron = more ? ChevronDown : ChevronRight;
   return (
-    <div className="grid lg:grid-cols-[minmax(0,1fr)_22rem] gap-8 items-start">
+    <div className="grid xl:grid-cols-[minmax(0,1fr)_24rem] gap-8 items-start">
       <div className="space-y-6 min-w-0">
         <div>
           <h1 className="text-3xl sm:text-4xl font-bold tracking-tight">Paste a ticket or a pull request</h1>
@@ -179,7 +179,7 @@ export default function Home({ user, onOpen }) {
             {!knowsRepo && (
               <Field label="GitHub repository" hint={repo === null && repoValue ? '(suggested, change it if it is another one)' : '(empty starts a new project)'}>
                 <input className="input" list="repositories" placeholder="owner/repo" value={repoValue} onChange={(e) => setRepo(e.target.value)} />
-                <datalist id="repositories">{repositories.map((name) => <option key={name} value={name} />)}</datalist>
+                <datalist id="repositories">{repositories.map((r) => <option key={r.name} value={r.name} />)}</datalist>
               </Field>
             )}
 
@@ -240,7 +240,7 @@ export default function Home({ user, onOpen }) {
 
       <div className="space-y-6 min-w-0">
         <OpenWork user={user} onPick={pick} />
-        <Card title="Recent runs">
+        <Card title="Recent runs" className="lg:hidden">
           {runs?.length === 0 && <p className="text-sm text-zinc-500">Your runs will appear here.</p>}
           <ul className="-mx-2 space-y-1">
             {runs?.map((run) => (

@@ -44,6 +44,15 @@ body {
   .timeline-stats { grid-template-columns: repeat(4, minmax(0, 1fr)); }
 }
 
+/* The list of files is beside the diff when there is room, and above it when not. */
+.diff { container-type: inline-size; }
+.diff-body { @apply flex h-full flex-col; }
+.diff-files { @apply max-h-32 shrink-0 overflow-y-auto border-b border-line p-2; }
+@container (min-width: 900px) {
+  .diff-body { @apply flex-row; }
+  .diff-files { @apply max-h-none w-64 border-b-0 border-r p-3; }
+}
+
 @media (prefers-reduced-motion: reduce) {
   * { animation-duration: 0s !important; transition-duration: 0s !important; }
 }

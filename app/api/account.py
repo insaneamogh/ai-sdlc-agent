@@ -216,8 +216,8 @@ async def connect_github(body: GitHubInput, request: Request, user: dict = Depen
     if not token.isascii():
         raise SDLCError("That is not a valid token.")
     async with GitHubService(store.settings.model_copy(update={"github_token": token})) as github:
-        login = await github.whoami()
-    store.save_credential(user["id"], "github", token, {"login": login, "hint": hint(token)})
+        found = await github.identity()
+    store.save_credential(user["id"], "github", token, {**found, "hint": hint(token)})
     return describe(request, user)
 
 

@@ -88,14 +88,16 @@ function Row({ row, active, canAnswer, onApprove, onOpenChanges }) {
       </section>
     );
     case 'undo': return <p className="flex items-start gap-2 text-sm text-soft"><Undo2 size={16} className="mt-0.5 shrink-0" aria-hidden /><span>You took back the changes to {row.restored.join(', ') || 'no files'}{row.kept.length > 0 && `. Left alone because they changed since: ${row.kept.join(', ')}`}</span></p>;
-    case 'approval': return (
-      <section className={cx('panel p-4', row.allowed === undefined && active && 'border-warn')} aria-label="Permission">
-        <p className="text-sm">{row.allowed === undefined ? (active ? `The agent wants to ${ASKS[row.kind]}:` : 'This was never answered:') : row.allowed ? 'You allowed this:' : 'You did not allow this:'}</p>
+    case 'approval': return row.allowed !== undefined || !active ? (
+      <p className="flex items-start gap-2 text-xs text-faint">{row.allowed ? <Check size={14} className="mt-px shrink-0" aria-hidden /> : <X size={14} className="mt-px shrink-0" aria-hidden />}<span className="min-w-0 break-words">{row.allowed ? 'You allowed' : row.allowed === false ? 'You did not allow' : 'Never answered'}: <code className="font-mono">{row.text.length > 160 ? `${row.text.slice(0, 160)}…` : row.text}</code></span></p>
+    ) : (
+      <section className="panel border-warn p-4" aria-label="Permission">
+        <p className="text-sm">{`The agent wants to ${ASKS[row.kind]}:`}</p>
         {row.kind === 'edit'
           ? <div className="mt-2 max-h-80 overflow-auto rounded-lg border border-line"><p className="border-b border-line bg-sunk px-3 py-1.5 font-mono text-xs">{row.text}</p>{row.diff && <DiffLines lines={row.diff.split('\n')} />}</div>
           : <pre className="mt-2 overflow-x-auto rounded-lg bg-sunk p-3 text-xs">{row.text}</pre>}
-        {row.allowed === undefined && active && !canAnswer && <p className="mt-3 text-sm text-soft">Answer this in the terminal.</p>}
-        {row.allowed === undefined && active && canAnswer && (
+        {!canAnswer && <p className="mt-3 text-sm text-soft">Answer this in the terminal.</p>}
+        {canAnswer && (
           <div className="mt-3 flex flex-wrap gap-2">
             <Button kind="primary" onClick={() => onApprove(row.id, true, false)}>Allow once</Button>
             <Button onClick={() => onApprove(row.id, true, true)}>{{ edit: 'Allow all edits', command: 'Allow all commands', network: 'Always allow network', connector: 'Allow all connectors' }[row.kind]}</Button>
@@ -118,6 +120,8 @@ const TOOLS = {
   team_graph: [Network, 'Asked the shared graph', (a) => a.query], delegate: [Users, 'Asked a helper', (a) => a.question],
 };
 
+const NOW = { explore_code: 'Exploring', read_file: 'Reading', list_files: 'Listing files', search_text: 'Searching for', code_intel: 'Looking up', edit_file: 'Editing', write_file: 'Writing', delete_file: 'Deleting', run_command: 'Running', delegate: 'Asking a helper' };
+
 function Tool({ row, active }) {
   const [open, setOpen] = useState(false);
   const [Icon, verb, detail] = TOOLS[row.name] || [Plug, row.name.replace('__', ': '), (a) => Object.values(a).filter((v) => typeof v === 'string').join(' ')];
@@ -126,7 +130,7 @@ function Tool({ row, active }) {
     <div className="rounded-lg border border-line bg-card">
       <button type="button" aria-expanded={open} disabled={!row.done} onClick={() => setOpen(!open)} className="flex w-full items-center gap-2.5 px-3 py-2 text-left text-sm">
         {row.done || !active ? <Icon size={15} className="shrink-0 text-faint" aria-hidden /> : <Loader2 size={15} className="shrink-0 animate-spin text-brand" aria-hidden />}
-        <span className="shrink-0 text-soft">{verb}</span>
+        <span className="shrink-0 text-soft">{!row.done && active ? NOW[row.name] || verb : verb}</span>
         <span className="min-w-0 flex-1 truncate font-mono text-[13px]">{detail(row.args || {})}</span>
         {meta.added !== undefined && <span className="shrink-0 font-mono text-xs"><span className="text-good">+{meta.added}</span> <span className="text-bad">-{meta.removed}</span></span>}
         {meta.errors > 0 && <span className="shrink-0 text-xs text-warn">{meta.errors} {meta.errors === 1 ? 'problem' : 'problems'}</span>}

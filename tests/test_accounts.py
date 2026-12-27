@@ -126,7 +126,7 @@ def test_only_the_owner_reaches_private_addresses(client, url):
 def test_github_connection_enables_pull_requests(github_server, client):
     assert client.get("/api/v1/me").json()["can_create_pull_requests"] is False
     me = client.put("/api/v1/connections/github", json={"token": "ghp_0123456789abcdef"}).json()
-    assert (me["github"], me["can_create_pull_requests"]) == ({"login": "ada", "hint": "…cdef"}, True)
+    assert (me["github"], me["can_create_pull_requests"]) == ({"login": "ada", "private": None, "hint": "…cdef"}, True)
 
 
 def test_runs_from_before_accounts_go_to_the_owner(tmp_path):

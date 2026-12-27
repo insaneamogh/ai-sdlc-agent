@@ -1,8 +1,9 @@
 import React, { useEffect, useState } from 'react';
-import { ArrowLeft, ArrowRight, Check, ExternalLink, Github, KeyRound, Lock, Plus, Star, Trash2 } from 'lucide-react';
+import { ArrowRight, Check, ExternalLink, KeyRound, Lock, Plus, Star, Trash2 } from 'lucide-react';
 import Connectors from './Connectors';
+import GitHubConnect from './GitHubConnect';
 import {
-  changePassword, connectClickUp, connectGitHub, connectJira, connectProvider, disconnect, listModels, listProviders, setDefaultProvider,
+  changePassword, connectClickUp, connectJira, connectProvider, disconnect, listModels, listProviders, setDefaultProvider,
 } from '../api';
 import { Alert, Button, Card, Field, useAction } from './ui';
 
@@ -168,17 +169,19 @@ function Models({ user, onChange }) {
 }
 
 /** A card for a connection that is either set up or shows its form. */
-function Connection({ title, name, connected, summary, own, onChange, children, onSubmit }) {
+function Connection({ title, name, about, connected, summary, own, onChange, children, onSubmit }) {
   const { busy, error, run } = useAction();
+  const [open, setOpen] = useState(false);
   return (
-    <Card title={title} aside={own && (
+    <Card title={title} aside={!own ? <Button className="!py-1.5" aria-expanded={open} onClick={() => setOpen(!open)}>{open ? 'Cancel' : 'Set up'}</Button> : (
       <Button className="!py-1.5" disabled={busy} onClick={() => window.confirm(`Disconnect ${title} and delete the stored token?`) && run(async () => onChange(await disconnect(name)))}>
         Disconnect
       </Button>
     )}>
-      {connected && <p className="text-sm text-zinc-300 mb-4 flex items-center gap-2 break-all"><Check size={15} className="text-emerald-400 shrink-0" /> {summary}</p>}
-      {!own && (
-        <form className="space-y-4" onSubmit={(e) => { e.preventDefault(); run(async () => onChange(await onSubmit())); }}>
+      {!connected && !open && <p className="text-sm text-zinc-400">{about}</p>}
+      {connected && <p className="text-sm text-zinc-300 flex items-center gap-2 break-all"><Check size={15} className="text-emerald-400 shrink-0" /> {summary}</p>}
+      {!own && open && (
+        <form className="mt-4 space-y-4" onSubmit={(e) => { e.preventDefault(); run(async () => onChange(await onSubmit())); }}>
           {children}
           {error && <Alert>{error}</Alert>}
           <Button primary type="submit" disabled={busy} className="!flex">{busy ? 'Checking…' : 'Connect'}</Button>
@@ -227,50 +230,71 @@ const EXECUTION = {
   off: 'Tests cannot run on this server, so changes stay unverified.',
 };
 
+function GitHub({ user, onChange }) {
+  const { busy, error, run } = useAction();
+  const [replacing, setReplacing] = useState(false);
+  const mine = user.github?.hint;
+  const done = (me) => { setReplacing(false); onChange(me); };
+  return (
+    <Card title="GitHub" aside={mine && (
+      <div className="flex gap-2">
+        <Button className="!py-1.5" onClick={() => setReplacing(!replacing)}>{replacing ? 'Cancel' : 'Use another token'}</Button>
+        <Button className="!py-1.5" disabled={busy} onClick={() => window.confirm('Disconnect GitHub and delete the stored token?') && run(async () => onChange(await disconnect('github')))}>Disconnect</Button>
+      </div>)}>
+      {user.github
+        ? <p className="flex items-center gap-2 break-all text-sm text-zinc-300"><Check size={15} className="shrink-0 text-emerald-400" /> {mine ? `Signed in as ${user.github.login} · token ${mine}` : 'Using the token from .env'}</p>
+        : <p className="mb-5 text-sm text-zinc-400">Opens your private repositories, lists your open work, and lets the agent open pull requests and post reviews. Public repositories work without it.</p>}
+      {user.github?.private === false && <div className="mt-3"><Alert>This token can only read public repositories. For private ones, connect a token that includes them.</Alert></div>}
+      {error && <div className="mt-3"><Alert>{error}</Alert></div>}
+      {(!mine || replacing) && <div className={user.github ? 'mt-5' : ''}><GitHubConnect onChange={done} /></div>}
+    </Card>
+  );
+}
+
+const SECTIONS = [['models', 'Models'], ['github', 'GitHub'], ['tickets', 'Jira and ClickUp'], ['connectors', 'Connectors'], ['account', 'Account']];
+
 export default function Settings({ user, onChange }) {
-  const [token, setToken] = useState('');
   const [clickup, setClickup] = useState('');
   const [jira, setJira] = useState({ url: '', email: '', token: '' });
   const set = (key) => (event) => setJira({ ...jira, [key]: event.target.value });
+  const jump = (id) => document.getElementById(id)?.scrollIntoView({ behavior: 'smooth' });
 
   return (
-    <div className="max-w-2xl mx-auto space-y-6">
-      <a href="#/" className="inline-flex items-center gap-2 text-sm text-zinc-400 hover:text-zinc-200"><ArrowLeft size={15} /> Runs</a>
-      <h1 className="text-3xl font-bold">Settings</h1>
-      <Models user={user} onChange={onChange} />
-      <Connection title="GitHub" name="github" connected={user.github} own={user.github?.hint} onChange={onChange}
-        summary={user.github?.hint ? `Signed in as ${user.github.login} · token ${user.github.hint}` : 'Using the token from .env'}
-        onSubmit={() => connectGitHub(token).then((me) => { setToken(''); return me; })}>
-        <p className="text-sm text-zinc-400">
-          Public repositories work without this. A token adds your private ones, lists your open work, and lets you open pull requests and post reviews.
-        </p>
-        <Field label="Token" hint="(fine-grained: Contents and Pull requests read and write; Issues, Checks and Actions read)">
-          <input className="input font-mono" type="password" autoComplete="off" required placeholder="github_pat_…" value={token} onChange={(e) => setToken(e.target.value)} />
-        </Field>
-        <a className="link text-sm inline-flex items-center gap-1.5" href="https://github.com/settings/personal-access-tokens/new" target="_blank" rel="noreferrer">
-          <Github size={14} /> Create a token
-        </a>
-      </Connection>
-      <Connection title="Jira" name="jira" connected={user.jira} own={user.jira?.hint} onChange={onChange}
-        summary={`${user.jira?.url}${user.jira?.email ? ` as ${user.jira.email}` : ''}`}
-        onSubmit={() => connectJira(jira).then((me) => { setJira({ url: '', email: '', token: '' }); return me; })}>
-        <Field label="Address"><input className="input" type="url" required placeholder="https://your-team.atlassian.net" value={jira.url} onChange={set('url')} /></Field>
-        <div className="grid sm:grid-cols-2 gap-4">
-          <Field label="Email" hint="(Cloud only)"><input className="input" type="email" value={jira.email} onChange={set('email')} /></Field>
-          <Field label="API token"><input className="input font-mono" type="password" autoComplete="off" required value={jira.token} onChange={set('token')} /></Field>
+    <div className="mx-auto max-w-5xl">
+      <h1 className="mb-8 text-3xl font-bold">Settings</h1>
+      <div className="grid items-start gap-10 lg:grid-cols-[11rem_minmax(0,1fr)]">
+        <nav aria-label="Settings" className="sticky top-8 hidden space-y-0.5 lg:block">
+          {SECTIONS.map(([id, label]) => <button key={id} type="button" onClick={() => jump(id)} className="block w-full rounded-lg px-3 py-2 text-left text-sm text-zinc-400 hover:bg-zinc-900 hover:text-zinc-100">{label}</button>)}
+        </nav>
+        <div className="min-w-0 space-y-6 [&>*]:scroll-mt-20">
+          <div id="models"><Models user={user} onChange={onChange} /></div>
+          <div id="github"><GitHub user={user} onChange={onChange} /></div>
+          <div id="tickets" className="space-y-6">
+            <Connection title="Jira" name="jira" about="Start from Jira tickets, Cloud or Data Center." connected={user.jira} own={user.jira?.hint} onChange={onChange}
+              summary={`${user.jira?.url}${user.jira?.email ? ` as ${user.jira.email}` : ''}`}
+              onSubmit={() => connectJira(jira).then((me) => { setJira({ url: '', email: '', token: '' }); return me; })}>
+              <Field label="Address"><input className="input" type="url" required placeholder="https://your-team.atlassian.net" value={jira.url} onChange={set('url')} /></Field>
+              <div className="grid sm:grid-cols-2 gap-4">
+                <Field label="Email" hint="(Cloud only)"><input className="input" type="email" value={jira.email} onChange={set('email')} /></Field>
+                <Field label="API token"><input className="input font-mono" type="password" autoComplete="off" required value={jira.token} onChange={set('token')} /></Field>
+              </div>
+              <a className="link text-sm" href="https://id.atlassian.com/manage-profile/security/api-tokens" target="_blank" rel="noreferrer">Create a Jira Cloud token</a>
+            </Connection>
+            <Connection title="ClickUp" name="clickup" about="Start from ClickUp tasks." connected={user.clickup} own={user.clickup?.hint} onChange={onChange}
+              summary={user.clickup?.hint ? `Signed in as ${user.clickup.user} · token ${user.clickup.hint}` : 'Using the token from .env'}
+              onSubmit={() => connectClickUp(clickup).then((me) => { setClickup(''); return me; })}>
+              <Field label="Personal API token" hint="(in ClickUp: Settings, then Apps)">
+                <input className="input font-mono" type="password" autoComplete="off" required placeholder="pk_…" value={clickup} onChange={(e) => setClickup(e.target.value)} />
+              </Field>
+            </Connection>
+          </div>
+          <div id="connectors"><Connectors user={user} onChange={onChange} /></div>
+          <div id="account" className="space-y-4">
+            <Password />
+            <p className="text-sm text-zinc-500">{EXECUTION[user.test_execution]}</p>
+          </div>
         </div>
-        <a className="link text-sm" href="https://id.atlassian.com/manage-profile/security/api-tokens" target="_blank" rel="noreferrer">Create a Jira Cloud token</a>
-      </Connection>
-      <Connection title="ClickUp" name="clickup" connected={user.clickup} own={user.clickup?.hint} onChange={onChange}
-        summary={user.clickup?.hint ? `Signed in as ${user.clickup.user} · token ${user.clickup.hint}` : 'Using the token from .env'}
-        onSubmit={() => connectClickUp(clickup).then((me) => { setClickup(''); return me; })}>
-        <Field label="Personal API token" hint="(in ClickUp: Settings, then Apps)">
-          <input className="input font-mono" type="password" autoComplete="off" required placeholder="pk_…" value={clickup} onChange={(e) => setClickup(e.target.value)} />
-        </Field>
-      </Connection>
-      <Connectors user={user} onChange={onChange} />
-      <Password />
-      <p className="text-sm text-zinc-500">{EXECUTION[user.test_execution]}</p>
+      </div>
     </div>
   );
 }

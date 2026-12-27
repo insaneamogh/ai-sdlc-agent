@@ -82,7 +82,33 @@ class GitHubService:
         return response
 
     async def whoami(self) -> str:
-        return (await self._request("GET", "/user", "Your account")).json()["login"]
+        return (await self.identity())["login"]
+
+    async def identity(self) -> Dict[str, Any]:
+        """Whose token this is, and whether it can open private repositories. None: GitHub does not say."""
+        response = await self._request("GET", "/user", "Your account")
+        scopes = response.headers.get("x-oauth-scopes")  # only classic tokens list what they may do
+        private = "repo" in [s.strip() for s in scopes.split(",")] if scopes is not None else None
+        return {"login": response.json()["login"], "private": private}
+
+    async def check_access(self, repo: str) -> None:
+        """Say what is wrong before a session starts. Trouble that is not about access is left for the clone to find."""
+        try:
+            response = await self._client.get(f"/repos/{repo}")
+        except httpx.HTTPError:
+            return
+        signed_in = "Authorization" in self._client.headers
+        if response.status_code == 401 and signed_in:
+            raise UpstreamError("GitHub no longer accepts your token. It may have expired. Connect GitHub again in Settings.")
+        if response.status_code == 403 and "SAML" in response.text:
+            owner = repo.split("/")[0]
+            raise SDLCError(f"{owner} uses single sign-on. On GitHub, open your token and authorize it for {owner}, then try again.")
+        if response.status_code == 404:
+            raise NotFoundError(
+                f"Your GitHub token cannot see {repo}. Check the name, add the repository to the token, or connect another token."
+                if signed_in
+                else f"{repo} was not found. If it is private, connect GitHub so that the agent can open it."
+            )
 
     async def default_branch(self, repo: str) -> str:
         return (await self._request("GET", f"/repos/{repo}", repo)).json()["default_branch"]
@@ -145,12 +171,23 @@ class GitHubService:
         data = await self._request("GET", f"/repos/{repo}/compare/{base}...{head}", repo, params={"per_page": 1})
         return data.json()["merge_base_commit"]["sha"]
 
-    async def repositories(self) -> List[str]:
-        """The user's repositories, most recently pushed first."""
-        response = await self._request(
-            "GET", "/user/repos", "Your repositories", params={"sort": "pushed", "per_page": 100}
-        )
-        return [repo["full_name"] for repo in response.json()]
+    async def repositories(self) -> List[dict]:
+        """The user's repositories, most recently pushed first. The newest 500."""
+        found: List[dict] = []
+        for page in range(1, 6):
+            params = {"sort": "pushed", "per_page": 100, "page": page}
+            batch = (await self._request("GET", "/user/repos", "Your repositories", params=params)).json()
+            found += [
+                {"name": r["full_name"], "private": bool(r.get("private")), "branch": r.get("default_branch") or ""}
+                for r in batch
+            ]
+            if len(batch) < 100:
+                break
+        return found
+
+    async def branches(self, repo: str) -> List[str]:
+        response = await self._request("GET", f"/repos/{repo}/branches", repo, params={"per_page": 100})
+        return [branch["name"] for branch in response.json()]
 
     async def my_tickets(self) -> List[dict]:
         """Issues assigned to the user, and pull requests that want their review or are their own."""

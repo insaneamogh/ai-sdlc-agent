@@ -53,7 +53,8 @@ export const listMcpTools = (body) => post('/mcp/tools', body);
 
 export const resolveInput = (input) => post('/resolve', { input });
 export const openWork = () => request('/work');
-export const listRepositories = () => request('/repositories');
+export const listRepositories = () => request('/repositories'); // [{ name, private, branch }]
+export const listBranches = (repo) => request(`/repositories/branches?repo=${id(repo)}`);
 export const fixFindings = (runId, ids) => post(`/runs/${id(runId)}/fix`, { ids });
 export const postReview = (runId, ids) => post(`/runs/${id(runId)}/post-review`, { ids });
 export const listRuns = () => request('/runs?limit=20');

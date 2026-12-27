@@ -5,6 +5,7 @@ import Auth from './components/Auth';
 import Home from './components/Home';
 import Run from './components/Run';
 import Settings, { Welcome } from './components/Settings';
+import Sidebar from './components/Sidebar';
 import { Alert } from './components/ui';
 import Session from './coding/Session';
 import Start from './coding/Start';
@@ -51,37 +52,35 @@ export default function App() {
   const runId = path.match(/^\/runs\/([\w-]+)$/)?.[1];
   const sessionId = path.match(/^\/sessions\/(\w+)$/)?.[1];
   const tab = runId || path === '/tickets' ? '/tickets' : sessionId || path === '/' ? '/' : '';
-  let page = <Start user={user} onOpen={(id) => go(`/sessions/${id}`)} />;
+  let page = <Start user={user} onChange={setUser} onOpen={(id) => go(`/sessions/${id}`)} />;
   if (path === '/tickets') page = <Home user={user} onOpen={(id) => go(`/runs/${id}`)} />;
   if (runId) page = <Run key={runId} runId={runId} user={user} />;
   if (path === '/settings') page = <Settings user={user} onChange={setUser} />;
   if (path === '/welcome') page = <Welcome user={user} onChange={setUser} onDone={() => go('/')} />;
 
+  const wide = path === '/settings' || path === '/welcome' ? '' : 'mx-auto max-w-7xl';
   return (
     <ToastProvider>
-    <div className="min-h-screen">
-      <header className="sticky top-0 z-10 border-b border-zinc-800/80 bg-zinc-950/80 backdrop-blur">
-        <div className={`${sessionId ? '' : 'max-w-6xl'} mx-auto px-4 sm:px-6 h-14 flex items-center gap-3 sm:gap-6`}>
-          <a href="#/" className="inline-flex items-center gap-2.5 font-semibold whitespace-nowrap">
-            <span className="bg-gradient-to-br from-orange-500 to-orange-700 rounded-lg p-1.5"><Layers size={17} /></span>
-            <span className="hidden sm:inline">AI SDLC Agent</span>
-          </a>
+    <div className="min-h-screen lg:pl-64">
+      <Sidebar user={user} path={path} tab={tab} onLeave={leave} />
+      <header className="sticky top-0 z-10 border-b border-zinc-800/80 bg-zinc-950/80 backdrop-blur lg:hidden">
+        <div className="px-4 sm:px-6 h-14 flex items-center gap-3 sm:gap-6">
+          <a href="#/" aria-label="AI SDLC Agent" className="bg-gradient-to-br from-orange-500 to-orange-700 rounded-lg p-1.5"><Layers size={17} /></a>
           <nav aria-label="Main" className="mr-auto flex gap-1 text-sm">
             {[['/', 'Code'], ['/tickets', 'Tickets and reviews']].map(([to, label]) => (
               <a key={to} href={`#${to}`} aria-current={tab === to ? 'page' : undefined}
                 className={`whitespace-nowrap rounded-lg px-3 py-1.5 ${tab === to ? 'bg-zinc-800 text-zinc-100' : 'text-zinc-400 hover:text-zinc-100'}`}>{label}</a>
             ))}
           </nav>
-          <nav aria-label="Account" className="flex items-center gap-1 text-sm text-zinc-400 min-w-0">
-            <span className="hidden md:block px-2 truncate">{user.email}</span>
+          <nav aria-label="Account" className="flex items-center gap-1 text-zinc-400">
             <a href="#/settings" aria-label="Settings" title="Settings" className="p-2 rounded-lg hover:bg-zinc-800 hover:text-zinc-100"><SettingsIcon size={17} /></a>
             <button type="button" onClick={leave} aria-label="Sign out" title="Sign out" className="p-2 rounded-lg hover:bg-zinc-800 hover:text-zinc-100"><LogOut size={17} /></button>
           </nav>
         </div>
       </header>
       {sessionId
-        ? <div className="h-[calc(100dvh-3.5rem-1px)]"><Session key={sessionId} id={sessionId} /></div>
-        : <main className="max-w-6xl mx-auto px-4 sm:px-6 py-8 sm:py-10">{page}</main>}
+        ? <div className="h-[calc(100dvh-3.5rem-1px)] lg:h-dvh"><Session key={sessionId} id={sessionId} /></div>
+        : <main className={`${wide} px-4 py-8 sm:px-6 lg:px-10 lg:py-10`}>{page}</main>}
     </div>
     </ToastProvider>
   );

@@ -250,11 +250,17 @@ async def list_open_work(settings: Settings = Depends(user_settings)):
 
 
 @router.get("/repositories")
-async def list_repositories(settings: Settings = Depends(user_settings)) -> List[str]:
+async def list_repositories(settings: Settings = Depends(user_settings)) -> List[dict]:
     if not settings.github_token:
         return []
     async with GitHubService(settings) as github:
         return await github.repositories()
+
+
+@router.get("/repositories/branches")
+async def list_branches(repo: str, settings: Settings = Depends(user_settings)) -> List[str]:
+    async with GitHubService(settings) as github:
+        return await github.branches(parse_repo(repo))
 
 
 @router.post("/runs/{run_id}/fix", status_code=202)

@@ -48,6 +48,15 @@ the owner of the server, and takes over the keys and sessions of the terminal. T
    for your review then appear on the start page.
 3. Click one, or paste any link, and press start.
 
+### Private code
+
+- **GitHub:** choose **Open a private repository** on the start page. It links to a GitHub token with the right permissions
+  filled in; pick the repositories, paste the token, and they appear in the list. The agent clones with it and can open
+  pull requests, and push later changes to the same one. The token is stored encrypted and never reaches the model.
+- **Anything else** (GitLab, Bitbucket, no Git at all): choose **Upload** and drop the folder or a ZIP, up to 100 MB zipped.
+  `.env` files, keys, `.git` and `node_modules` stay on your computer. Download the result, or a patch.
+- **Keep it on your machine:** run `sdlc` in the folder.
+
 Without a key, choose **Run the demo**. The demo's model answers are bundled and everything else
 is real: the first version of the code has a bug, the generated tests catch it, and the repair step fixes it.
 
@@ -228,7 +237,9 @@ Interactive docs are at http://localhost:8001/docs. Requests need the session co
 |---|---|
 | `POST /api/v1/auth/signup`, `/auth/login`, `/auth/logout` | Accounts |
 | `POST /api/v1/providers/{id}/models`, `PUT /api/v1/providers/{id}` | Check a key, connect a model |
+| `POST /api/v1/sessions/uploads` | Send a project as a ZIP (the raw request body), for `source: {type: upload, id}` |
 | `POST /api/v1/sessions` | Start a coding session: `task`, `source`, `mode`, `permission` |
+| `GET /api/v1/sessions/{id}/code.zip` | The whole project as the agent left it |
 | `GET /api/v1/sessions/{id}/events` | Follow it live (server-sent events), resumable with `after` |
 | `POST /api/v1/sessions/{id}/messages`, `/undo`, `/cancel` | Steer it, take back its latest edits, stop it |
 | `GET /api/v1/sessions/{id}/diff`, `/trace`, `/graph` | Results |

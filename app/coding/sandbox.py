@@ -48,9 +48,10 @@ def clean_env(home: Path, workdir: Optional[Path] = None, own_folder: bool = Fal
     """No inherited variables: the server's own environment holds its keys. The project's own tools come first on the
     PATH. In the user's own folder their Python beats ours when it can run tests; otherwise ours is there for that."""
     ours, theirs = [str(Path(sys.prefix) / "bin")], [p for p in os.environ.get("PATH", "").split(os.pathsep) if p]
+    installed = [str(Path(home) / ".local" / "bin")]  # where pip puts the commands of what it installs
     project = [str(p) for d in (".venv/bin", "venv/bin", "node_modules/.bin") if workdir and (p := Path(workdir) / d).is_dir()]
     path = os.pathsep.join(dict.fromkeys(
-        project + (theirs + ours if own_folder and _runs_tests(os.pathsep.join(theirs)) else ours + theirs) + ["/usr/local/bin", "/usr/bin", "/bin"]))
+        project + installed + (theirs + ours if own_folder and _runs_tests(os.pathsep.join(theirs)) else ours + theirs) + ["/usr/local/bin", "/usr/bin", "/bin"]))
     return {"PATH": path, "HOME": str(home), "TMPDIR": str(home), "LANG": _LOCALE, "LC_ALL": _LOCALE, "CI": "1",
             "TERM": "dumb", "NO_COLOR": "1", "PYTHONDONTWRITEBYTECODE": "1", "GIT_TERMINAL_PROMPT": "0", "PAGER": "cat"}
 

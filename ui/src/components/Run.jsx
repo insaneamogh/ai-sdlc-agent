@@ -216,7 +216,7 @@ export default function Run({ runId, user }) {
   };
 
   const back = (
-    <a href="#/" className="inline-flex items-center gap-2 text-sm text-zinc-400 hover:text-zinc-200">
+    <a href="#/tickets" className="inline-flex items-center gap-2 text-sm text-zinc-400 hover:text-zinc-200 lg:hidden">
       <ArrowLeft size={15} /> Runs
     </a>
   );
@@ -270,9 +270,9 @@ export default function Run({ runId, user }) {
       {(error || loadError) && <Alert>{error || loadError}</Alert>}
       {run.error && <Alert>{run.error}</Alert>}
 
-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-6 items-start">
+      <div className="grid grid-cols-1 xl:grid-cols-[20rem_minmax(0,1fr)] gap-6 items-start">
         <div className="space-y-6 min-w-0"><Steps run={run} spans={spans} /><Usage run={run} spans={spans} /></div>
-        <div className="lg:col-span-2 min-w-0 space-y-4">
+        <div className="min-w-0 space-y-4">
           {run.status === 'waiting' && <Approval run={run} onChange={refresh} />}
           {tabs.length > 0 && (
             <div className="flex flex-wrap gap-1 border-b border-zinc-800" role="tablist">
