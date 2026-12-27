@@ -131,3 +131,13 @@ def test_container_command_lines(tmp_path):
     assert "--unshare-all" in wrap(["true"], tmp_path, tmp_path, "bwrap")
     with pytest.raises(RuntimeError):
         wrap(["true"], tmp_path, tmp_path, "off")
+
+
+@pytest.mark.parametrize("command, ok", [
+    ("echo pytest", False), ("grep -n pytest requirements.txt", False), ("which pytest", False), ('git commit -m "make it"', False),
+    ("! pytest", False), ("pytest &", False), ("pytest; echo done", False), ("pytest # all\ngrep -q x y", False), ('python -c "x; pytest"', False),
+    ("cd ui && npm test", True), ("CI=1 timeout 60 python3 -m pytest -q 2>&1 | tail -5", True), (".venv/bin/pytest -q;", True),
+    ("uv run pytest && echo ok", True), ("npx --yes tsc --noEmit", True), ("npm run lint:fix", True), ("(cd a && make check)", True),
+])  # fmt: skip
+def test_only_a_command_that_runs_the_check_counts(command, ok):
+    assert is_check(command) is ok

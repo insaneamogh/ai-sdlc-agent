@@ -206,15 +206,7 @@ class Toolbox:
         nodes = self.graph.find(symbol)
         if not nodes:
             raise ValueError(f"no symbol named {symbol!r}. Use explore to find it")
-        graph = self.graph
-        distance = graph.impact(nodes)
-        lines = ["Defined at: " + ", ".join(graph.label(n) for n in nodes)]
-        for depth in sorted(set(distance.values()) - {0}):
-            labels = [graph.label(n) for n, d in distance.items() if d == depth and not is_test(graph.files[n])]
-            if labels:
-                lines.append(f"{'Direct' if depth == 1 else f'{depth} steps away'}: " + ", ".join(labels[:40]))
-        lines.append("Tests: " + (", ".join(graph.tests_reaching(nodes)) or "none reach it"))
-        return "\n".join(lines)
+        return self.graph.impact_text(symbol, nodes)
 
     def search(self, text: str, glob: str) -> str:
         wanted = [t.lower() for t in text.split("|") if t]

@@ -13,7 +13,6 @@ from starlette.background import BackgroundTask
 from app.api.auth import current_user, user_settings
 from app.coding import lsp, uploads
 from app.coding.demo import TASK as DEMO_TASK
-from app.coding.graph import LiveGraph
 from app.coding.manager import ACTIVE, SessionManager, alive_elsewhere
 from app.coding.sandbox import network_policy, sandbox_mode
 from app.coding.workspace import WorkspaceError, check_in_place, check_local, parse_repo
@@ -228,7 +227,7 @@ def graph(request: Request, symbol: str = Query("", max_length=300), session: di
     ws = sessions(request).workspace(session["id"])
     if not ws.exists:
         raise ConflictError("The code map is not ready, or its workspace has expired")
-    live = LiveGraph(ws.repo, ws.files_now, sessions(request).cache)
+    live = sessions(request).graph(session["id"])
     return live.neighbourhood(symbol) if symbol else {"stats": live.stats(), "top": live.hubs()}
 
 

@@ -24,4 +24,6 @@ RUN useradd --create-home agent && mkdir /data && chown agent /data
 USER agent
 ENV DATA_DIR=/data
 EXPOSE 8001
-CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8001"]
+HEALTHCHECK CMD ["python", "-c", "import os, urllib.request; urllib.request.urlopen(f\"http://127.0.0.1:{os.environ.get('PORT', 8001)}/health\", timeout=5)"]
+# Hosting services choose the port through PORT.
+CMD ["sh", "-c", "exec uvicorn app.main:app --host 0.0.0.0 --port ${PORT:-8001}"]

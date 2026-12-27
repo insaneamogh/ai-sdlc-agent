@@ -139,17 +139,19 @@ class Accounts:
 
     def sign_in(self, email: str, password: str) -> dict:
         email, now = email.strip().lower(), time.time()
-        recent = [t for t in self._failures.pop(email, []) if now - t < FAILURE_WINDOW]
+        with self._lock:  # counted before the slow part, or attempts sent at the same time would not see each other
+            recent = [t for t in self._failures.pop(email, []) if now - t < FAILURE_WINDOW]
+            if len(self._failures) > 10_000:
+                self._failures.clear()
+            self._failures[email] = recent if len(recent) >= MAX_FAILURES else recent + [now]
         if len(recent) >= MAX_FAILURES:
-            self._failures[email] = recent
             raise RateLimitedError("Too many failed attempts. Try again in 15 minutes.")
         user = self._one("SELECT * FROM users WHERE email = ?", email)
         # Always hash, so the time taken does not reveal which addresses have accounts.
         if not password_matches(password, user["password"] if user else _DUMMY) or not user:
-            if len(self._failures) > 10_000:
-                self._failures.clear()
-            self._failures[email] = recent + [now]
             raise AuthError("The email address or password is wrong.")
+        with self._lock:
+            self._failures.pop(email, None)
         return user
 
     def open_session(self, user_id: str) -> str:

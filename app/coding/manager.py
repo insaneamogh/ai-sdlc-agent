@@ -139,6 +139,7 @@ class SessionManager:
         self._own_cache = None if cache else FactsCache(self.folder / "graph.db")
         self.cache = cache or self._own_cache
         self._live: "OrderedDict[str, Live]" = OrderedDict()
+        self._graphs: "OrderedDict[str, LiveGraph]" = OrderedDict()  # of the sessions whose code map was opened last
 
     def recover(self) -> None:
         """Sessions do not survive the process they ran in. Say so instead of leaving them spinning, and clear old workspaces."""
@@ -146,11 +147,16 @@ class SessionManager:
             if not alive_elsewhere(session):
                 self.store.update(session["id"], status="failed", finished_at=now_ms(),
                                   error="The app stopped while this was running. Send a message to continue.")
+        self.clear_old()
+
+    def clear_old(self) -> None:
+        """Give back the disk space of workspaces and uploads nobody has used for a while."""
         uploads.clear_old()
-        base, known = self.folder / "workspaces", self.store.ids()
-        limit = time.time() - self.settings.workspace_retention_days * 86_400
-        for d in base.iterdir() if base.is_dir() else ():
-            if d.name not in known or d.stat().st_mtime < limit:
+        base = self.folder / "workspaces"
+        folders = list(base.iterdir()) if base.is_dir() else []  # before asking which are known, as a new one is known first
+        known, limit = self.store.ids(), time.time() - self.settings.workspace_retention_days * 86_400
+        for d in folders:
+            if d.name not in known or (d.stat().st_mtime < limit and not self.busy(d.name)):
                 shutil.rmtree(d, ignore_errors=True)
 
     async def shutdown(self) -> None:
@@ -166,6 +172,15 @@ class SessionManager:
 
     def workspace(self, session_id: str) -> Workspace:
         return Workspace(self.folder / "workspaces" / session_id)
+
+    def graph(self, session_id: str) -> LiveGraph:
+        """Kept between requests: linking a large project again for every click would take seconds."""
+        live, ws = self._live.get(session_id), self.workspace(session_id)
+        graph = live.graph if live and live.graph else self._graphs.pop(session_id, None) or LiveGraph(ws.repo, ws.files_now, self.cache)
+        self._graphs[session_id] = graph
+        while len(self._graphs) > 4:
+            self._graphs.popitem(last=False)
+        return graph
 
     def get(self, session_id: str, user: Optional[dict] = None) -> dict:
         """The session, if it belongs to `user`. Someone else's looks like one that does not exist."""
@@ -207,7 +222,7 @@ class SessionManager:
         connection = None if source["type"] == "demo" else self.accounts.connection(user, provider, model)
         if connection and connection.kind == "demo":
             raise ConflictError("Connect a model in Settings first")
-        title = textwrap.shorten(task, 90, placeholder="...") or task[:87]
+        title = textwrap.shorten(task.strip().split("\n\n")[0], 90, placeholder="...") or task[:87]
         session_id = self.store.create(
             user["id"], title=title, task=task, source=source, options={**options, "pid": os.getpid()},
             provider=connection.provider if connection else "demo", model=connection.model if connection else "scripted demo")
@@ -299,6 +314,7 @@ class SessionManager:
             raise ConflictError("Another terminal or server is working on this session")
         await self.cancel(session["id"])
         live = self._live.pop(session["id"], None)
+        self._graphs.pop(session["id"], None)
         if live:
             await live.close()
         self.workspace(session["id"]).remove()
@@ -399,7 +415,8 @@ class SessionManager:
                 await live.emit("setup", text=f"Cloning {repo['slug']}" if repo else
                                 f"Working in {source['path']}" if source.get("in_place") else "Preparing the workspace")
                 upload = uploads.find(live.user_id, source["id"]) if source["type"] == "upload" else None
-                await ws.create(source, settings.github_token if repo and repo["host"] == "github.com" else "", upload)
+                await ws.create(source, settings.github_token if repo and repo["host"] == "github.com" else "", upload,
+                                self.folder / "insights" / source["id"] / "repo" if source["type"] == "copy" else None)
                 if upload:
                     upload.unlink(missing_ok=True)
         live.graph = LiveGraph(ws.repo, ws.files_now, self.cache)

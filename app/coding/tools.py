@@ -5,6 +5,7 @@ import difflib
 import hashlib
 import json
 import re
+import shlex
 import textwrap
 import time
 from collections import Counter
@@ -107,13 +108,33 @@ _CHECK = re.compile(
     r"|(npm|pnpm|yarn|bun) (run )?(test|build|lint|check|typecheck)[\w:-]*|npx (jest|vitest|tsc|eslint)|go (test|vet|build)"
     r"|cargo (test|check|build|clippy)|mvn|gradlew?|dotnet (test|build)|make|swift (test|build)|python3? \S*test\S*\.py)\b")
 
+# What may stand before the name of the check itself.
+_RUNS_CHECK = re.compile(
+    r"\s*(?:\w+=\S*\s+|(?:env|time|command|exec|xvfb-run)\s+|timeout\s+(?:-\S+\s+)*\S+\s+|(?:uv|poetry|pipenv|pdm|hatch|rye)\s+run\s+|bundle\s+exec\s+"
+    r"|(?:npx|bunx|pnpm|pnpm\s+exec|yarn)\s+(?:-\S+\s+)*|(?:\S*/)?python[\d.]*\s+(?:-[A-Za-z]\s+)*-m\s+|(?:ba)?sh\s+-c\s+)*(?:\S*/)?" + _CHECK.pattern)
+
 
 def is_check(command: str) -> bool:
     """Would exit code 0 mean the code was really tested or built? '|| true' or a trailing command would hide a failure."""
     if "||" in command or re.search(r"--(version|help|collect-only)\b", command):
         return False
-    last = [s for s in re.split(r";|\n", command) if s.strip()][-1:]
-    return bool(last and _CHECK.search(last[0]))
+    words = shlex.shlex(command, posix=True, punctuation_chars=";&|()<>\n")
+    words.whitespace, words.whitespace_split, words.commenters = " \t\r", True, ""
+    last, commands = [], [""]  # the simple commands of the last statement; all have to succeed for exit code 0
+    try:
+        for word in words:
+            if not set(word) <= set(";&|()<>\n"):
+                commands[-1] += f" {word}"
+            elif ";" in word or "\n" in word:
+                last, commands = commands if any(commands) else last, [""]
+            elif word == "&":
+                return False  # nobody waits for it
+            elif "&&" in word or "|" in word:
+                commands.append("")
+    except ValueError:
+        return False
+    last = commands if any(commands) else last
+    return not any(c.startswith(" !") for c in last) and any(_RUNS_CHECK.match(c) for c in last)
 
 
 def validate(tool: dict, args: Dict[str, Any]) -> Dict[str, Any]:

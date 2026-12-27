@@ -95,10 +95,14 @@ def wrap(argv: List[str], workdir: Path, home: Path, mode: str, net: bool = Fals
     raise RuntimeError("No sandbox is available here, so commands are turned off")
 
 
+# Files of at most 2 GB, no crash dumps and, where the limit counts only this user, no endless forking.
+_LIMITS = "ulimit -c 0 -f 2097152 2>/dev/null;" + (" ulimit -u 4096 2>/dev/null;" if sys.platform == "linux" else "")
+
+
 async def run_shell(command: str, workdir: Path, home: Path, timeout: float, mode: str = "off", max_bytes: int = 200_000, net: bool = False,
                     own_folder: bool = False) -> Tuple[int, str, bool]:
     """Run a bash command. Returns (exit code, combined output, timed out). Kills the whole process group on the way out."""
-    argv = wrap(["bash", "-o", "pipefail", "-c", command], workdir, home, mode, net)
+    argv = wrap(["bash", "-o", "pipefail", "-c", f'{_LIMITS} eval "$1"', "command", command], workdir, home, mode, net)
     proc = await asyncio.create_subprocess_exec(
         *argv, cwd=workdir, env=clean_env(home, workdir, own_folder), stdin=asyncio.subprocess.DEVNULL,
         stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT, start_new_session=True)

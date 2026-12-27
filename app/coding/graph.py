@@ -79,13 +79,7 @@ class LiveGraph:
         nodes = graph.find(symbol)
         if not nodes:
             return f"No symbol named {symbol}. Use explore_code to find it."
-        distance = graph.impact(nodes)
-        lines = ["Defined at: " + ", ".join(graph.label(n) for n in nodes)]
-        for depth in sorted(set(distance.values()) - {0}):
-            labels = [graph.label(n) for n, d in distance.items() if d == depth and not is_test(graph.files[n])]
-            if labels:
-                lines.append(f"{'Direct' if depth == 1 else f'{depth} steps away'}: {', '.join(labels[:40])}")
-        return "\n".join([*lines, "Tests: " + (", ".join(graph.tests_reaching(nodes)) or "none reach it")])
+        return graph.impact_text(symbol, nodes)
 
     def find(self, name: str) -> List[Node]:
         graph = self.now
@@ -119,7 +113,8 @@ class LiveGraph:
         """`name` may be path::Symbol, a symbol or a file."""
         graph = self.now
         path, _, symbol = name.rpartition("::")
-        found = graph.find(symbol, path or None) or ([graph.base[name]] if name in graph.base else [])
+        found = graph.find(symbol, path) if path in graph.base else graph.find(name)
+        found = found or ([graph.base[name]] if name in graph.base else [])
         if not found:
             return {"root": None, "nodes": [], "edges": []}
         root = found[0]

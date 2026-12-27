@@ -16,6 +16,7 @@ from urllib.parse import urlsplit
 
 from app.config import PROJECT_ROOT, get_settings
 from app.errors import SDLCError
+from app.services.repo_context import Inside
 
 _EXCLUDES = "\n".join(["__pycache__/", "*.pyc", ".pytest_cache/", ".mypy_cache/", ".ruff_cache/", "node_modules/", ".venv/", "venv/",
                        "target/", ".DS_Store", ".coverage", "*.egg-info/", ".env", ".env.*", "!.env.example", "*.pem", "*.key"]) + "\n"
@@ -23,6 +24,7 @@ _EXCLUDES = "\n".join(["__pycache__/", "*.pyc", ".pytest_cache/", ".mypy_cache/"
 _ATTRIBUTES = "* -text !eol !ident !filter !working-tree-encoding !diff !merge\n"
 _SECRET_FILE = re.compile(r"^(\.env(\..+)?|.+\.(pem|key|p12|pfx)|id_(rsa|dsa|ecdsa|ed25519)|\.netrc|\.pypirc|\.npmrc|credentials\.json)$")
 MAX_FILE, MAX_FILES, MAX_TOTAL = 5_000_000, 50_000, 500_000_000  # limits for working in the user's own folder
+MAX_CLONE = 2_000_000_000
 _COPY_SKIP = shutil.ignore_patterns(".git", "node_modules", ".venv", "venv", "__pycache__", "target", ".env", ".env.*", "*.pem", "*.key")
 
 
@@ -108,10 +110,11 @@ class Workspace:
         return [*base, *args], {"cwd": self.repo if self.repo.is_dir() else self.dir, "env": env}
 
     def files_now(self) -> List[str]:
-        """The project's files, for callers on a worker thread."""
+        """The project's files, for callers on a worker thread. Links that lead out of it are not among them."""
         argv, options = self._command(("ls-files", "-z", "--cached", "--others", "--exclude-standard"))
         out = subprocess.run(argv, capture_output=True, stdin=subprocess.DEVNULL, timeout=120, **options).stdout.decode("utf-8", "replace")
-        return sorted(f for f in set(out.split("\0")) if f and (self.repo / f).is_file())
+        inside = Inside(self.repo)
+        return sorted(f for f in set(out.split("\0")) if f and inside(f) and (self.repo / f).is_file())
 
     async def git(self, *args: str, token: str = "", host: str = "", check: bool = True, timeout: float = 120) -> str:
         argv, options = self._command(args, token, host)
@@ -129,7 +132,7 @@ class Workspace:
             raise WorkspaceError(_explain(err.decode("utf-8", "replace"), host, bool(token)))
         return out.decode("utf-8", "replace")
 
-    async def create(self, source: dict, token: str = "", upload: Optional[Path] = None) -> None:
+    async def create(self, source: dict, token: str = "", upload: Optional[Path] = None, copy: Optional[Path] = None) -> None:
         self.dir.mkdir(parents=True, exist_ok=True, mode=0o700)
         kind = source.get("type")
         if kind == "local" and source.get("in_place"):
@@ -141,9 +144,9 @@ class Workspace:
             ref = source.get("ref") or ""
             if ref and not re.fullmatch(r"[\w][\w./-]*", ref):
                 raise WorkspaceError("That branch name is not valid")
-            await self.git("clone", "--quiet", "--depth", "1", *(["--branch", ref] if ref else []),
-                           "--separate-git-dir", str(self.git_dir), "--", repo["url"], str(self.repo),
-                           token=token, host=repo["host"], timeout=300)
+            await self._within_size(self.git("clone", "--quiet", "--depth", "1", *(["--branch", ref] if ref else []),
+                                             "--separate-git-dir", str(self.git_dir), "--", repo["url"], str(self.repo),
+                                             token=token, host=repo["host"], timeout=300))
             (self.repo / ".git").unlink()
         elif kind == "local":
             await asyncio.to_thread(shutil.copytree, check_local(source["path"]), self.repo, symlinks=True, ignore=_COPY_SKIP)
@@ -153,10 +156,18 @@ class Workspace:
             if not upload:
                 raise WorkspaceError("The uploaded code is no longer on this server. Start a new session and upload it again.")
             await asyncio.to_thread(unpack, upload, self.repo)
+        elif kind == "copy":  # the code of an analysis
+            if not copy or not copy.is_dir():
+                raise WorkspaceError("The analysed code is no longer on this server. Analyse it again.")
+            await asyncio.to_thread(shutil.copytree, copy, self.repo, symlinks=True, ignore=_COPY_SKIP)
         elif kind == "demo":
             shutil.copytree(PROJECT_ROOT / "data" / "demo_project", self.repo, ignore=_COPY_SKIP)
         else:
             self.repo.mkdir()
+        await self.create_around(kind != "git")
+
+    async def create_around(self, commit: bool = True) -> None:
+        """Start tracking a folder whose files are in place."""
         if not self.git_dir.is_dir():
             await self.git("init", "--quiet", "--bare", str(self.git_dir))
             await self.git("config", "core.bare", "false")
@@ -167,10 +178,20 @@ class Workspace:
         (info / "attributes").write_text(_ATTRIBUTES, "utf-8")
         if self.in_place:
             await self._leave_out_big_files(info / "exclude")
-        if kind != "git":
+        if commit:
             await self.git("add", "-A")
             await self.git("commit", "--quiet", "--allow-empty", "-m", "Starting point")
         await self.git("tag", "-f", "sdlc-base")
+
+    async def _within_size(self, clone) -> None:
+        """Stop a clone that would fill the disk."""
+        task = asyncio.ensure_future(clone)
+        while not (await asyncio.wait({task}, timeout=2))[0]:
+            if await asyncio.to_thread(_size, self.dir) > MAX_CLONE:
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
+                raise WorkspaceError(f"That repository is over {MAX_CLONE // 1_000_000_000} GB, which is too big to work on here.")
+        await task
 
     async def _leave_out_big_files(self, exclude: Path) -> None:
         """Keep datasets and binaries out of our snapshots, and refuse folders that are too big to track at all."""
@@ -282,6 +303,17 @@ class Workspace:
 
     def remove(self) -> None:
         shutil.rmtree(self.dir, ignore_errors=True)
+
+
+def _size(folder: Path) -> int:
+    total = 0
+    for top, _, names in os.walk(folder):
+        for name in names:
+            try:
+                total += os.lstat(os.path.join(top, name)).st_size
+            except OSError:
+                pass  # git renames its temporary files while this counts
+    return total
 
 
 def _explain(err: str, host: str = "", signed_in: bool = False) -> str:

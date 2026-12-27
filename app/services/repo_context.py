@@ -64,6 +64,24 @@ def is_test(path: str) -> bool:
     return bool(re.search(r"(^test_|_test\.|\.test\.|\.spec\.|Tests?\.\w+$)", name))
 
 
+class Inside:
+    """Tells whether a path stays inside a folder. A repository can hold a link to any file of this server."""
+
+    def __init__(self, root: Path):
+        self.root = os.path.realpath(root)
+        self._folders: Dict[str, bool] = {}
+
+    def __call__(self, path: str) -> bool:
+        full = os.path.join(self.root, path)
+        folder = os.path.dirname(full)
+        if folder not in self._folders:
+            self._folders[folder] = self._holds(os.path.realpath(folder))
+        return self._folders[folder] and (not os.path.islink(full) or self._holds(os.path.realpath(full)))
+
+    def _holds(self, path: str) -> bool:
+        return path == self.root or path.startswith(self.root + os.sep)
+
+
 class RepoSnapshot:
     """A local, read-only copy of a repository at one commit."""
 
@@ -82,9 +100,9 @@ class RepoSnapshot:
         return "100755" if os.access(self.root / path, os.X_OK) else "100644"
 
     def read(self, path: str) -> Optional[str]:
-        """Text of a file, or None if it is missing, binary, too large or likely a secret."""
+        """Text of a file, or None if it is missing, binary, too large, likely a secret or a link out of the repository."""
         file = self.root / path
-        if SECRET.search(file.name) or not file.is_file() or file.stat().st_size > MAX_FILE_BYTES:
+        if SECRET.search(file.name) or not Inside(self.root)(path) or not file.is_file() or file.stat().st_size > MAX_FILE_BYTES:
             return None
         try:
             # Bytes, not text mode: line endings must survive a round trip.

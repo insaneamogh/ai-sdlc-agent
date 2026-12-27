@@ -9,11 +9,13 @@ from typing import Dict, List, NamedTuple, Optional, Tuple
 
 import tree_sitter
 
-from app.codegraph.parser import _parser, language_of
+from app.codegraph.parser import language_of, syntax_tree
 from app.config import Settings
 from app.services.environments import has, prepare
 from app.services.sandbox import run_command
 
+# Their grammars trip over valid code, such as template marks inside a page.
+UNSURE = {"html", "vue", "svelte", "r", "kotlin", "swift", "scala", "bash", "lua"}
 NODE_SUFFIXES = (".js", ".mjs", ".cjs")
 
 
@@ -32,9 +34,9 @@ def syntax_error(path: str, text: str) -> Tuple[bool, Optional[str]]:
             return True, f"{path}: {exc}"
         return True, None
     language = language_of(path)
-    if not language:
+    if not language or language in UNSURE:
         return False, None
-    root = _parser(language).parse(text.encode("utf-8")).root_node
+    root = syntax_tree(path, text.encode("utf-8"))
     if not root.has_error:
         return True, None
     node = _first_error(root)
