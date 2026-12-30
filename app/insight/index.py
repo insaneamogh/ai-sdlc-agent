@@ -6,7 +6,7 @@ from collections import Counter, defaultdict, deque
 from pathlib import Path
 from typing import Dict, List, Optional
 
-from app.services.repo_context import RepoSnapshot, bm25
+from app.services.repo_context import RepoSnapshot, bm25, widen
 
 KINDS = ["calls", "extends", "uses"]
 
@@ -136,7 +136,7 @@ class Index:
     def context(self, question: str, budget: int = 24_000) -> str:
         """One answer in place of many file reads: the code that matters for a question, with its callers and what it calls."""
         texts = {str(n): f"{s[1]} {s[1]} {s[1]} {s[0]} {s[6]} {s[7]}" for n, s in enumerate(self.symbols) if s[1]}
-        scores = bm25(question, texts)
+        scores = bm25(widen(question) if " " in question.strip() else question, texts)
         written = set(re.findall(r"[A-Za-z_]\w{2,}", question))
         for node, symbol in enumerate(self.symbols):
             if symbol[1]:

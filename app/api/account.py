@@ -2,13 +2,17 @@
 
 import asyncio
 import re
+import secrets
 from typing import List, Optional
+from urllib.parse import quote, urlencode
 
+import httpx
 from fastapi import APIRouter, Depends, Request, Response
+from fastapi.responses import RedirectResponse
 from pydantic import BaseModel, Field
 
 from app.api.auth import COOKIE, accounts, current_user
-from app.errors import NotFoundError, SDLCError
+from app.errors import NotFoundError, SDLCError, UpstreamError
 from app.llm.backends import make_backend
 from app.llm.demo import DEMO_TICKET
 from app.llm.mcp import PRESETS, MCPClient, summarize
@@ -83,6 +87,7 @@ def describe(request: Request, user: dict) -> dict:
         "is_owner": bool(user["is_owner"]),
         "providers": store.connections(user),
         "default_provider": store.default_provider(user),
+        "agent": store.agent(user),
         "demo_ticket": DEMO_TICKET,
         "github": connected.get("github") or ({"login": "from .env"} if settings.github_token else None),
         "hosts": {name[4:]: public for name, public in connected.items() if name.startswith("git:")},
@@ -112,7 +117,69 @@ def open_session(request: Request, response: Response, user: dict) -> dict:
 @router.get("/auth/options")
 def options(request: Request):
     store = accounts(request)
-    return {"signup": store.settings.allow_signup or store.is_empty, "first_account": store.is_empty}
+    return {"signup": not store.settings.local_token and (store.settings.allow_signup or store.is_empty), "first_account": store.is_empty and not store.settings.local_token, "local": bool(store.settings.local_token), "github": bool(store.settings.github_client_id and store.settings.github_client_secret)}
+
+
+def _home(problem: str = "") -> RedirectResponse:
+    return RedirectResponse(f"/#/sign-in?problem={quote(problem)}" if problem else "/", 303)
+
+
+@router.get("/auth/open")
+def open_locally(token: str, request: Request):
+    """The link that `sdlc web` opens in the browser. It works once."""
+    store = accounts(request)
+    if not store.use_local_token(token):
+        return _home("That link was used already. Run `sdlc web` again for a new one, or sign in here.") if COOKIE not in request.cookies else _home()
+    response = _home()
+    open_session(request, response, store.local_user())
+    return response
+
+
+@router.get("/auth/github")
+def github_start(request: Request):
+    settings = accounts(request).settings
+    if not (settings.github_client_id and settings.github_client_secret):
+        raise NotFoundError("Signing in with GitHub is not set up here.")
+    state = secrets.token_urlsafe(24)
+    response = RedirectResponse("https://github.com/login/oauth/authorize?" + urlencode({"client_id": settings.github_client_id, "scope": "read:user user:email", "state": state}), 303)
+    response.set_cookie("sdlc_state", state, max_age=600, httponly=True, samesite="lax", secure=settings.cookie_secure, path="/api/v1/auth/github")
+    return response
+
+
+@router.get("/auth/github/callback")
+async def github_done(request: Request, code: str = "", state: str = ""):
+    store = accounts(request)
+    if not code or not state or not secrets.compare_digest(state.encode(), request.cookies.get("sdlc_state", "").encode()):
+        return _home("Signing in with GitHub was not finished. Try again.")
+    try:
+        who, email = await github_identity(store.settings, code)
+        is_first = store.owner_id() is None
+        user = await asyncio.to_thread(store.sign_in_with, f"github:{who}", email)
+        if user["is_owner"] and is_first:
+            request.app.state.runs.store.adopt(user["id"])
+    except SDLCError as e:
+        return _home(str(e))
+    response = _home()
+    open_session(request, response, user)
+    response.delete_cookie("sdlc_state", path="/api/v1/auth/github")
+    return response
+
+
+async def github_identity(settings, code: str) -> tuple:
+    """(id, checked email address or nothing) of the person whom GitHub sent back with `code`."""
+    try:
+        async with httpx.AsyncClient(timeout=20, headers={"Accept": "application/json"}) as http:
+            given = (await http.post("https://github.com/login/oauth/access_token", data={"client_id": settings.github_client_id, "client_secret": settings.github_client_secret, "code": code})).json()
+            token = given.get("access_token")
+            if not token:
+                raise UpstreamError("GitHub did not accept the sign-in. Try again.")
+            auth = {"Authorization": f"Bearer {token}"}
+            person = (await http.get("https://api.github.com/user", headers=auth)).raise_for_status().json()
+            emails = (await http.get("https://api.github.com/user/emails", headers=auth)).raise_for_status().json()
+    except (httpx.HTTPError, ValueError) as e:
+        raise UpstreamError(f"GitHub could not be reached: {type(e).__name__}") from None
+    checked = sorted((e for e in emails if e.get("verified")), key=lambda e: not e.get("primary"))
+    return person["id"], checked[0]["email"] if checked else ""
 
 
 @router.post("/auth/signup", status_code=201)

@@ -599,7 +599,7 @@ class Wiring:
                 for edge in sorted(edges, key=lambda e: e.line)[:10]:
                     symbol = graph.symbols[edge.target]
                     steps.append(Step("function", graph.label(edge.target).split(" (")[0], graph.files[edge.target], symbol.start, edge.certain, self.project.about(edge.target)))
-                found.append({"title": f"Start {source.name}", "start": "run", "steps": [s._asdict() for s in steps], "worth": 1})
+                found.append({"title": f"Start {source.name}", "start": "run", "steps": [s._asdict() for s in steps], "worth": 0 if _HELPER.search(source.path) else 1})
         return found
 
     def flows(self, limit: int = 60) -> List[dict]:
@@ -628,6 +628,9 @@ class Wiring:
         found += self._starts()
         found.sort(key=lambda f: (-f["worth"], len(f["steps"])))
         return [{k: v for k, v in f.items() if k != "worth"} | {"complete": f["worth"] >= 3} for f in found[:limit]]
+
+
+_HELPER = re.compile(r"(^|/)(scripts?|tools?|evals?|bench\w*|examples?|docs?|hack|ci|\.github)/", re.I)
 
 
 def _worth(steps: List[Step]) -> int:

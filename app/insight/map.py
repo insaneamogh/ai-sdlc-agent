@@ -245,6 +245,11 @@ class Packages:
         self.python_known = False
         self.node: Dict[str, Set[str]] = {}
         self.own: Set[str] = set()
+        self.brought: Set[str] = set()  # Python packages that others bring along, from a lock file
+        for path in [*project.generated, *project.paths]:
+            if posixpath.basename(path) in ("uv.lock", "poetry.lock", "pdm.lock") and (project.root / path).stat().st_size < 20_000_000:
+                text = (project.root / path).read_text("utf-8", "replace")
+                self.brought |= {_plain(m) for m in re.findall(r'(?m)^name = "([^"]+)"', text)}
         for path, source in project.sources.items():
             folder, name = posixpath.split(path)
             if re.fullmatch(r"requirements[\w.-]*\.(txt|in)", name) or folder.endswith("requirements") and name.endswith(".txt"):
@@ -269,6 +274,10 @@ class Packages:
         carriers = knowledge.COMES_WITH.get(top, "").split()
         spread = any(d.startswith((f"{_plain(top)}-", f"types-{_plain(top)}")) or d.endswith(f"-{_plain(top)}") for d in self.python)
         return bool(wanted & self.python) or spread or any(_plain(c) in self.python for c in carriers)
+
+    def brings_python(self, name: str) -> bool:
+        top = name.split(".")[0].lower()
+        return bool({_plain(top), _plain(knowledge.DISTRIBUTIONS.get(top, top))} & self.brought)
 
     def declares_node(self, path: str, name: str) -> Optional[bool]:
         """None when no package.json is above this file."""

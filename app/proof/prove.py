@@ -15,8 +15,8 @@ try:
 except ImportError:  # the rest works without a solver
     z3 = None
 
-from app.proof import library
-from app.proof.behaviour import _BOOL, _NUMBER, _REAL, _TEXT, Tried, _pair
+from app.proof import sight, library
+from app.proof.behaviour import _BOOL, _NUMBER, _REAL, _TEXT, Tried, _pair, watch
 from app.proof.ir import Function, Module, walk
 from app.proof.machine import EFFECTS, Beyond, Machine, Raised, Slow
 from app.proof.values import Bag, Map, Opaque, Shared, Struct, key_of
@@ -373,11 +373,13 @@ def _ends(module: Module, function: Function, like: Function, shared: Shared, de
         try:
             value = machine.call_function(function, given, {}, this)
         except Raised as e:
-            kind, error = "raises", e.kind
+            kind, error, value = "raises", e.kind, e.value if isinstance(e.value, Struct) else None
         except (Beyond, Slow, RecursionError) as e:
             raise GiveUp(str(e) or "too long") from None
         except (TypeError, ValueError, AttributeError, KeyError, IndexError, OverflowError, ArithmeticError, z3.Z3Exception) as e:
             raise GiveUp(f"{type(e).__name__}: {e}") from None
+        if machine.hidden:
+            raise GiveUp("what changed is reached only through something unknown")
         ends.append(_End(kind, value, error, tuple(machine.events), (*given, this), tuple(paths.facts)))
         todo += paths.later
     return ends
@@ -443,8 +445,11 @@ def prove(old_module: Module, new_module: Module, old: Function, new: Function, 
         return Proof(False, 0, None, "no solver is installed")
     if not _pair(old, new):
         return Proof(False, 0, None, "it takes different things now")
+    if sight.rounds(old, new):
+        return Proof(False, 0, None, "it calculates in another order, and a proof over exact numbers does not see rounding or overflow")
     if any(x[0] in ("while", "dowhile", "cfor") for f in (old, new) for x in walk(f.body)):
         return Proof(False, 0, None, "it has a loop without a fixed length")
+    watch(old_module, new_module)
     deadline = time.monotonic() + seconds
     try:
         for _ in range(8):  # until nothing new turns up that the code asks to be there or not

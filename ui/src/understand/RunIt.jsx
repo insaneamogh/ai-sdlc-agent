@@ -2,7 +2,7 @@ import React from 'react';
 import { KeyRound } from 'lucide-react';
 import { CopyButton } from '../coding/ui';
 import Copies from './Copies';
-import { Panel, Place } from './parts';
+import { Cards, Panel, Place } from './parts';
 
 const STAGES = { install: 'Get it ready', build: 'Build', start: 'Start', test: 'Test', check: 'Check the style' };
 
@@ -11,15 +11,16 @@ export default function RunIt({ data, onOpen, onTab }) {
   const line = (c) => (c.folder ? `cd ${c.folder} && ${c.command}` : c.command);
   const copies = run.kubernetes.find((k) => k.copies)?.copies;
   return (
-    <div className="grid grid-cols-1 items-start gap-6 xl:grid-cols-2">
-      <Panel title="How others reach it" className="xl:col-span-2">
+    <div className="space-y-6">
+      <Panel title="How others reach it">
         {!run.transports.length && <p className="text-sm text-soft">It does not listen for anything. Other code imports it, or a person opens it.</p>}
-        <ul className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
+        <ul className="tiles">
           {run.transports.map((t) => <li key={t.name} className="rounded-lg bg-sunk p-3.5 text-sm"><p className="font-medium">{t.name}</p><p className="mt-1 leading-relaxed text-soft">{t.what}</p><Place file={t.file} line={t.line} onOpen={onOpen} className="mt-1.5" /></li>)}
           {run.ports.map((p) => <li key={p.port} className="rounded-lg bg-sunk p-3.5 text-sm"><p className="font-medium">Port {p.port}</p><p className="mt-1 text-soft">{p.what}</p><Place file={p.file} line={p.line} onOpen={onOpen} className="mt-1.5" /></li>)}
         </ul>
       </Panel>
 
+      <Cards>
       <Panel title="What to type" note="Taken from the project's own files." aside={<button type="button" className="link text-sm" onClick={() => onTab('documents')}>Full steps for a server</button>}>
         {!run.commands.length && <p className="text-sm text-soft">No start, build or test command was found.</p>}
         <div className="space-y-5">
@@ -33,17 +34,6 @@ export default function RunIt({ data, onOpen, onTab }) {
           })}
         </div>
       </Panel>
-
-      <div className="space-y-6">
-        <Panel title="Several copies at once" note="On Kubernetes, or any host that scales, visitors are shared between copies of the app.">
-          {run.state.length > 0 ? (
-            <div className="mb-5 rounded-lg border border-warn/40 bg-warn/5 p-3.5 text-sm">
-              <p className="font-medium">This project is tied to one copy for now</p>
-              <ul className="mt-2 space-y-2">{run.state.map((s) => <li key={s.title}><span>{s.title}. </span><span className="text-soft">{s.advice} </span><Place file={s.file} line={s.line} onOpen={onOpen} className="align-bottom" /></li>)}</ul>
-            </div>) : <p className="mb-5 text-sm text-soft">Nothing was found that ties this project to a single copy.</p>}
-          <Copies copies={copies || 3} shared={!run.state.length} name="Copy" />
-        </Panel>
-      </div>
 
       {run.settings.length > 0 && (
         <Panel title="Settings it reads" note="Environment variables. Those with a key hold secrets.">
@@ -65,6 +55,15 @@ export default function RunIt({ data, onOpen, onTab }) {
         </Panel>)}
 
       {run.costs.length > 0 && <Panel title="What the bill depends on" note="No prices here: they change, and depend on where you run it."><ul className="space-y-3 text-sm">{run.costs.map((c) => <li key={c.title}><p className="font-medium">{c.title}</p><p className="leading-relaxed text-soft">{c.why}</p></li>)}</ul></Panel>}
+      </Cards>
+      <Panel title="Several copies at once" note="On Kubernetes, or any host that scales, visitors are shared between copies of the app.">
+        {run.state.length > 0 ? (
+          <div className="mb-5 rounded-lg border border-warn/40 bg-warn/5 p-3.5 text-sm">
+            <p className="font-medium">This project is tied to one copy for now</p>
+            <ul className="mt-2 space-y-2">{run.state.map((s) => <li key={s.title}><span>{s.title}. </span><span className="text-soft">{s.advice} </span><Place file={s.file} line={s.line} onOpen={onOpen} className="align-bottom" /></li>)}</ul>
+          </div>) : <p className="mb-5 text-sm text-soft">Nothing was found that ties this project to a single copy.</p>}
+        <Copies copies={copies || 3} shared={!run.state.length} name="Copy" />
+      </Panel>
     </div>
   );
 }

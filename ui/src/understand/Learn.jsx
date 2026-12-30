@@ -12,14 +12,14 @@ export default function Learn({ data, onOpen }) {
   return (
     <div className="space-y-8">
       {c && (
-        <div className="grid grid-cols-1 items-start gap-6 lg:grid-cols-[17rem_minmax(0,1fr)]">
-          <nav aria-label="Ideas" className="panel max-h-64 space-y-4 overflow-y-auto p-3 lg:sticky lg:top-4 lg:max-h-[calc(100dvh-10rem)]">
+        <div className="grid grid-cols-1 gap-6 lg:grid-cols-[17rem_minmax(0,1fr)]">
+          <nav aria-label="Ideas" className="panel max-h-64 space-y-4 overflow-y-auto p-3 lg:h-0 lg:max-h-none lg:min-h-full">
             {Object.entries(groups).map(([name, items]) => (
               <div key={name}><h3 className="px-2.5 pb-1 text-xs text-faint">{name}</h3>
                 {items.map((x) => <button key={x.id} type="button" aria-current={x.id === at || undefined} onClick={() => setAt(x.id)} className={cx('block w-full rounded-lg px-2.5 py-1.5 text-left text-sm', x.id === at ? 'bg-zinc-800 text-ink' : 'text-soft hover:bg-sunk hover:text-ink')}>{x.title}</button>)}
               </div>))}
           </nav>
-          <article key={c.id} className="panel arrive min-w-0 p-6">
+          <article key={c.id} className="panel arrive min-w-0 p-6 lg:min-h-[25rem]">
             <h2 className="text-xl font-semibold">{c.title}</h2>
             <p className="mt-3 max-w-2xl leading-relaxed">{c.what}</p>
             <div className="mt-6 grid gap-6 md:grid-cols-2">

@@ -89,6 +89,8 @@ class Module:
     constants: Dict[str, tuple] = field(default_factory=dict)
     fields: Dict[str, Dict[str, tuple]] = field(default_factory=dict)  # class -> field -> first value
     broken: bool = False
+    watched: Optional[frozenset] = None  # names of functions and values that the change touches, see behaviour.watch
+    unsure: set = field(default_factory=set)  # names at the top of the file that do not keep the value they get there
 
 
 def unescape(text: str) -> str:
@@ -1073,15 +1075,19 @@ class Lowering:
         return ("del", self.line(node), tuple(self.target(c) for c in (self.kids(inner) if inner.type == "expression_list" else [inner])))
 
     def s_with_statement(self, node) -> tuple:
-        starts = []
+        starts, body = [], self.body(self.f(node, "body"))
         for item in (x for c in self.kids(node) if c.type == "with_clause" for x in self.kids(c)):
             value = self.f(item, "value") or self.kids(item)[0]
             if value.type == "as_pattern":
                 inner = self.kids(value)
                 starts.append(("assign", self.line(node), self.target(self.kids(inner[-1])[0] if inner[-1].type == "as_pattern_target" else inner[-1]), ("enter", self.line(node), self.e(inner[0]))))
             else:
-                starts.append(("expr", self.line(node), self.e(value)))
-        return ("many", self.line(node), (*starts, *self.body(self.f(node, "body"))))
+                given = self.e(value)
+                if given[0] == "call" and given[2][0] in ("var", "attr") and given[2][-1 if given[2][0] == "var" else 3] == "suppress":
+                    body = (("tryexcept", self.line(node), body, ((tuple(str(a[2] if a[0] == "var" else a[3]) for a in given[3] if a[0] in ("var", "attr")), "", ()),), (), ()),)
+                else:
+                    starts.append(("expr", self.line(node), given))
+        return ("many", self.line(node), (*starts, *body))
 
     def s_try_statement(self, node) -> tuple:
         body, handlers, other, last = self.body(self.f(node, "body") or self.kids(node)[0]), [], (), ()
@@ -1093,8 +1099,8 @@ class Lowering:
                 block = self.f(child, "body") or self.kids(child)[-1]
                 head = " ".join(self.raw[child.start_byte : block.start_byte].decode("utf-8", "replace").split())
                 names = re.findall(r"[A-Z][\w.]*", head)
-                bound = re.search(r"\bas (\w+)|(\$?[a-z_]\w*)\s*\)?\s*:?$", head)
-                name = (bound[1] or bound[2]).lstrip("$") if bound and head not in ("except:", "catch") else ""
+                bound = re.search(r"\bas (\w+)" if self.language == "python" else r"\bas (\w+)|((?<!\w)\$?[a-z_]\w*)\s*\)?\s*:?$", head)
+                name = next(g for g in bound.groups() if g).lstrip("$") if bound and head not in ("except:", "catch") else ""
                 handlers.append((tuple(n.split(".")[-1] for n in names), "" if name in ("except", "catch") else name, self.body(block)))
             elif child.type == "else_clause":
                 other = self.body(self.f(child, "body") or self.kids(child)[-1])
@@ -1298,6 +1304,15 @@ def _format(args: tuple, line: int) -> tuple:
     return ("fmt", line, tuple(p for p in parts if p[0] != "const" or p[2]))
 
 
+def _sometimes(node) -> bool:
+    """Whether this stands inside an `if` or a `try`, so that it may not happen."""
+    while node.parent is not None:
+        node = node.parent
+        if node.type in ("try_statement", "if_statement", "except_clause", "else_clause", "with_statement", "for_statement"):
+            return True
+    return False
+
+
 def _yields(body) -> bool:
     if isinstance(body, tuple):
         if body and body[0] == "yield":
@@ -1360,6 +1375,8 @@ def lower(path: str, text: str) -> Optional[Module]:
                     given = _safe(lambda v=value: low.e(v))
                     if given:
                         (out.fields.setdefault(owner, {}) if owner else out.constants)[word] = given
+                        if not owner and (_sometimes(child) or len(re.findall(rf"(?<![\w.]){re.escape(word)}\s*(?:(?:[-+*/|&%^]|\*\*|//|<<|>>|\?\?|:)?=(?![=>])|\+\+|--)|(?m:^\s*global\s.*\b{re.escape(word)}\b)", text)) > 1):
+                            out.unsure.add(word)
                     if value.type in ("object", "class"):
                         visit(value, word if not owner else owner, depth + 1)
             elif t == "field_declaration" and owner:

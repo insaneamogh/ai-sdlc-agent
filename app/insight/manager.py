@@ -21,6 +21,7 @@ from app.config import PROJECT_ROOT, Settings
 from app.errors import ConflictError, NotFoundError, RateLimitedError, SDLCError
 from app.insight import ask, history, versions
 from app.insight.index import Index
+from app.bridge.helper import AgentClient
 from app.llm.client import LLMClient
 from app.utils.logger import logger
 
@@ -170,7 +171,8 @@ class InsightManager:
             raise SDLCError("There are no files to look at in there")
         job = {"root": str(ws.repo), "paths": paths, "cache": None, "past": past, "history": told, "before": before, "out": str(folder)}
         await self._run_worker(insight_id, folder, job)
-        for name in ("history", "before"):
+        await asyncio.to_thread(_only_changed, folder / "before", ws.repo)  # the trace shows both versions side by side
+        for name in ("history",):
             await asyncio.to_thread(shutil.rmtree, folder / name, True)
         result = self.result(insight_id)
         shown = [f for f in result["findings"] if not before or f.get("new")]
@@ -193,14 +195,23 @@ class InsightManager:
             upload = uploads.find(user["id"], source["id"]) if source["type"] == "upload" else None
             await ws.create(source, token_for(settings, repo["host"]) if repo else "", upload)
 
+    def thinker(self, insight_id: str, user: dict, provider: Optional[str] = None, model: Optional[str] = None):
+        """What answers questions about this code: the agent on the user's computer when one was chosen, else their model key. None: neither."""
+        agent = "" if provider else self.accounts.agent(user)
+        if agent:
+            index = self.index(insight_id)
+            return AgentClient(agent, lambda: {p: index.files.read(p) or "" for p in dict.fromkeys(s[0] for s in index.symbols)})
+        connection = self.accounts.connection(user, provider, model)
+        return None if connection.kind == "demo" else LLMClient(connection, self.accounts.settings_for(user))
+
     async def tell(self, insight_id: str, user: dict, level: str) -> None:
         """Let the connected model write the story. Everything else is already there, so a failure only leaves this out."""
-        connection = self.accounts.connection(user)
-        if connection.kind == "demo":
-            return
-        self._update(insight_id, telling=True, untold="")
-        llm, problem = LLMClient(connection, self.accounts.settings_for(user)), ""
+        llm, problem = None, ""
         try:
+            llm = self.thinker(insight_id, user)
+            if not llm:
+                return
+            self._update(insight_id, telling=True, untold="")
             result = self.result(insight_id)
             result["story"] = await ask.tell(llm, result, self._name(insight_id), level, self.settings.max_context_chars)
             (self.place(insight_id) / "insight.json").write_text(json.dumps(result), "utf-8")
@@ -213,7 +224,8 @@ class InsightManager:
             logger.exception(f"The story of {insight_id} failed")
             problem = f"Something went wrong here ({type(e).__name__})."
         finally:
-            await llm.close()
+            if llm:
+                await llm.close()
             self._update(insight_id, telling=False, untold=problem)
 
     def tell_again(self, record: dict, user: dict, level: str) -> None:
@@ -288,6 +300,14 @@ class InsightManager:
         (self.place(insight_id) / "insight.json").write_text(json.dumps(result), "utf-8")
         self._update(insight_id, found={s: sum(f["severity"] == s for f in result["findings"]) for s in order})
         return result
+
+
+def _only_changed(before: Path, after: Path) -> None:
+    """Keeps of the old version what is different now."""
+    for path in _walk(before) if before.is_dir() else ():
+        old, new = before / path, after / path
+        if new.is_file() and old.stat().st_size == new.stat().st_size and old.read_bytes() == new.read_bytes():
+            old.unlink()
 
 
 def _walk(root: Path) -> List[str]:

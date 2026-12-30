@@ -12,7 +12,7 @@ export default function Scoreboard() {
   if (error) return <div className="mx-auto max-w-3xl"><ErrorNote>{error}</ErrorNote></div>;
   if (!data) return null;
   const sum = (key) => data.known.reduce((n, r) => n + r[key], 0);
-  const { real, model } = data;
+  const { real, model, own } = data;
   return (
     <div className="mx-auto max-w-3xl space-y-12">
       <header>
@@ -34,6 +34,18 @@ export default function Scoreboard() {
         </table></div>
         <p className="mt-3 text-sm leading-relaxed text-soft">The bugs are from <a className="link" href="https://huggingface.co/datasets/bigcode/humanevalpack" target="_blank" rel="noreferrer">HumanEvalPack</a>: small programs in which a person put one mistake. They are easier than most bugs in real projects, and the checks were improved with these programs in view. Expect less on code they have never seen.</p>
       </section>
+
+      {own && (
+        <section>
+          <h2 className="text-xl font-semibold">On our own code</h2>
+          <p className="mt-3 leading-relaxed text-soft">{own.planted} mistakes were planted in the code of this app, one at a time. Harder than the list above: these functions are full of databases, files and libraries that nobody can compute.</p>
+          <ul className="mt-4 space-y-3 leading-relaxed">
+            <li><b className="font-semibold">{own.caught} of {own.planted}</b> were shown as a difference, with an input.</li>
+            <li><b className="font-semibold">{own.unclear}</b> were answered with “could not be checked”. No help, but no false comfort either.</li>
+            <li><b className="font-semibold">{own.missed}</b> were missed: the inputs that were tried showed no difference.</li>
+            <li><b className="font-semibold">{own.wrong_proofs}</b> were called “the same for every input”. The first time we measured this it was 5 of 300. An independent reviewer then found more ways to fool it, and its 140 cases are part of our tests now.</li>
+          </ul>
+        </section>)}
 
       {real && (
         <section>

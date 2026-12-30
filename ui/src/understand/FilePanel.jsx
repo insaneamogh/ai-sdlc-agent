@@ -1,13 +1,15 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowDownLeft, ArrowUpRight, Box, Cpu, FileCode2, Package, Radar, Sparkles, X } from 'lucide-react';
+import { ArrowDownLeft, ArrowUpRight, Box, Cpu, FileCode2, ListTree, Package, Radar, Sparkles, X } from 'lucide-react';
 import { Button, cx, ErrorNote } from '../coding/ui';
-import api from './api';
+import api, { canThink } from './api';
+import Trace from './Trace';
 import { base, Code, Dot, folderOf, LAYERS, Markdown, Place, Severity } from './parts';
 
 const FROM = { here: [FileCode2, 'this project'], language: [Cpu, 'the language'], package: [Package, 'an outside package'] };
 
 /** Everything about one file: what it is for, where its imports come from, who needs it, its code, and what breaks. */
-export default function FilePanel({ id, path, line, meta, findings, impact, onImpact, onOpen, onClose, user, level }) {
+export default function FilePanel({ id, path, line, meta, findings, impact, onImpact, onOpen, onClose, onTrail, user, level }) {
+  const [target, setTarget] = useState('');
   const [file, setFile] = useState(null);
   const [error, setError] = useState('');
   const [tab, setTab] = useState(line ? 'code' : 'about');
@@ -19,6 +21,7 @@ export default function FilePanel({ id, path, line, meta, findings, impact, onIm
   useEffect(() => { if (tab === 'code' && focus) box.current?.querySelector(`[data-line="${focus}"]`)?.scrollIntoView({ block: 'center' }); }, [tab, focus, file]);
   useEffect(() => { if (impact) setTab('impact'); }, [impact]);
   const go = (n) => { setFocus(n); setTab('code'); };
+  const follow = (name) => { setTarget(`${path}::${name}`); setTab('trace'); };
   const change = (what) => { setTab('impact'); onImpact(what); };
 
   return (
@@ -32,22 +35,23 @@ export default function FilePanel({ id, path, line, meta, findings, impact, onIm
         <button type="button" aria-label="Close" onClick={onClose} className="rounded-lg p-1.5 text-soft hover:bg-sunk hover:text-ink"><X size={17} /></button>
       </div>
       <div role="tablist" className="mt-3 flex gap-1 border-b border-line px-4 text-sm">
-        {[['about', 'About'], ['code', marks.length ? `Code, ${marks.length} marked` : 'Code'], ['impact', 'What breaks?']].map(([key, label]) => (
+        {[['about', 'About'], ['code', marks.length ? `Code, ${marks.length} marked` : 'Code'], ['impact', 'What breaks?'], ...(target ? [['trace', 'Trace']] : [])].map(([key, label]) => (
           <button key={key} type="button" role="tab" aria-selected={tab === key} onClick={() => (key === 'impact' && !impact ? change(path) : setTab(key))}
             className={cx('-mb-px border-b-2 px-2 py-2', tab === key ? 'border-brand-ink text-ink' : 'border-transparent text-soft hover:text-ink')}>{label}</button>))}
       </div>
       <div ref={box} className="min-h-0 flex-1 overflow-y-auto p-5">
         <ErrorNote>{error}</ErrorNote>
         {!file && !error && <p className="text-sm text-faint">Loading</p>}
-        {file && tab === 'about' && <About {...{ id, path, meta, file, marks, go, onOpen, change, user, level }} />}
+        {file && tab === 'about' && <About {...{ id, path, meta, file, marks, go, onOpen, change, follow, user, level }} />}
         {file && tab === 'code' && (file.code === null ? <p className="text-sm text-faint">This file is too large to show, or it may hold keys.</p> : <Code text={file.code} path={path} marks={marks} focus={focus} className="-mx-2" />)}
+        {tab === 'trace' && target && <Trace key={target} id={id} target={target} onOpen={onOpen} onTrail={onTrail} narrow />}
         {tab === 'impact' && <Impact impact={impact} onOpen={onOpen} onPick={change} />}
       </div>
     </aside>
   );
 }
 
-function About({ id, path, meta, file, marks, go, onOpen, change, user, level }) {
+function About({ id, path, meta, file, marks, go, onOpen, change, follow, user, level }) {
   const [all, setAll] = useState(false);
   const symbols = all ? file.symbols : file.symbols.slice(0, 12);
   return (
@@ -87,6 +91,7 @@ function About({ id, path, meta, file, marks, go, onOpen, change, user, level })
                 <span className="ml-1.5 text-xs text-faint">{s.kind}{s.users ? `, used in ${s.users} ${s.users === 1 ? 'place' : 'places'}` : ''}</span>
                 {s.about && <span className="block text-xs leading-relaxed text-soft">{s.about}</span>}
               </span>
+              {['function', 'method'].includes(s.kind) && <button type="button" title={`Follow ${s.name} step by step`} aria-label={`Follow ${s.name} step by step`} onClick={() => follow(s.name)} className="self-start rounded p-1 text-faint hover:bg-sunk hover:text-brand-ink"><ListTree size={14} /></button>}
               <button type="button" title={`What breaks if ${s.name} changes?`} aria-label={`What breaks if ${s.name} changes?`} onClick={() => change(`${path}::${s.name}`)} className="self-start rounded p-1 text-faint hover:bg-sunk hover:text-brand-ink"><Radar size={14} /></button>
             </li>))}
           {file.symbols.length > 12 && !all && <li><button type="button" className="link text-xs" onClick={() => setAll(true)}>Show all {file.symbols.length}</button></li>}
@@ -100,7 +105,7 @@ const Part = ({ title, count, children }) => <section><h3 className="mb-2.5 font
 /** Lets the connected model explain something, at the reader's level. */
 export function Explain({ id, target, question, user, level, auto }) {
   const [state, setState] = useState({});
-  const connected = Object.keys(user.providers).length > 0;
+  const connected = canThink(user);
   const ask = async () => {
     setState({ busy: true });
     try { setState({ found: await api.explain(id, { target, question, level }) }); } catch (e) { setState({ error: e.message }); }

@@ -2,6 +2,7 @@
 
     python -m bench.run                       known bugs and rewrites (about two minutes, no model, no key)
     python -m bench.run --repos DIR [DIR ..]  also real commits of the Git repositories in these folders
+    python -m bench.run --own N               also plants N mistakes in this project's own code (300 take about two minutes)
     python -m bench.run --model N             also asks YOUR connected model to review N of the known bugs in two ways,
                                               and compares hits, false alarms and tokens. This spends your tokens.
 
@@ -24,6 +25,7 @@ from typing import Dict, List
 from app.config import PROJECT_ROOT
 from app.proof import behaviour, check, gate
 from app.proof.ir import lower
+from bench import plant
 from bench.rewrite import rewrite
 
 LANGUAGES = {"python": ("py", "Python"), "js": ("js", "JavaScript"), "java": ("java", "Java"), "go": ("go", "Go"), "cpp": ("cpp", "C++"), "rust": ("rs", "Rust")}
@@ -159,6 +161,7 @@ def main() -> None:
     p.add_argument("--each", type=int, default=25, help="commits per repository")
     p.add_argument("--model", type=int, default=0, metavar="N")
     p.add_argument("--skip-known", action="store_true", help="keep the numbers for known bugs from the last run")
+    p.add_argument("--own", type=int, default=0, metavar="N", help="also plant N mistakes in this project's own code")
     a = p.parse_args()
     out = json.loads(OUT.read_text("utf-8")) if OUT.is_file() else {}
     with ProcessPoolExecutor(6) as pool:
@@ -171,6 +174,8 @@ def main() -> None:
                 mine = [x for x in parts if x["language"] == language]
                 table.append({"language": name, **{k: sum(x[k] for x in mine) for k in ("bugs", "caught", "proven", "wrong_proofs", "rewrites", "alarms", "proven_alarms")}, "missed": sorted(m for x in mine for m in x["missed"]), "seconds": round(sum(x["seconds"] for x in mine), 1)})
             out["known"] = table
+        if a.own:
+            out["own"] = plant.measure(pool, a.own)
         if a.repos:
             out["real"] = replay(a.repos, pool, a.each)
     if a.model:
@@ -182,6 +187,8 @@ def main() -> None:
     OUT.write_text(json.dumps(out, indent=1) + "\n", "utf-8")
     for row in out.get("known", []):
         print(f"{row['language']:<11} caught {row['caught']}/{row['bugs']}  false alarms {row['alarms']}/{row['rewrites']}  wrong proofs {row['wrong_proofs']}  {row['seconds']} s")
+    if "own" in out:
+        print("Planted in this project:", out["own"])
     if "real" in out:
         r = out["real"]
         print(f"{r['commits']} real commits, {r['functions']} functions: stopped {len(r['stopped'])}. Fixes taken back: noticed {r['fixes_noticed']} of {r['fixes']}")

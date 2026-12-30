@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { ArrowRight, ChevronDown, ChevronRight, GitPullRequest, Loader2, PenLine, Play, Ticket } from 'lucide-react';
 import { listRepositories, listRuns, openWork, resolveInput, startRun } from '../api';
+import { HowItGoes } from '../coding/ui';
 import { Alert, Button, Card, Field, RunBadge } from './ui';
 
 const ACTIONS = [
@@ -84,6 +85,8 @@ function OpenWork({ user, onPick }) {
   );
 }
 
+const AGENTS = { claude: 'Claude Code', codex: 'Codex', antigravity: 'Antigravity', grok: 'Grok Build' };
+
 export default function Home({ user, onOpen }) {
   const [input, setInput] = useState('');
   const [form, setForm] = useState({});
@@ -102,7 +105,9 @@ export default function Home({ user, onOpen }) {
   }, []);
 
   const providers = Object.entries(user.providers);
+  if (user.agent) providers.push([`agent:${user.agent}`, { name: AGENTS[user.agent], model: 'on your own plan' }]);
   const isDemo = !providers.length;
+  const chosenModel = form.provider || (Object.keys(user.providers).length ? user.default_provider : providers[0]?.[0]);
   const isPull = found?.kind === 'pull_request';
   const knowsRepo = isPull || found?.ticket.source === 'github';
   const repoValue = repo ?? found?.repo ?? runs?.find((r) => r.repo)?.repo ?? '';
@@ -124,7 +129,7 @@ export default function Home({ user, onOpen }) {
   const submit = (event) => {
     event.preventDefault();
     start({
-      input, action, provider: form.provider, review_requirements: Boolean(form.review_requirements),
+      input, action, provider: isDemo ? undefined : chosenModel, review_requirements: Boolean(form.review_requirements),
       ...(!knowsRepo && { github_repo: repoValue }),
     });
   };
@@ -158,12 +163,13 @@ export default function Home({ user, onOpen }) {
               </div>
               <div className="flex flex-wrap gap-2">
                 <a href="#/welcome" className="inline-flex items-center gap-2 px-4 py-2.5 rounded-lg text-sm font-medium bg-orange-700 hover:bg-orange-600">Connect a model <ArrowRight size={15} /></a>
-                <Button disabled={busy} onClick={() => start({ ticket_id: user.demo_ticket })}><Play size={15} /> Run the demo</Button>
+                <Button disabled={busy} onClick={() => start({ ticket_id: user.demo_ticket, provider: 'demo' })}><Play size={15} /> Run the demo</Button>
               </div>
             </div>
           </Card>
         )}
 
+        {!isDemo && <p className="-mt-2 text-sm text-zinc-500">New here? <button type="button" className="link" disabled={busy} onClick={() => start({ ticket_id: user.demo_ticket, provider: 'demo' })}>Run the demo</button> to watch a ticket about API rate limits go from requirements to tested code. It uses no tokens.</p>}
         {error && <Alert>{error}</Alert>}
 
         <form onSubmit={submit}>
@@ -211,7 +217,7 @@ export default function Home({ user, onOpen }) {
                 </fieldset>
                 {!isDemo && (
                   <Field label="Model">
-                    <select className="input" value={form.provider || user.default_provider} onChange={set('provider')}>
+                    <select className="input" value={chosenModel} onChange={set('provider')}>
                       {providers.map(([id, p]) => <option key={id} value={id}>{p.name}: {p.model}</option>)}
                     </select>
                   </Field>
@@ -236,6 +242,7 @@ export default function Home({ user, onOpen }) {
             </div>
           </Card>
         </form>
+        <HowItGoes steps={[['Say what you need', 'Paste a ticket link or a pull request, or describe it. Leave the repository empty for a new project.'], ['The agent works in steps', 'Requirements, code, tests. The tests really run, and what fails is repaired.'], ['You decide', 'Read the changes and the proof. Then download the patch or open a pull request.']]} />
       </div>
 
       <div className="space-y-6 min-w-0">

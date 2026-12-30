@@ -102,6 +102,9 @@ RULES: Dict[str, Rule] = {
     "undeclared-package": Rule("Package that the project does not declare", "bug", "medium",
         "The code imports it, but no list of dependencies names it. On a clean machine the import fails. Models also invent package names, and attackers register them.",
         "Check that the package exists and is the one you mean. Then add it to the dependencies, or remove the import."),
+    "indirect-package": Rule("Uses a package that only comes along with another one", "risk", "low",
+        "It works because a package from the list needs it too. When that one stops needing it, or moves to another version of it, this import breaks.",
+        "Add it to the dependencies yourself, next to the package that brings it now."),
     "not-awaited": Rule("Async function called without await", "bug", "high",
         "This only creates a coroutine. Its body never runs, and the program goes on as if it had.",
         "Put `await` in front, or start it with `asyncio.create_task` and keep the result."),
@@ -452,6 +455,7 @@ def _imports(project: Project, source: Source, packages: Packages) -> Iterator[M
     path, language = source.path, source.language
     whole = Counter(re.findall(r"[A-Za-z_$][\w$]*", source.code))
     every = {p.rsplit(".", 1)[0] for p in project.repo.paths} | set(project.repo.paths)
+    told: set = set()
     for item, files in project.graph.imports.get(path, ()):
         line = source.lines[item.line - 1] if 0 < item.line <= len(source.lines) else ""
         end = item.line
@@ -482,7 +486,10 @@ def _imports(project: Project, source: Source, packages: Packages) -> Iterator[M
                 top = module.split(".")[0]
                 local = any(p.startswith(f"{top}/") or f"/{top}/" in p or p.endswith((f"/{top}.py", f"/{top}.pyi")) or p == f"{top}.py" for p in project.repo.paths)
                 if top and top not in knowledge.STDLIB["python"] and not local and top.lower() not in packages.own and not packages.declares_python(module):
-                    yield Mark("undeclared-package", path, item.line, end, f"`{top}` is not in the dependencies.")
+                    if (path, top) not in told:
+                        told.add((path, top))
+                        brought = packages.brings_python(module)
+                        yield Mark("indirect-package" if brought else "undeclared-package", path, item.line, end, f"`{top}` is not in the dependencies{', only in the lock file' if brought else ''}.")
         elif language in SCRIPT or language in ("vue", "svelte"):
             for local, original in item.names.items():
                 react = local == "React" or original == ""

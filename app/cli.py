@@ -9,6 +9,7 @@ import asyncio
 import json
 import os
 import re
+import secrets
 import shutil
 import subprocess
 import sys
@@ -18,6 +19,7 @@ from typing import Any, Dict, List, Optional
 
 os.environ.setdefault("LOG_LEVEL", "ERROR")
 
+AGENTS = ("claude", "codex", "antigravity", "grok", "cursor", "kiro", "vscode")
 EXITS = {"verified": 0, "answered": 0, "planned": 0, "unverified": 2, "stopped": 2}
 LEVELS = {"ask": "asks before every edit and command", "edits": "edits freely, asks before commands", "auto": "edits and runs commands freely"}
 HELP = """\
@@ -34,7 +36,7 @@ HELP = """\
 
 def parse(argv: List[str]) -> argparse.Namespace:
     p = argparse.ArgumentParser(prog="sdlc", description="A coding agent that works in the current folder, on your own model key.",
-                                epilog="Other commands: sdlc explain [commit], sdlc check [commit], sdlc connect claude|codex, sdlc mcp, sdlc login, sdlc web, sdlc undo, sdlc demo")
+                                epilog="Other commands: sdlc explain [commit], sdlc check [commit], sdlc connect [claude|codex|cursor|antigravity|kiro|grok|vscode|other], sdlc disconnect, sdlc notes, sdlc mcp, sdlc login, sdlc web, sdlc undo, sdlc demo")
     p.add_argument("task", nargs="*", help="what to do; leave out to start a conversation")
     p.add_argument("-C", dest="folder", default=".", metavar="DIR", help="work in this folder")
     p.add_argument("-p", "--print", dest="headless", action="store_true", help="do the task without asking anything, print the result and exit")
@@ -53,8 +55,8 @@ def parse(argv: List[str]) -> argparse.Namespace:
     if a.task and a.task[0] == "check" and len(a.task) <= 2 and (len(a.task) == 1 or re.fullmatch(r"HEAD[~^\d]*|[0-9a-f]{7,40}", a.task[1])):
         a.command, a.commit, a.task = "check", (a.task[1:] or [""])[0], []
         return a
-    if a.task in (["hook"], ["mcp"]) or len(a.task) == 2 and a.task[0] == "connect" and a.task[1] in ("claude", "codex"):
-        a.command, a.agent, a.task = a.task[0], a.task[-1], []
+    if a.task and (a.task in (["mcp"], ["notes"], ["notes", "clear"]) or a.task[0] in ("hook", "connect", "disconnect") and (len(a.task) == 1 or len(a.task) == 2 and a.task[1] in (*AGENTS, "other"))):
+        a.command, a.agent, a.task = a.task[0], (a.task[1:] or [""])[0], []
         return a
     if a.task and a.task[0] == "explain" and len(a.task) <= 2 and (len(a.task) == 1 or re.fullmatch(r"HEAD[~^\d]*|[0-9a-f]{7,40}", a.task[1])):
         a.command, a.commit, a.task = "explain", (a.task[1:] or [""])[0], []
@@ -744,20 +746,50 @@ def _plain(text: str) -> str:
 
 # ---- check --------------------------------------------------------------------
 
+def program() -> str:
+    return shutil.which("sdlc") or str(Path(__file__).resolve().parent.parent / "sdlc")
+
+
 def gate(args: argparse.Namespace, folder: Path) -> int:
-    """The computed checks. None of them needs a model, an account or the network."""
-    from app.proof import gate as checks
-    if args.command == "check":
-        return checks.command(folder, args.commit, args.base, "json" if args.json else "github" if args.github else "text", args.tests)
-    if args.command == "mcp":
-        return checks.serve(folder)
-    if args.command == "hook":
-        print(checks.hook(sys.stdin.read()), end="")
+    """The computed checks and the connection to other agents. None of it needs a model, an account or the network."""
+    if args.command == "hook":  # first, and with few imports: it runs on every request of the user
+        from app.bridge import hooks
+        print(hooks.run(sys.stdin.read(), args.agent or "claude"), end="")
         return 0
+    from app.bridge.repo import NotHere
     try:
-        print(checks.connect(folder, args.agent, shutil.which("sdlc") or str(Path(__file__).resolve().parent.parent / "sdlc")))
+        if args.command == "check":
+            from app.proof import gate as checks
+            return checks.command(folder, args.commit, args.base, "json" if args.json else "github" if args.github else "text", args.tests)
+        if args.command == "mcp":
+            from app.bridge import server
+            return server.serve(folder)
+        from app.bridge import clients, memory
+        if args.command == "notes":
+            if args.agent == "clear":
+                memory.clear(folder)
+                print("The notes of this project are gone.")
+            else:
+                print(memory.handover(folder) or "No agent has left notes here yet. Connect one with: sdlc connect")
+            return 0
+        if args.command == "disconnect":
+            for agent in [args.agent] if args.agent else [a for a in AGENTS if clients.state(clients.root_of(folder), a) != "no"]:
+                print(f"{clients.disconnect(folder, agent)['name']} is as it was before.")
+            return 0
+        if args.agent == "other":
+            print(f"Paste this into the MCP settings of the app:\n\n{clients.by_hand(program(), clients.root_of(folder))}")
+            return 0
+        wanted = [args.agent] if args.agent else clients.installed()
+        if not wanted:
+            raise Stop(f"None of these is installed: {', '.join(c.program for c in clients.CLIENTS.values())}. Name one to connect it anyway, such as: sdlc connect claude")
+        for agent in wanted:
+            done = clients.connect(folder, agent, program())
+            print(f"{done['name']}: {', '.join(done['files'])}\n  Next: {done['after']}")
+            if done["shared"]:
+                print(f"  Also in your team's repository, and now changed: {', '.join(done['shared'])}")
+        print("\nThe checks now run by themselves, and each agent sees what the others did. Requests and last answers are kept in\n.git/sdlc on this computer. Only the agents you connect get to read them. See them with `sdlc notes`; undo everything with `sdlc disconnect`.")
         return 0
-    except checks.NotHere as e:
+    except NotHere as e:
         raise Stop(str(e)) from None
 
 
@@ -779,10 +811,12 @@ def web(args: argparse.Namespace, folder: Path) -> int:
             if subprocess.run([npm, *step], cwd=ui).returncode:
                 raise Stop("The interface could not be built")
     os.environ.setdefault("WORKSPACE_ALLOWED_ROOTS", str(folder))
+    os.environ["LOCAL_AGENTS"] = "true"
+    os.environ["LOCAL_TOKEN"] = token = secrets.token_urlsafe(24)
     import uvicorn
     url = f"http://localhost:{args.port}/"
     console().print(f"\n[b]{url}[/b]\n[dim]Projects inside {folder} can be opened. Ctrl-C stops the server.[/dim]\n")
-    threading.Timer(1.5, webbrowser.open, [url]).start()
+    threading.Timer(1.5, webbrowser.open, [f"{url}api/v1/auth/open?token={token}"]).start()
     uvicorn.run("app.main:app", host="127.0.0.1", port=args.port, log_level="warning")
     return 0
 
@@ -818,7 +852,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     try:
         from app.coding.workspace import check_in_place
         folder = Path(args.folder).expanduser().resolve()
-        if args.command in ("check", "hook", "mcp", "connect"):
+        if args.command in ("check", "hook", "mcp", "connect", "disconnect", "notes"):
             return gate(args, folder)
         if args.command == "web":
             return web(args, folder)

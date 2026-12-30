@@ -17,6 +17,7 @@ from app.config import Settings
 from app.errors import ConflictError, NotFoundError, RateLimitedError, SDLCError, UpstreamError
 from app.llm.client import LLMClient
 from app.llm.demo import DemoClient
+from app.bridge.helper import AgentClient
 from app.llm.providers import Connection
 from app.orchestration.graph import STEPS, Pipeline, waiting_for_approval
 from app.orchestration.store import RunStore, now
@@ -32,6 +33,8 @@ STOPPED = "The server stopped during this run. Resume it to continue."
 
 
 def make_llm(connection: Connection, settings: Settings, on_span: Callable[[dict], None]):
+    if connection.kind == "agent":
+        return AgentClient(connection.provider.split(":", 1)[1], on_span=on_span)
     return DemoClient(on_span) if connection.kind == "demo" else LLMClient(connection, settings, on_span)
 
 
@@ -115,7 +118,7 @@ class RunManager:
         linked_ticket: Optional[dict] = None,
     ) -> dict:
         self._check_capacity(user)
-        connection = self.accounts.connection(user, provider, model)
+        connection = self.accounts.connection(user, provider, model, agents=True)
         if action == "review_pull_request" and connection.kind == "demo":
             raise ConflictError("Connect a model in Settings to review pull requests.")
         record = {
@@ -182,7 +185,7 @@ class RunManager:
         self._check_capacity(user)
         # Before there were accounts, "openai" meant the model configured in .env.
         provider = "server" if "user_id" not in record and record["provider"] == "openai" else record["provider"]
-        connection = self.accounts.connection(user, provider, record["model"])
+        connection = self.accounts.connection(user, provider, record["model"], agents=True)
         record.update(status="running", error=None, completed_at=None)
         self._launch(record, user, connection, resumed=True)
         return record

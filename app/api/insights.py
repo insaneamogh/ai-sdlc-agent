@@ -13,10 +13,10 @@ from app.coding import uploads
 from app.coding.workspace import check_local, parse_repo
 from app.config import Settings
 from app.errors import ConflictError, NotFoundError, SDLCError
-from app.insight import ask, documents, lean, versions
+from app.insight import ask, documents, lean, tracing, versions
 from app.insight.change import looks_like_diff
 from app.insight.manager import InsightManager, display_name, snippet_file
-from app.llm.client import LLMClient
+from app.proof.trace import NoTrace
 from app.services.github_service import GitHubService
 
 router = APIRouter(prefix="/insights")
@@ -186,7 +186,8 @@ def result(request: Request, record: dict = Depends(owned)):
 @router.post("/{insight_id}/story", status_code=202)
 async def story(body: Told, request: Request, record: dict = Depends(owned), user: dict = Depends(current_user)):
     """Let the connected model write the explanation again, for another reader or after a failure."""
-    if request.app.state.accounts.connection(user).kind == "demo":
+    store = request.app.state.accounts
+    if not store.agent(user) and store.connection(user).kind == "demo":
         raise ConflictError("Connect a model in Settings first")
     insights(request).tell_again(record, user, body.level)
     return {"telling": True}
@@ -213,6 +214,22 @@ def symbol(target: str = Query(max_length=1000), request: Request = None, record
     if not found:
         raise NotFoundError(f"Nothing here is called {target}")
     return found
+
+
+class Follow(BaseModel):
+    target: str = Field(max_length=1000, description="path::function")
+    arguments: str = Field("", max_length=20_000, description="a JSON list. Left out: fitting inputs are chosen")
+    case: int = Field(0, ge=0, le=20, description="which of the chosen inputs to follow")
+
+
+@router.post("/{insight_id}/trace")
+def follow(body: Follow, request: Request, record: dict = Depends(owned)):
+    """One function on one input, step by step: values, calls into other files, errors, and what stays in memory. Nothing is run."""
+    manager = insights(request)
+    try:
+        return tracing.follow(manager.index(record["id"]), manager.result(record["id"]), manager.place(record["id"]) / "before", body.target, body.arguments, body.case)
+    except NoTrace as e:
+        raise SDLCError(str(e)) from None
 
 
 @router.get("/{insight_id}/impact")
@@ -252,11 +269,11 @@ def fixes(body: Choice, request: Request, record: dict = Depends(owned)):
     return _fixes(insights(request), record, body.ids)
 
 
-def _client(request: Request, user: dict, body: Model, settings: Settings) -> LLMClient:
-    connection = request.app.state.accounts.connection(user, body.provider, body.model)
-    if connection.kind == "demo":
+def _client(request: Request, record: dict, user: dict, body: Model):
+    llm = insights(request).thinker(record["id"], user, body.provider, body.model)
+    if not llm:
         raise ConflictError("Connect a model in Settings first. Everything else on this page works without one.")
-    return LLMClient(connection, settings)
+    return llm
 
 
 @router.post("/{insight_id}/explain")
@@ -264,7 +281,7 @@ async def explain(body: Explain, request: Request, record: dict = Depends(owned)
     """Let the connected model explain a file or symbol, or answer a question about the code."""
     manager = insights(request)
     index, data = manager.index(record["id"]), manager.result(record["id"])
-    llm = _client(request, user, body, settings)
+    llm = _client(request, record, user, body)
     try:
         if body.question.strip():
             text = await ask.answer(llm, index, data, body.question.strip(), body.level, settings.max_context_chars)
@@ -290,7 +307,7 @@ async def review(body: Depth, request: Request, record: dict = Depends(owned), u
     """A second reading by the connected model. Its findings join those of the rules."""
     manager = insights(request)
     index, data = manager.index(record["id"]), manager.result(record["id"])
-    llm = _client(request, user, body, settings)
+    llm = _client(request, record, user, body)
     try:
         if data["change"] and index.slices:
             found = await lean.review(llm, index, data, record["name"], body.depth, settings.max_context_chars * (3 if body.depth == "full" else 1))

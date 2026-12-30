@@ -121,15 +121,33 @@ def shop(tmp_path):
     return tmp_path
 
 
-def test_the_hook_sends_an_agent_back_once(shop):
-    ask = lambda again=False: gate.hook(json.dumps({"cwd": str(shop), "stop_hook_active": again}))  # noqa: E731
-    assert ask() == ""  # nothing changed
-    (shop / "shop.py").write_text("def price(user, total: float) -> float:\n    return total * user.rate\n")
-    answer = json.loads(ask())
-    assert answer["decision"] == "block" and "shop.py:2" in answer["reason"] and "user is missing" in answer["reason"]
-    ask(True)
-    assert ask(True) == ""  # it was told exactly this already
-    assert gate.hook("not json") == "" and gate.hook(json.dumps({"cwd": "/nowhere/at/all"})) == ""
+@pytest.mark.parametrize("text, was, now, name", [  # each of these was once called the same for every input
+    ("try:\n    import z3\nexcept ImportError:\n    z3 = None\n\n\ndef f(a: int) -> int:\n    if z3 is None:\n        return 0\n    return a + 1\n", "a + 1", "a + 2", "f"),
+    ("limit = 1\n\n\ndef more():\n    global limit\n    limit = 5\n\n\ndef f(a: int) -> int:\n    return 7 if limit == 5 else 0\n", "7", "8", "f"),
+    ("class A:\n    @property\n    def size(self):\n        return self.n + 1\n\n    def f(self):\n        return self.size\n", "n + 1", "n + 2", "A.f"),
+    ("class A:\n    def go(self):\n        return self.n + 1\n\n    def f(self):\n        self.outside.start()\n        self.start(3)\n        return self.go()\n", "n + 1", "n + 2", "A.f"),
+    ("class A:\n    def go(self):\n        return 1\n\n\nclass B:\n    def go(self):\n        return 1\n\n    def f(self):\n        return self.go()\n", "return 1\n\n    def f", "return 2\n\n    def f", "B.f"),
+    ("def f(a: str) -> int:\n    if a == 'x7' + str(open('y').read()):\n        return 5\n    return 0\n", "return 5", "return 6", "f"),
+])  # fmt: skip
+def test_nothing_is_called_the_same_without_a_look_at_the_change(text, was, now, name):
+    assert was in text
+    row = one("a.py", text, text.replace(was, now, 1), name)
+    assert row["kind"] != "same", row
+
+
+def test_a_made_up_dictionary_does_not_stop_anyone():
+    row = one("a.py", "def f(state: dict) -> dict:\n    return {'error': 1}\n", "def f(state: dict) -> dict:\n    return {'error': state['error']}\n")
+    assert row["kind"] in ("crash", "answer") and row["level"] == "likely" and not row["blocks"]
+
+
+def test_a_function_that_moved_is_not_gone():
+    before = {"a.py": "def _run(x):\n    return x\n\n\ndef go(x):\n    return _run(x)\n", "b.py": "from a import _run\n\n\ndef more(x):\n    return _run(x)\n"}
+    moved = {"a.py": "from new import run as _run\n\n\ndef go(x):\n    return _run(x)\n"}
+    look = lambda after: check.check({"a.py": before["a.py"]}, after, lambda: {**before, **after}.items())["callers"]  # noqa: E731
+    assert look(moved) == []
+    assert len(look({"a.py": "def go(x):\n    return _run(x)\n"})) == 2  # here it really is gone
+    elsewhere = {"a.py": "def go(x):\n    return x\n"}
+    assert check.check({"a.py": before["a.py"]}, elsewhere, lambda: {**elsewhere, "b.py": before["b.py"].replace("from a", "from other")}.items())["callers"] == []
 
 
 def test_the_check_command_and_its_exit_codes(shop, capsys):
@@ -138,15 +156,6 @@ def test_the_check_command_and_its_exit_codes(shop, capsys):
     assert gate.command(shop, "", "", "github") == 1
     assert "::error file=shop.py,line=2" in capsys.readouterr().out
     assert gate.command(shop, "", "--output=x", "text") == 2  # an option is not a branch
-
-
-def test_connecting_keeps_other_settings(shop):
-    (shop / ".claude").mkdir()
-    (shop / ".claude/settings.json").write_text('{"model": "opus", "hooks": {"Stop": [{"hooks": [{"type": "command", "command": "mine"}]}]}}')
-    gate.connect(shop, "claude", "/bin/sdlc")
-    gate.connect(shop, "claude", "/bin/sdlc")
-    settings = json.loads((shop / ".claude/settings.json").read_text())
-    assert settings["model"] == "opus" and [g["hooks"][0]["command"] for g in settings["hooks"]["Stop"]] == ["mine", "/bin/sdlc hook"]
 
 
 def test_weak_tests_are_shown(shop):

@@ -4,7 +4,7 @@ import re
 import time
 from typing import Callable, Dict, Iterable, List, NamedTuple, Optional, Tuple
 
-from app.proof import behaviour, prove
+from app.proof import behaviour, prove, sight
 from app.proof.behaviour import Verdict
 from app.proof.ir import Function, Module, lower, walk
 from app.proof.values import Shared, World
@@ -51,12 +51,22 @@ def settle(old_module: Module, new_module: Module, old: Function, new: Function,
     return found
 
 
+def _honest(old: Module, new: Module, a: Function, b: Function, found: Verdict) -> Verdict:
+    """Nothing is called the same while a part of the change is out of sight."""
+    if found.kind != "same" or found.why == "not changed":
+        return found
+    why = sight.blind(old, new, a, b)
+    if not why and found.level != "proven" and sight.rounds(a, b):
+        why = "calculates in another order. It gave the same on every input tried, but rounding or overflow may differ"
+    return found._replace(kind="unclear", level="none", why=f"it {why}" if not why.startswith("`") else why) if why else found
+
+
 def _one(old: Module, new: Module, a: Optional[Function], b: Function, seconds: float) -> Verdict:
     if a is None and b.name.startswith("_") and not b.name.endswith("__"):
         return Verdict("new", "none", 0)  # its only callers are next to it and know what it takes
     if a is None:
         return behaviour.try_alone(new, b, min(1.0, seconds)) or Verdict("new", "none", 0)
-    found = settle(old, new, a, b, seconds)
+    found = _honest(old, new, a, b, settle(old, new, a, b, seconds))
     if found.why == "it takes different things now":
         alone = behaviour.try_alone(new, b, min(1.0, seconds))
         return alone._replace(before="took other arguments") if alone else found
@@ -67,16 +77,20 @@ def _row(path: str, f: Function, v: Verdict, status: str) -> dict:
     lines = {x[1] for x in walk(f.body)}
     if "a piece of the page" in v.before and "a piece of the page" in v.after:
         v = v._replace(kind="page", before="", after="")  # drawing is for eyes, not for a comparison of texts
+    # A dictionary that was made up may lack a key which every real one has. That is a question for the user, not a proof.
+    guessed = "missing key" in v.after and re.search(r"= \{", v.given)
+    if guessed and v.level == "proven":
+        v = v._replace(level="likely")
     return {
         "file": path, "name": f.title, "line": f.line, "end": f.end, "language": f.language, "status": status, "kind": v.kind, "level": v.level, "tried": v.tried, "given": v.given, "before": v.before, "after": v.after,
-        "assumed": [a.replace("#0.", "").replace("#0", "its argument") for a in v.assumed], "at": v.line or f.line, "why": v.why, "blocks": status == "changed" and v.kind in BLOCKING and v.before.startswith(("gives", "does", "leaves")) and (v.level == "proven" or v.why == "check gone" and len(v.assumed) <= 3), "lines": len(lines), "reached": len(lines & set(v.reached)),
+        "assumed": [a.replace("#0.", "").replace("#0", "its argument") for a in v.assumed], "at": v.line or f.line, "why": v.why, "blocks": status == "changed" and v.kind in BLOCKING and v.before.startswith(("gives", "does", "leaves")) and not guessed and (v.level == "proven" or v.why == "check gone" and len(v.assumed) <= 3), "lines": len(lines), "reached": len(lines & set(v.reached)),
     }  # fmt: skip
 
 
 def check(before: Dict[str, str], after: Dict[str, str], everything: Optional[Callable[[], Iterable[Tuple[str, str]]]] = None, seconds: float = SECONDS, skip: Callable[[str], bool] = lambda p: False) -> dict:
     """`before` and `after`: the changed files. `everything` gives (path, text) of the whole project, to look for callers."""
     began, rows, calls = time.monotonic(), [], []
-    work, signatures, cut = [], [], 0
+    work, signatures, cut, beside, homes = [], [], 0, [], {}
     for path in sorted(after):
         if skip(path) or before.get(path) == after[path]:
             continue
@@ -84,6 +98,8 @@ def check(before: Dict[str, str], after: Dict[str, str], everything: Optional[Ca
         if not new:
             continue
         old = _lower(path, before[path]) if path in before else None
+        if old is not None:
+            beside += [{"file": path, **x} for x in sight.outside(before[path], after[path], old, new)]
         if old is None:
             work += [(path, Module(path, new.language), new, None, f) for f in new.functions.values()]
             continue
@@ -91,7 +107,7 @@ def check(before: Dict[str, str], after: Dict[str, str], everything: Optional[Ca
             work.append((path, old, new, a, b))
             if a and _takes(a) != _takes(b):
                 signatures.append((path, a, b))
-        signatures += [(path, f, None) for key, f in old.functions.items() if key not in new.functions and not any(g.name == f.name for g in new.functions.values())]
+        signatures += [(path, f, None) for key, f in old.functions.items() if key not in new.functions and not any(g.name == f.name for g in new.functions.values()) and not _still_there(f.name, after[path])]
     work.sort(key=lambda w: w[3] is None)  # changed ones first: they have something to be compared with
     for number, (path, old, new, a, b) in enumerate(work):
         left = seconds - (time.monotonic() - began)
@@ -104,18 +120,56 @@ def check(before: Dict[str, str], after: Dict[str, str], everything: Optional[Ca
         except Exception as e:  # noqa: BLE001 - strange code may trip a check; that says nothing about the code, so say so and go on
             found = Verdict("unclear", "none", 0, why=f"the check itself failed on it ({type(e).__name__})")
         rows.append(_row(path, b, found, "new" if a is None else "changed"))
+        if rows[-1]["blocks"] and rows[-1]["kind"] == "crash" and _always_set(new, b, found):
+            rows[-1]["blocks"] = False
+        homes[id(rows[-1])] = (new, b)
+    _cared_for(rows, homes, everything)
     if signatures and everything:
         calls = [c._asdict() for c in _callers(signatures, everything)]
     order = {"endless": 0, "crash": 1, "answer": 2, "effect": 2, "asks": 3, "page": 4, "unclear": 5, "same": 6, "new": 7}
     rows.sort(key=lambda r: (not r["blocks"], order.get(r["kind"], 4), r["level"] != "proven", len(r["assumed"]) > 2, r["file"], r["line"]))
     changed = [r for r in rows if r["status"] == "changed"]
     return {
-        "functions": rows, "callers": calls, "not_checked": cut, "seconds": round(time.monotonic() - began, 1),
+        "functions": rows, "callers": calls, "outside": beside, "not_checked": cut, "seconds": round(time.monotonic() - began, 1),
         "totals": {
             "changed": len(changed), "new": len(rows) - len(changed), "different": sum(r["kind"] in DIFFERENT for r in changed), "proven_same": sum(r["kind"] == "same" and r["level"] == "proven" for r in changed),
             "same": sum(r["kind"] == "same" and r["level"] != "proven" for r in changed), "unclear": sum(r["kind"] == "unclear" for r in changed), "blocking": sum(r["blocks"] for r in rows) + len(calls), "inputs": sum(r["tried"] for r in rows),
         },
     }  # fmt: skip
+
+
+def _still_there(name: str, text: str) -> bool:
+    """A function that is gone may live on under the same name: imported from its new home, or assigned."""
+    n = rf"(?<![.\w]){re.escape(name)}\b"
+    return bool(re.search(rf"(?m)\bas\s+{n}|^\s*(?:from\s+\S+\s+|pub\s+)?(?:import|use|using)\b(?:\s*[({{][^)}}]*|[^\n({{]*(?:[({{][^)}}]*)?){n}|^\s*(?:const|let|var|val|final|static)?\s*{n}\s*(?::[^\n=]+)?:?=(?!=)", text))
+
+
+def _always_set(module: Module, f: Function, found: Verdict) -> bool:
+    """`self.x is missing` is no real case when the class sets it at the start and never takes it away."""
+    gone = [m[1] for a in found.assumed if (m := re.search(r"(?:self|this)\.(\w+) is (?:missing|empty)", a))]
+    if not gone or not f.owner:
+        return False
+    plain = lambda gs: re.sub(r"\s*\.\s*", ".", "\n".join(g.text for g in gs))  # noqa: E731
+    mine = [g for g in module.functions.values() if g.owner == f.owner]
+    code, start = plain(mine), plain(g for g in mine if g.name in ("__init__", "constructor", f.owner))
+    return all(re.search(rf"(?:self|this)\.{n}\s*(?::[^=\n]+)?=(?!=)", start) and not re.search(rf"(?:self|this)\.{n}\s*(?::[^=\n]+)?=\s*(None|null|undefined)\b|del self\.{n}\b", code) for n in gone)
+
+
+def _cared_for(rows: List[dict], homes: dict, everything: Optional[Callable]) -> None:
+    """A check that moved from a function to all who call it: worth a question, and no reason to stop anybody."""
+    texts = None
+    for row in rows:
+        if not row["blocks"] or row["kind"] != "crash":
+            continue
+        module, f = homes[id(row)]
+        users = [r for r in rows if r is not row and homes[id(r)][0] is module and any(x[0] == "call" and (x[2][0] == "var" and x[2][2] == f.name or x[2][0] == "attr" and x[2][3] == f.name) for x in walk(homes[id(r)][1].body))]
+        inside = [g for g in module.functions.values() if g is not f and any(x[0] == "call" and (x[2][0] == "var" and x[2][2] == f.name or x[2][0] == "attr" and x[2][3] == f.name) for x in walk(g.body))]
+        if not inside or len(users) < len(inside) or any(u["kind"] != "same" for u in users):
+            continue
+        if texts is None:
+            texts = list(everything()) if everything else []
+        if not any(p != row["file"] and re.search(rf"\b{re.escape(f.name)}\b", t) for p, t in texts):
+            row["blocks"], row["cared"] = False, True
 
 
 def _lower(path: str, text: str) -> Optional[Module]:
@@ -171,6 +225,8 @@ def _callers(signatures: list, everything: Callable) -> List[Caller]:
                     continue
                 if x[2][0] == "attr" and not old.owner and m.language not in ("go",) and not re.search(rf"import[^\n]*\b{re.escape(home.rsplit('/', 1)[-1].split('.')[0])}\b", "\n".join(text)):
                     continue
+                if new is None and path != home and _from_elsewhere(name, home, "\n".join(text)):
+                    continue
                 given = len(x[3]) + len(x[4])
                 need, most, many = _takes(new) if new else (0, 0, False)
                 before = _takes(old)
@@ -179,6 +235,14 @@ def _callers(signatures: list, everything: Callable) -> List[Caller]:
                     takes = "no longer exists" if new is None else f"takes {need}" + (f" to {most}" if most != need else "") if not many else f"takes at least {need}"
                     found.append(Caller(path, x[1], old.title, given, takes, text[x[1] - 1].strip()[:200] if x[1] <= len(text) else ""))
     return sorted(set(found))[:60]
+
+
+def _from_elsewhere(name: str, home: str, text: str) -> bool:
+    """Whether a Python file imports that name from a module that is not `home`."""
+    stem = home.rsplit("/", 1)[-1].split(".")[0]
+    parts = home.split("/")
+    found = re.findall(rf"(?m)^\s*from\s+([\w.]+)\s+import\s+(?:\([^)]*\b{re.escape(name)}\b|[^\n(]*\b{re.escape(name)}\b)", text)
+    return bool(found) and not any(m.split(".")[-1] in (stem, *parts[-2:-1], "") for m in found)
 
 
 def sentence(row: dict) -> str:
@@ -198,6 +262,10 @@ def _past(text: str) -> str:
     return text
 
 
+def _brief(text: str, most: int = 360) -> str:
+    return text if len(text) <= most else text[:most].rstrip() + " […]"
+
+
 def report(result: dict, limit: int = 12) -> str:
     """For an agent or a terminal: what to fix first, then what to confirm."""
     say, rows = [], result["functions"]
@@ -210,7 +278,7 @@ def report(result: dict, limit: int = 12) -> str:
     fails = [r for r in rows if r["status"] == "new" and r["kind"] in BLOCKING]
     if ask:
         say.append("Behaves differently now. For each one: is that what was asked for? If not, fix it:")
-        say += [f"- {r['file']}:{r['at']} [{r['level']}] {sentence(r)}" for r in ask[:limit]]
+        say += [f"- {r['file']}:{r['at']} [{r['level']}] {_brief(sentence(r))}" for r in ask[:limit]]
         if len(ask) > limit:
             say.append(f"- and {len(ask) - limit} more")
     if fails:
@@ -219,6 +287,14 @@ def report(result: dict, limit: int = 12) -> str:
     drawn = [r["name"] for r in rows if r["kind"] == "page"]
     if drawn:
         say.append(f"Draws something else now, so look at it: {', '.join(drawn[:12])}" + (f" and {len(drawn) - 12} more" if len(drawn) > 12 else ""))
+    dark = [r for r in rows if r["kind"] == "unclear" and r["status"] == "changed"]
+    if dark:
+        say.append("Could not be computed, so read these yourself:")
+        say += [f"- {r['file']}:{r['line']} `{r['name']}`: {r['why'] or 'it could not be followed'}" for r in dark[:limit]] + ([f"- and {len(dark) - limit} more"] if len(dark) > limit else [])
+    beside = result.get("outside") or []
+    if beside:
+        say.append("Changed outside of functions, where nothing is computed:")
+        say += [f"- {x['file']}:{x['line']} {'gone: ' if x['was'] else ''}{x['text'][:140]}" for x in beside[:limit]] + ([f"- and {len(beside) - limit} more lines"] if len(beside) > limit else [])
     t = result["totals"]
     calm = [f"{t['proven_same']} proven to do the same for every input" if t["proven_same"] else "", f"{t['same']} did the same on every input tried" if t["same"] else "", f"{t['unclear']} could not be checked this way" if t["unclear"] else "", f"{result['not_checked']} not reached in time" if result["not_checked"] else ""]
     line = ", ".join(c for c in calm if c)

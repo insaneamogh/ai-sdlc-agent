@@ -10,13 +10,14 @@ from pydantic import BaseModel, Field, model_validator
 
 from app.api.auth import current_user, user_settings
 from app.config import Settings
+from app.llm.demo import DEMO_TICKET
 from app.errors import ConflictError, NotFoundError, SDLCError
 from app.orchestration.graph import mermaid
 from app.orchestration.runner import FINAL_EVENTS, RunManager, outdated
 from app.schemas.pipeline import ActionType
 from app.services.github_service import GitHubService, parse_reference, parse_repo
 from app.services.jira_service import JiraService
-from app.services.ticket_service import find_ticket, manual_ticket, open_work, resolve, sample_tickets
+from app.services.ticket_service import find_ticket, manual_ticket, open_work, resolve, sample_tickets, sample_tickets
 
 # Everything here needs a signed-in user, except /health in app/main.py.
 router = APIRouter(dependencies=[Depends(current_user)])
@@ -117,6 +118,8 @@ async def start_run(request: Request, user: dict, body: AnalyzeRequest) -> dict:
             raise NotFoundError(f"{body.github_pr} is not a pull request, or your GitHub token cannot see it.")
     if body.title:
         ticket = manual_ticket(body.ticket_id, body.title, body.description or "", body.acceptance_criteria)
+    elif body.ticket_id == DEMO_TICKET and body.provider == "demo":  # whatever trackers are connected
+        ticket = next(t for t in sample_tickets() if t["ticket_id"] == DEMO_TICKET)
     elif body.ticket_id:
         ticket = await find_ticket(body.ticket_id, settings)
     explicit = ticket if not body.input else None

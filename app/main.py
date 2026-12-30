@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import re
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Request
@@ -11,6 +12,7 @@ from fastapi.staticfiles import StaticFiles
 
 from app.accounts import Accounts
 from app.api.account import router as account_router
+from app.api.agents import router as agents_router
 from app.api.insights import router as insights_router
 from app.api.routes import router
 from app.api.sessions import router as sessions_router
@@ -70,8 +72,14 @@ app.add_middleware(
 )
 
 
+_HERE = {"localhost", "127.0.0.1", "[::1]", "testserver"}
+
+
 @app.middleware("http")
 async def security_headers(request: Request, call_next):
+    # A page on the internet can point its own name at this computer. The name gives it away.
+    if get_settings().local_token and re.sub(r":\d+$", "", request.headers.get("host", "")) not in _HERE:
+        return JSONResponse({"detail": "This app answers on localhost only"}, status_code=403)
     response = await call_next(request)
     response.headers["X-Content-Type-Options"] = "nosniff"
     response.headers["Referrer-Policy"] = "same-origin"
@@ -91,6 +99,7 @@ app.include_router(account_router, prefix="/api/v1")
 app.include_router(router, prefix="/api/v1")
 app.include_router(sessions_router, prefix="/api/v1")
 app.include_router(insights_router, prefix="/api/v1")
+app.include_router(agents_router, prefix="/api/v1")
 
 
 @app.get("/api/v1/scoreboard")

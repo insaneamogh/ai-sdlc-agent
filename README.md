@@ -52,6 +52,10 @@ How it works, without running any code of the project:
    pages (`flow.py`).
 5. **Callers** that no longer fit what a function takes (`check.py`).
 
+What cannot be computed is said out loud: a lost `await`, a removed lock or decorator, another default, a changed `except`, the
+size of numbers, imports and class settings. Such a change is listed as "read this yourself", never as "the same"
+(`sight.py`). An independent reviewer set out to break this promise, and the 140 cases it collected are tests now.
+
 Every finding says how sure it is: **proven** (nothing was assumed), **likely** (something was) or **opinion** (a style rule
 or a model). Only a function that worked before and now fails, or a call that no longer fits, stops a change. Everything
 else is a question to you, because no program can know what you wanted.
@@ -59,20 +63,44 @@ else is a question to you, because no program can know what you wanted.
 How good is it? The [scoreboard](https://ai-sdlc-agent-ai-sdlc.up.railway.app/#/scoreboard) has the numbers, including what it
 misses. Measure it yourself with `python -m bench.run`.
 
-### Inside Claude Code and Codex
+### Follow one function, step by step
+
+The tab **Trace**, and the same beside the map, shows a function at work on a real input: each line, every value, the calls into
+other files, which error is raised where and who catches it, where its imports come from, who calls it, what runs before it on
+the way from a click or a request (middleware), and what stays in memory at the end. For a change it shows both versions, and
+the step at which they part. Inputs that reach every branch are found for you, or type your own. Nothing is executed.
+
+### Inside Claude Code, Codex, Cursor, Antigravity, Kiro and others
+
+Keep the agent you like and the plan you pay for. In your project:
 
 ```bash
-sdlc connect claude     # or: sdlc connect codex
+sdlc connect            # every agent that is installed; or name one: claude, codex, cursor, antigravity, kiro, grok, vscode, other
 ```
 
-This adds a Stop hook to the project. When the agent says it is done, the changed functions are computed. If one is broken,
-the agent gets the input that breaks it and carries on, in the same conversation, while it still knows why it wrote the
-code. There is no second agent to ask and no round of review for these. `sdlc mcp` offers the same check to any agent
-that speaks MCP, with `context` and `impact` so that it reads the functions that matter and not whole files:
+- **It checks while the agent works.** After an edit, the agent hears at once if the function it just touched now fails on an
+  input that worked before. Before it says "done", all changed functions are computed. It gets the exact input, in the same
+  conversation, while it still knows why it wrote the code. What it was told once and left on purpose is not repeated.
+- **All agents share one memory.** What you asked, what was done, what is next and what was decided is kept in `.git/sdlc` on
+  your computer and never committed. The agents you connect read it, and so do the companies behind them. When a plan runs out in the middle of a task, open the next agent and say
+  "continue". See the notes with `sdlc notes`, delete them with `sdlc notes clear`.
+- **It remembers why.** Rules, decisions and traps are kept as facts about a function (`remember`), and come back to any agent
+  that works on that function. When its code has changed since, the fact says so. There is no database to run: an append-only
+  log, searched by words. For names and numbers in code that [beats vectors and summaries](https://github.com/LF3551/agent-memory-benchmark), and it costs no tokens.
+- **Your plan does the thinking.** Say "review my change with sdlc". The agent gets a brief with the changed functions and
+  what was computed about them, thinks, and hands in findings. Those that do not point at a real line come back to it.
 
-```bash
-claude mcp add sdlc -- sdlc mcp
-```
+Connecting adds hooks, a tool server (`sdlc mcp`) and a short skill to the project, hidden from git, and leaves your own
+settings alone. `sdlc disconnect` takes it out again. Tools the agent gets: `check_change`, `context`, `impact`,
+`trace`, `resume_work`, `save_progress`, `remember`, `recall`, `review_brief` and `submit_review`. `sdlc connect other` prints
+what to paste into any other app that speaks MCP.
+
+In `sdlc web`, the page **My agents** does the same with buttons. There you can also let Claude Code, Codex or Antigravity
+write the explanations, reviews and ticket runs of this app on your own plan, without an API key. The agent runs on your
+computer as its maker ships it, with its own sign-in, and can only read. Public servers cannot do this, and do not try to.
+
+Tried with the real programs: Claude Code, Codex and Antigravity. Cursor, Kiro, Grok Build and VS Code are written from their
+documentation and tested only against the formats described there.
 
 ### In CI, and for your tests
 
@@ -136,7 +164,7 @@ sdlc demo             # no key needed: the model's replies are scripted, the edi
 
 Then go to any project and type `sdlc explain`, or `sdlc` for the coding agent. The first start asks for a key from any provider, or uses Ollama.
 
-For the browser, run `sdlc web` in the folder that holds your projects and create an account. The first account becomes
+For the browser, run `sdlc web` in the folder that holds your projects. It opens signed in. On a server, the first account becomes
 the owner of the server, and takes over the keys and sessions of the terminal. Then:
 
 1. Paste a key and choose a model.
@@ -299,6 +327,8 @@ People connect their own model, GitHub, Jira, ClickUp and MCP servers in **Setti
 | Variable | Default | Purpose |
 |---|---|---|
 | `ALLOW_SIGNUP` | `true` | `false` closes sign-up after the first account |
+| `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET` | | "Continue with GitHub". Make an [OAuth app](https://github.com/settings/developers) with the callback `https://YOUR-SITE/api/v1/auth/github/callback` |
+| `ANTHROPIC_API_KEY` with `USE_ANTHROPIC_KEY=true` | | A Claude key for the owner's account. `ANTHROPIC_MODEL` chooses the model |
 | `COOKIE_SECURE` | `false` | Set to `true` behind HTTPS |
 | `APP_SECRET_KEY` | created in `DATA_DIR` | Encrypts stored keys. Losing or changing it means connecting again |
 | `RUN_GENERATED_TESTS` | `auto` | `auto`: only in a sandbox. `true`: without one too, for the owner. `false`: never |

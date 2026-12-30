@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { GitCommit, Search } from 'lucide-react';
-import { Button, ErrorNote, Input } from '../coding/ui';
-import api from './api';
+import { Button, cx, ErrorNote, Input } from '../coding/ui';
+import api, { canThink } from './api';
 import { Explain } from './FilePanel';
 import Flows from './Flows';
 import { base, Code, Dot, Panel, Place } from './parts';
@@ -26,7 +26,7 @@ export default function Overview({ id, data, record, onOpen, onMap, user, level,
 
       {flows.length > 0 && <section><h2 className="mb-4 text-xl font-semibold">Follow what happens</h2><Flows id={id} data={data} onOpen={onOpen} onMap={onMap} /></section>}
 
-      <div className="grid grid-cols-1 items-start gap-6 xl:grid-cols-2">
+      <div className={cx('grid grid-cols-1 gap-6', recent.length > 0 && 'xl:grid-cols-2')}>
         <Panel title="Read these first">
           <ol className="space-y-3.5">{reading.map((r, i) => { const f = files.get(r.file); return (
             <li key={r.file}><button type="button" onClick={() => onOpen(r.file)} className="group flex w-full gap-3 text-left"><span className="mt-0.5 w-4 shrink-0 text-right text-sm text-faint">{i + 1}</span><span className="min-w-0"><span className="flex items-center gap-2">{f && <Dot layer={f.layer} size={8} />}<span className="truncate font-mono text-[13px] group-hover:text-brand-ink">{base(r.file)}</span></span><span className="mt-0.5 block text-sm leading-relaxed text-soft"><Words>{r.what}</Words></span></span></button></li>); })}</ol>
@@ -64,7 +64,7 @@ export function Ask({ id, user, level, onOpen }) {
   const [asked, setAsked] = useState('');
   const [found, setFound] = useState(null);
   const [error, setError] = useState('');
-  const connected = Object.keys(user.providers).length > 0;
+  const connected = canThink(user);
   const ask = async (question) => {
     if (!question.trim()) return;
     setAsked(question.trim());

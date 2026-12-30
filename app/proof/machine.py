@@ -6,11 +6,13 @@ for. Two versions of a function that ask the same things get the same answers, s
 
 import copy
 import math
+import re
+import time
 from re import error as re_error
 from typing import Any, Dict, List, Optional
 
 from app.proof import library
-from app.proof.ir import Function, Module, Param
+from app.proof.ir import Function, Module, Param, walk
 from app.proof.values import LANGUAGES_WITH_CHARS, Bag, Char, Closure, Map, Native, Opaque, Struct, World, hashable, key_of, uses_unknown
 
 EFFECTS = (
@@ -75,11 +77,37 @@ class Env:
 
 
 class Outcome:
-    __slots__ = ("kind", "value", "error", "line", "events", "args", "assumed", "lines", "how", "asked", "world")
+    __slots__ = ("kind", "value", "error", "line", "events", "args", "assumed", "lines", "how", "asked", "world", "hidden")
 
-    def __init__(self, kind: str, value=None, error: str = "", line: int = 0, events=(), args=(), assumed=(), lines=(), how=None, asked=(), world=None):
+    def __init__(self, kind: str, value=None, error: str = "", line: int = 0, events=(), args=(), assumed=(), lines=(), how=None, asked=(), world=None, hidden=False):
         self.kind, self.value, self.error, self.line = kind, value, error, line  # kind: gives, raises, slow or beyond
         self.events, self.args, self.assumed, self.lines, self.how, self.asked, self.world = events, args, assumed, lines, how or {}, asked, world
+        self.hidden = hidden
+
+
+_PROPERTY = re.compile(r"@(?:functools\.)?(?:cached_)?property\b|\bget\s+\w+\s*\(")
+
+
+def own(owner: Opaque) -> bool:
+    """The object whose method is running, also after something unknown was called on it."""
+    return owner.key.split(" after ")[0] in ("self", "this")
+
+
+def _size(args: list, function: Function, module: Module) -> int:
+    """The biggest number or length that comes in or is written in the code: so many rounds are normal."""
+    most = 0
+    todo = [*args]
+    while todo and most < 10_000:
+        x = todo.pop()
+        if isinstance(x, (int, float)) and not isinstance(x, bool) and x == x:
+            most = max(most, min(abs(x), 10**9))
+        elif isinstance(x, (str, list, tuple, dict)):
+            most = max(most, len(x))
+            todo += [] if isinstance(x, str) else list(x.values() if isinstance(x, dict) else x)[:50]
+    for x in walk(function.body):
+        if x[0] == "const" and type(x[2]) in (int, float):
+            most = max(most, min(abs(x[2]), 10**9))
+    return int(most)
 
 
 class Machine:
@@ -102,18 +130,27 @@ class Machine:
         self.outputs: list = []
         self.asked: List[tuple] = []  # (name, whole question) of every call to something outside
         self.touched: Any = None  # the unknown thing whose method is being called
+        self.deepest = 400
+        self.small = True  # whether the input is so small that so many steps mean it runs away
+        self.until = 0.0
+        self.hidden = False  # a part of the change was met, but only as something unknown
         self.scoped = self.language not in ("python", "ruby", "php", "lua")
 
     # ---- entry -----------------------------------------------------------------------
 
+    def unseen(self, name: str) -> None:
+        if name in (self.module.watched or ()):
+            self.hidden = True
+
     def run(self, function: Function, args: List[Any], this: Any = None) -> Outcome:
         kind, value, error, line = "gives", None, "", 0
+        self.small = _size(args, function, self.module) <= 60
         try:
             value = self.call_function(function, args, {}, this)
         except Raised as e:
-            kind, error, line = "raises", e.kind, e.line
+            kind, error, line, value = "raises", e.kind, e.line, e.value
         except Slow:
-            kind = "slow"
+            kind, error = ("slow", "") if self.small else ("beyond", "it takes more steps than can be followed")
         except (RecursionError, MemoryError):
             kind, error = "beyond", "too deep"
         except Beyond as e:
@@ -122,13 +159,13 @@ class Machine:
             kind, error = "beyond", "loop control outside a loop"
         except (TypeError, ValueError, AttributeError, KeyError, IndexError, OverflowError, ArithmeticError) as e:
             kind, error = "beyond", f"{type(e).__name__}: {e}"  # a gap in this machine, not in the program
-        return Outcome(kind, value, error, line, self.events, args, self.assumed, self.lines, self.how, self.asked, self.world)
+        return Outcome(kind, value, error, line, self.events, args, self.assumed, self.lines, self.how, self.asked, self.world, self.hidden)
 
     def call_function(self, function: Function, args: List[Any], named: Dict[str, Any], this: Any = None) -> Any:
         self.depth += 1
-        if self.depth > 400:
+        if self.depth > self.deepest:
             self.depth -= 1
-            raise Slow()
+            raise Slow() if self.small else Beyond("it calls itself more often than can be followed")
         env = Env(self.globals)
         if function.receiver:
             env.names[function.receiver] = this if this is not None else Opaque("self", self.world)
@@ -241,6 +278,8 @@ class Machine:
         self.left -= 1
         if self.left < 0:
             raise Slow()
+        if self.until and not self.left & 255 and time.monotonic() > self.until:
+            raise Beyond("it takes too long to compute")
         self.lines.add(s[1])
         getattr(self, f"do_{s[0]}", self.do_other)(s, env)
 
@@ -696,6 +735,7 @@ class Machine:
         self.left -= 1
         if self.left < 0:
             raise Slow()
+        self.lines.add(x[1])
         return getattr(self, f"x_{x[0]}", self.x_other)(x, env)
 
     def x_other(self, x, env):
@@ -731,7 +771,7 @@ class Machine:
             owner = this.names["this"]
             if isinstance(owner, Opaque) and name in owner.changed:
                 return owner.changed[name]
-        if name in self.module.constants and name not in self.loading:
+        if name in self.module.constants and name not in self.loading and name not in self.module.unsure:
             self.loading.add(name)
             try:
                 value = self.eval(self.module.constants[name], self.globals)
@@ -740,6 +780,8 @@ class Machine:
             self.globals.names[name] = value
             return value
         known = library.function(self, name)
+        if known is None:
+            self.unseen(name)
         return known if known is not None else Opaque(name, self.world)  # a name is only an assumption once something depends on it
 
     def x_unknown(self, x, env):
@@ -955,11 +997,18 @@ class Machine:
             if owner.missing:
                 self.rely(owner, "none")
                 raise self.crash(self.no_such(), line)
+            if own(owner):
+                mine = [f for f in self.module.functions.values() if f.name == name and f.owner and _PROPERTY.search(f.marks)]
+                if len(mine) == 1:
+                    return self.call_function(mine[0], [], {}, owner)
+                self.unseen(name)
             return Opaque(f"{owner.key}.{name}", self.world)
         if isinstance(owner, Struct):
             if name in owner.fields:
                 return owner.fields[name]
             method = self.module.functions.get(f"{owner.kind}.{name}")
+            if method is not None and _PROPERTY.search(method.marks):
+                return self.call_function(method, [], {}, owner)
             if method is not None:
                 return Closure(method.params, method, self.globals, owner)
             return None if self.script else self.mystery(f"{key_of(owner)}.{name}")
@@ -992,6 +1041,8 @@ class Machine:
                 return whole.changed[name]
             if whole.missing:
                 self.rely(whole, "none")
+                if self.language == "go":
+                    raise Beyond("reads from something that may be a map without entries")
                 raise self.crash("TypeError" if self.python or self.script else self.no_such(), line)
             return self.mystery(f"{whole.key}{name}")
         if isinstance(whole, Bag):
@@ -1142,6 +1193,7 @@ class Machine:
                 return args[0]
             if name == "Err":
                 return Struct("Err", {"0": args[0] if args else None})
+        self.unseen(name)
         return self.ask(name, args, named, line, shown)
 
     def known(self, native: Native, args, named, line, name, shown) -> Any:
@@ -1177,10 +1229,12 @@ class Machine:
         if isinstance(owner, Opaque):
             if isinstance(owner.changed.get(name), (Closure, Native)):
                 return self.invoke(owner.changed[name], args, line, named)
-            if owner_ir[0] == "var" and owner_ir[2] in ("self", "this", "cls", "super") or owner.key == "self" or owner_ir[0] == "var" and any(k.startswith(f"{owner_ir[2]}.") for k in self.module.functions):
-                mine = [f for f in self.module.functions.values() if f.name == name and f.owner and (owner.key in ("self", "this") or f.owner == owner_ir[2])]
+            if owner_ir[0] == "var" and owner_ir[2] in ("self", "this", "cls", "super") or own(owner) or owner_ir[0] == "var" and any(k.startswith(f"{owner_ir[2]}.") for k in self.module.functions):
+                mine = [f for f in self.module.functions.values() if f.name == name and f.owner and (own(owner) or f.owner == owner_ir[2])]
                 if len(mine) == 1 and owner_ir[2] != "super":
                     return self.call_function(mine[0], args, named, owner)
+                if own(owner):
+                    self.unseen(name)
             known = library.function(self, f"{owner.key}.{name}")
             if known is not None:
                 return self.known(known, args, named, line, f"{owner.key}.{name}", shown)
@@ -1240,9 +1294,9 @@ class Machine:
 
     def _inside(self, body: tuple, env: Env, generator: bool = False) -> Any:
         self.depth += 1
-        if self.depth > 400:
+        if self.depth > self.deepest:
             self.depth -= 1
-            raise Slow()
+            raise Slow() if self.small else Beyond("it calls itself more often than can be followed")
         if generator:
             self.outputs.append([])
         try:

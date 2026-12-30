@@ -1422,7 +1422,7 @@ def _text_method(m, x: str, name: str, a: list, n: dict, line: int, put: Callabl
         return x[slice(*(None if v is None else m.whole_number(v) for v in (a + [None, None])[:2]))]
     if name in ("toUpperCase", "upper", "to_uppercase", "upcase", "ToUpper", "uppercase", "uppercased", "to_ascii_uppercase", "toUpperCase"):
         return x.upper()
-    if name in ("toLowerCase", "lower", "to_lowercase", "downcase", "ToLower", "lowercase", "lowercased", "to_ascii_lowercase", "casefold"):
+    if name in ("toLowerCase", "lower", "to_lowercase", "downcase", "ToLower", "lowercase", "lowercased", "to_ascii_lowercase"):
         return x.lower()
     if name in ("trim", "strip", "Trim"):
         return x.strip(first) if m.python and a and first is not None else x.strip()

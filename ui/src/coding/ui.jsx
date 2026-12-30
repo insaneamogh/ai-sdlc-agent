@@ -136,3 +136,10 @@ export function ago(ts) {
   if (m < 1440) return `${Math.round(m / 60)} h ago`;
   return new Date(ts).toLocaleDateString(undefined, { day: 'numeric', month: 'short' });
 }
+
+/** What to do on this page and what comes out, in three steps. */
+export const HowItGoes = ({ steps, className }) => (
+  <ol aria-label="How it goes" className={cx('grid gap-px overflow-hidden rounded-xl border border-line bg-line sm:grid-cols-3', className)}>
+    {steps.map(([title, text], i) => (
+      <li key={title} className="bg-card p-4 text-sm"><p className="flex items-center gap-2.5 font-medium"><span aria-hidden className="grid h-5 w-5 shrink-0 place-items-center rounded-full bg-zinc-800 text-xs text-soft">{i + 1}</span>{title}</p><p className="mt-1.5 leading-relaxed text-soft">{text}</p></li>))}
+  </ol>);

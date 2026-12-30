@@ -10,7 +10,7 @@ from typing import Any, Dict, List, NamedTuple, Optional, Tuple
 from app.proof import library
 from app.proof.ir import Function, Module, Param, walk
 from app.proof.machine import CRASHES, Machine, Outcome
-from app.proof.values import LANGUAGES_WITH_CHARS, Bag, Char, Map, Opaque, Shared, World, brief, key_of, same, show, uses_unknown
+from app.proof.values import LANGUAGES_WITH_CHARS, Bag, Char, Closure, Map, Native, Opaque, Shared, Struct, World, brief, key_of, same, show, uses_unknown
 
 TRIES = 240
 SECONDS = 2.5  # for one function
@@ -23,7 +23,7 @@ _LIST = re.compile(r"^(&\s*)?(mut\s+)?(const\s+)?(std::)?(List|list|Sequence|Ite
 _SET = re.compile(r"^(&\s*)?(const\s+)?(std::)?(Set|set|HashSet|BTreeSet|TreeSet|frozenset|unordered_set)\b")
 _MAP = re.compile(r"^(&\s*)?(const\s+)?(std::)?(Dict|dict|Map|HashMap|BTreeMap|Mapping|Record|map|unordered_map|TreeMap|Dictionary|IDictionary)\b")
 _MAYBE = re.compile(r"\bOptional\b|\bNone\b|\bnull\b|\bundefined\b|\?$|^Option<|\bnil\b")
-WORDS = ["", "a", "b", "ab", "abc", "A", "Hello", "hello world", " ", "x y", "0", "1", "12", "-3", "3.5", "aba", "a,b", "a.b", "user@example.com", "é", "aa", "()", "[a]", "a_b", "A b C", "(()())", "03-11-2000", "2024-02-30", "12:30", "1/2", "6/3", "file.txt", "notes.dll", "10.0.0.1", "-1", "1,5", "zero one", "AbCd", "racecar"]
+WORDS = ["", "a", "b", "ab", "abc", "A", "Hello", "hello world", " ", "x y", "0", "1", "12", "-3", "3.5", "aba", "a,b", "a.b", "user@example.com", "é", "aa", "()", "[a]", "a_b", "A b C", "(()())", "03-11-2000", "2024-02-30", "12:30", "1/2", "6/3", "file.txt", "notes.dll", "10.0.0.1", "-1", "1,5", "zero one", "AbCd", "racecar", "\ta  b\n", "ß", "²3", "ÉA"]
 
 
 class Tried(NamedTuple):
@@ -88,6 +88,9 @@ class Inputs:
 
     def items(self, make, most: int = 6) -> list:
         size = self.random.choice((0, 1, 2, 2, 3, 3, 4, 5, most))
+        near = [n for n in self.whole if 5 < n <= 300]
+        if near and self.random.random() < 0.12:  # the code speaks of such a number, and it may mean a length
+            size = self.random.choice(near)
         out = [make() for _ in range(size)]
         if size > 2 and self.random.random() < 0.3:
             out[-1] = copy.deepcopy(out[0])  # repeated values matter to many functions
@@ -247,11 +250,12 @@ def _fresh(value: Any, world: World) -> Any:
     return copy.copy(value)
 
 
-def _run(module: Module, function: Function, tried: Tried, shared: Shared, steps: int = 20_000) -> Outcome:
+def _run(module: Module, function: Function, tried: Tried, shared: Shared, steps: int = 20_000, until: float = 0.0) -> Outcome:
     world = World(tried.seed, shared)
     args = [_fresh(a, world) for a in tried.args]
     this = _this(module, function, world) if function.receiver else None
     machine = Machine(module, world, steps)
+    machine.until = until
     if function.receiver:
         out = machine.run(function, args, this)
         out.args = [*args, this]
@@ -263,6 +267,17 @@ def _this(module: Module, function: Function, world: World) -> Opaque:
     return Opaque(function.receiver if function.receiver != "this" else "this", world)
 
 
+def _other_kind(a: Any, b: Any, depth: int = 0) -> bool:
+    """5 and 5.0, or a list and a tuple: equal to each other, and not the same to a program or on a screen."""
+    if depth > 4:
+        return False
+    if {type(a), type(b)} == {int, float} or {type(a), type(b)} == {list, tuple}:
+        return True
+    if isinstance(a, dict) and isinstance(b, dict):
+        return any(_other_kind(v, b[k], depth + 1) for k, v in a.items() if k in b)
+    return isinstance(a, (list, tuple)) and isinstance(b, (list, tuple)) and any(_other_kind(x, y, depth + 1) for x, y in zip(a, b))
+
+
 def _differ(a: Outcome, b: Outcome, compare_args: bool) -> str:
     """What the outside would notice: crash, endless, answer or effect. Nothing when both behave the same."""
     if "beyond" in (a.kind, b.kind):
@@ -271,17 +286,74 @@ def _differ(a: Outcome, b: Outcome, compare_args: bool) -> str:
         return "endless" if a.kind != "slow" else ""
     if a.kind == "slow":
         return ""
+    meant = b.kind == "raises" and isinstance(b.value, Struct)  # the program raises it itself, so it is an answer and no accident
     if a.kind != b.kind:
-        return "crash" if b.kind == "raises" and b.error in CRASHES else "raises" if b.kind == "raises" else "answer"
+        return "crash" if b.kind == "raises" and b.error in CRASHES and not meant else "raises" if b.kind == "raises" else "answer"
     if a.kind == "raises":
-        return "" if a.error == b.error else "crash" if b.error in CRASHES and a.error not in CRASHES else "raises"
-    if not same(a.value, b.value):
+        if a.error == b.error:
+            said = isinstance(a.value, Struct) and isinstance(b.value, Struct) and not same(a.value, b.value)
+            return "answer" if said and a.error not in CRASHES else ""
+        return "crash" if b.error in CRASHES and a.error not in CRASHES and not meant else "raises"
+    if not same(a.value, b.value) or _other_kind(a.value, b.value):
         return "answer"
     if a.events != b.events:
         return "effect"
     if compare_args and not all(same(x, y) for x, y in zip(a.args, b.args)):
         return "effect"
     return ""
+
+
+def _otherwise(a: Outcome, b: Outcome, language: str) -> str:
+    """Something that looks the same here and may not be the same for whoever goes on with it."""
+    if a.kind != "gives" or b.kind != "gives":
+        return ""
+    if isinstance(a.value, (Closure, Native)) or isinstance(b.value, (Closure, Native)) or isinstance(b.value, list) and any(isinstance(x, Closure) for x in b.value):
+        return "it gives back a function, and what that does later was not compared"
+    mine = lambda o: [i for i, x in enumerate(o.args) if x is o.value and isinstance(x, (list, dict, Struct))]  # noqa: E731
+    if mine(a) != mine(b):
+        return "it gives back the very thing it was given, not a copy, or the other way round"
+    names = lambda o: {n.rsplit(".", 1)[-1] for n, _ in o.asked}  # noqa: E731
+    if names(a) != names(b):
+        less, more = names(a) - names(b), names(b) - names(a)
+        return " and ".join(p for p in (f"it no longer calls {', '.join(sorted(less))[:80]}" if less else "", f"it also calls {', '.join(sorted(more))[:80]}" if more else "") if p)
+    return ""
+
+
+HIDDEN = "what changed is reached only through something unknown"
+NOT_REACHED = "no input that was tried gets to some of the lines that changed"
+
+
+def watch(old: Module, new: Module) -> None:
+    """Tells both versions which names the change touches, so that nobody calls them the same without having looked inside."""
+    if old.watched is not None and new.watched is not None and old.watched == new.watched:
+        return
+    names = {f.name for key, f in {**old.functions, **new.functions}.items() if (old.functions.get(key) and old.functions[key].text) != (new.functions.get(key) and new.functions[key].text)}
+    names |= {k for k in {**old.constants, **new.constants} if _bare(old.constants.get(k)) != _bare(new.constants.get(k))}
+    names |= {k for owner in {**old.fields, **new.fields} for k in {**old.fields.get(owner, {}), **new.fields.get(owner, {})} if _bare(old.fields.get(owner, {}).get(k)) != _bare(new.fields.get(owner, {}).get(k))}
+    old.watched = new.watched = frozenset(names)
+
+
+def _changed_lines(old: Module, new: Module) -> set:
+    """The lines of the smallest pieces of code that are different in the new version."""
+    out: set = set()
+    for key, f in new.functions.items():
+        before = old.functions.get(key)
+        if before is None or before.text == f.text:
+            continue
+        was = {repr(_bare(x)) for x in walk(before.body)}
+
+        def look(x: Any) -> bool:
+            """Whether a changed piece is in here."""
+            if not isinstance(x, tuple):
+                return False
+            found = any([look(y) for y in x])
+            if x and isinstance(x[0], str) and len(x) > 1 and type(x[1]) is int and not found and repr(_bare(x)) not in was:
+                out.add(x[1])
+                return True
+            return found
+
+        look(f.body)
+    return out
 
 
 def _pair(old: Function, new: Function) -> bool:
@@ -293,12 +365,16 @@ def _pair(old: Function, new: Function) -> bool:
 def compare(old_module: Module, new_module: Module, old: Function, new: Function, tries: int = TRIES, seconds: float = SECONDS, extra: Tuple[Tried, ...] = (), shared: Optional[Shared] = None, only_extra: bool = False) -> Verdict:
     if sys.getrecursionlimit() < 15_000:
         sys.setrecursionlimit(15_000)  # the machine calls itself for every step inside a step
-    if old.text == new.text and not _outside_changed(old_module, new_module, new):
+    if old.text == new.text and old.marks == new.marks and not _outside_changed(old_module, new_module, new):
         return Verdict("same", "none", 0, why="not changed")
     if not _pair(old, new):
         return Verdict("unclear", "none", 0, why="it takes different things now")
     if old.text != new.text and _overlooked(old) != _overlooked(new):
         return Verdict("unclear", "none", 0, why="a part of it is written in a way that is not understood here")
+    watch(old_module, new_module)
+    hidden, wanted, gone = False, _changed_lines(old_module, new_module), _changed_lines(new_module, old_module)
+    passed: set = set()
+    otherwise = ""
     shared, inputs = shared if shared is not None else Shared(), Inputs([old, new], new.language)
     began, hits, fine, beyond, reached, why = time.monotonic(), [], 0, 0, set(), ""
     todo = list(extra)
@@ -312,10 +388,11 @@ def compare(old_module: Module, new_module: Module, old: Function, new: Function
         tried = todo.pop(0) if todo else Tried([[inputs.of(p.type, p.name, world) for _ in range(inputs.random.randint(0, 3))] if p.kind == "rest" else inputs.of(p.type, p.name, world) for p in old.params], None, seed)
         args = [x for p, a in zip(old.params, tried.args) for x in (a if p.kind == "rest" and isinstance(a, list) else [a])]
         tried = tried._replace(args=args)
-        a, b = _run(old_module, old, tried, shared), _run(new_module, new, tried, shared)
+        until = began + max(seconds, 1) * 2
+        a, b = _run(old_module, old, tried, shared, until=until), _run(new_module, new, tried, shared, until=until)
         if turn < 30 and not extra:  # the first rounds only teach which mystery values may be missing and what they are compared with
             shared.learn()
-            a, b = _run(old_module, old, tried, shared), _run(new_module, new, tried, shared)
+            a, b = _run(old_module, old, tried, shared, until=until), _run(new_module, new, tried, shared, until=until)
         shared.learn()
         if "beyond" in (a.kind, b.kind):
             beyond += 1
@@ -326,11 +403,18 @@ def compare(old_module: Module, new_module: Module, old: Function, new: Function
         fits = not (a.kind == "raises" and a.error in CRASHES and not old.params == [])
         fine += fits or a.kind == "gives"
         reached |= b.lines
+        passed |= a.lines
+        otherwise = otherwise or _otherwise(a, b, new.language)
+        hidden = hidden or a.hidden or b.hidden
         found = _differ(a, b, new.language not in ("cpp",))
         if found == "endless":  # give both ten times as long before calling it endless
             a, b = _run(old_module, old, tried, shared, 200_000), _run(new_module, new, tried, shared, 200_000)
             found = _differ(a, b, True)
         if found and _wrong_kind(a, b, new):
+            continue
+        if found == "answer" and a.kind == b.kind == "gives" and uses_unknown(a.value) != uses_unknown(b.value) and not any(uses_unknown(x) for x in tried.args) and not old.receiver:
+            strange = next((n for n, _ in (*b.asked, *a.asked)), "")
+            otherwise = otherwise or f"what `{brief(strange)}` gives is not known here"  # a computed result next to a library's says nothing
             continue
         if found:
             hits.append((found, tried, a, b))
@@ -339,6 +423,13 @@ def compare(old_module: Module, new_module: Module, old: Function, new: Function
     if not hits:
         if fine < 8 and not only_extra:
             return Verdict("unclear", "none", fine, why=why or "no input it accepts was found", reached=tuple(sorted(reached)))
+        if hidden:
+            return Verdict("unclear", "none", fine, why=HIDDEN, reached=tuple(sorted(reached)))
+        if otherwise and not only_extra:
+            return Verdict("unclear", "none", fine, why=otherwise, reached=tuple(sorted(reached)))
+        missed = sorted(wanted - reached) or sorted(gone - passed)
+        if missed and not only_extra:
+            return Verdict("unclear", "none", fine, why=f"{NOT_REACHED}, such as line {missed[0]}{'' if wanted - reached else ' of the old version'}", reached=tuple(sorted(reached)))
         return Verdict("same", "none", fine, reached=tuple(sorted(reached)))
     rank = {"endless": 0, "crash": 1, "answer": 2, "effect": 3, "raises": 4}
     sure = lambda h: not (h[2].assumed or h[3].assumed or any(uses_unknown(x) for x in h[1].args))  # noqa: E731
@@ -472,7 +563,9 @@ def _contrast(a: str, b: str, room: int = 100) -> Tuple[str, str]:
 
 def _say(o: Outcome, other: Outcome, language: str, found: str) -> str:
     if o.kind == "raises":
-        return f"stops with {plain_error(o.error)}"
+        said = ", ".join(show(v, language, 80) for v in o.value.fields.values()) if isinstance(o.value, Struct) and other.kind == "raises" and other.error == o.error else ""
+        name = o.error if isinstance(o.value, Struct) else plain_error(o.error)
+        return f"stops with {name}" + (f": {said}" if said else "")
     if o.kind == "slow":
         return "never finishes"
     if found == "effect":
@@ -574,6 +667,8 @@ def _outside_changed(old: Module, new: Module, function: Function) -> bool:
             seen.add(name)
             if old.constants.get(name) != new.constants.get(name) and _bare(old.constants.get(name)) != _bare(new.constants.get(name)):
                 return True
+            if x[0] == "attr" and function.owner and x[2][0] == "var" and x[2][2] in ("self", "this", "cls") and _bare(old.fields.get(function.owner, {}).get(name)) != _bare(new.fields.get(function.owner, {}).get(name)):
+                return True
             for key, g in new.functions.items():
                 if g.name == name and (x[0] == "var" and not g.owner or x[0] == "attr" and g.owner == function.owner):
                     before = old.functions.get(key)
@@ -601,7 +696,7 @@ def changed(old: Module, new: Module) -> List[Tuple[Optional[Function], Function
             if alike:
                 continue
             out.append((None, f))
-        elif before.text != f.text or _outside_changed(old, new, f):
+        elif before.text != f.text or before.marks != f.marks or _outside_changed(old, new, f):
             out.append((before, f))
     return out
 

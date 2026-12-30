@@ -11,6 +11,7 @@ from pydantic import BaseModel, Field
 
 from app.insight import ask
 from app.insight.index import Index
+from app.insight.project import in_tests
 from app.llm.client import LLMClient
 
 Depth = Literal["lean", "balanced", "full"]
@@ -74,6 +75,8 @@ def _facts(checks: Optional[dict]) -> Dict[tuple, str]:
             said[row["file"], row["name"]] = f"{sentence(row)} ({row['level']})"
         elif row["kind"] == "same":
             said[row["file"], row["name"]] = "Proven to do the same as before for every input." if row["level"] == "proven" else f"Did the same as before on {row['tried']} inputs."
+        elif row["kind"] == "unclear" and row["status"] == "changed":
+            said[row["file"], row["name"]] = f"Not computed: {row['why'] or 'it could not be followed'}. Judge this yourself."
     return said
 
 
@@ -96,8 +99,9 @@ def _changed(before: str, after: str, line: int) -> str:
 def pieces(index: Index, result: dict, budget: int) -> tuple:
     """(the text for the model, functions in it, functions left out because they were proven to be unchanged in effect)."""
     checks = result["change"].get("checks")
-    said, parts, shown, left_out = _facts(checks), [], [], []
-    for s in index.slices:
+    said, parts, shown, left_out, no_room = _facts(checks), [], [], [], []
+    order = {(r["file"], r["name"]): i for i, r in enumerate((checks or {}).get("functions", ()))}  # what broke comes first there
+    for s in sorted(index.slices, key=lambda s: (in_tests(s["file"]), order.get((s["file"], s["name"]), 10**6))):
         fact = said.get((s["file"], s["name"]), "")
         if fact.startswith("Proven to do the same"):
             left_out.append(s["name"])
@@ -108,34 +112,44 @@ def pieces(index: Index, result: dict, budget: int) -> tuple:
         if s["calls"]:
             text += "\nCalls:\n" + "\n".join(s["calls"][:10])
         if len(text) > budget:
+            no_room.append(f"{s['name']} ({s['file']}:{s['line']})")
             continue
         budget -= len(text)
         parts.append(text)
         shown.append(s["name"])
+    if no_room:
+        parts.append(f"{len(no_room)} more functions are new or changed, but did not fit here. Look at those that matter for your judgement, and say in the summary that you have not seen them all: " + ", ".join(no_room[:150]))
     return "\n\n".join(parts), shown, left_out
 
 
-async def review(llm: LLMClient, index: Index, result: dict, title: str, depth: Depth, budget: int) -> dict:
-    """{summary, findings, files, reading}: like `ask.review`, for a change."""
-    look = Lookup(index) if depth == "balanced" else None
+def brief(index: Index, result: dict, title: str, budget: int, depth: Depth = "balanced") -> tuple:
+    """(what a reviewer gets to read, functions or files in it, functions left out)."""
     files = sorted({s["file"] for s in index.slices})
     if depth == "full":
         near = [p for p in dict.fromkeys([*files, *(r["file"] for s in result["change"]["steps"] for r in s["reaches"])])]
-        body, room, kept = [], budget, []
+        body, room, shown, left_out = [], budget, [], []
         for path in near:
             text = ask._with_numbers(index.files.read(path) or "", 10**9)
             if len(text) < room:
                 room -= len(text)
                 body.append(f"=== {path} ===\n{text}")
-                kept.append(path)
-        text, shown, left_out = "\n\n".join(body) + "\n\nThe changed functions:\n" + pieces(index, result, budget)[0], kept, []
+                shown.append(path)
+        text = "\n\n".join(body) + "\n\nThe changed functions:\n" + pieces(index, result, budget)[0]
     else:
         text, shown, left_out = pieces(index, result, budget)
+    known = "\n".join(f"{f['file']}:{f['line']} {f['title']}" for f in result["findings"] if f.get("new") and f["by"] == "rules")
+    parts = [ask._block("title", title), ask._block("project", f"This project is {result['kind']}. {result['about'][:400]}"), ask._block("summary", result["change"]["summary"]), ask._block("known_findings", known or "none"), ask._block("functions", text)]
+    return "\n\n".join(parts), shown, left_out
+
+
+async def review(llm: LLMClient, index: Index, result: dict, title: str, depth: Depth, budget: int) -> dict:
+    """{summary, findings, files, reading}: like `ask.review`, for a change."""
+    look = Lookup(index) if depth == "balanced" and getattr(llm.connection, "kind", "") != "agent" else None  # an agent opens files by itself
+    files = sorted({s["file"] for s in index.slices})
+    prompt, shown, left_out = brief(index, result, title, budget, depth)
     if not shown:
         return {"summary": "There is no changed function left for a model to look at. Everything was settled by computing.", "findings": [], "files": [], "reading": _reading(index, 0, 0, left_out, look)}
     texts = {p: index.files.read(p) or "" for p in {*files, *(f["path"] for f in result["map"]["files"])}}
-    known = "\n".join(f"{f['file']}:{f['line']} {f['title']}" for f in result["findings"] if f.get("new") and f["by"] == "rules")
-    prompt = "\n\n".join([ask._block("title", title), ask._block("project", f"This project is {result['kind']}. {result['about'][:400]}"), ask._block("summary", result["change"]["summary"]), ask._block("known_findings", known or "none"), ask._block("functions", text)])
     output = await llm.ask("Reviewer", CHANGE % (MORE if look else ""), prompt, ask.Review, lambda o: ask.settle_lines(o, texts), look)
     return {"summary": output.summary, "findings": ask.as_findings(output, texts, llm.connection.model), "files": files, "reading": _reading(index, len(prompt), llm.tokens, left_out, look)}
 
@@ -147,4 +161,4 @@ def _reading(index: Index, sent: int, used: int, left_out: List[str], look: Opti
 def estimate(index: Index, result: dict, budget: int) -> dict:
     """What a review would read, before anything is spent."""
     text, shown, left_out = pieces(index, result, budget)
-    return {"lean": len(text) // 4, "whole": index.whole // 4, "functions": len(shown), "settled": len(left_out)}
+    return {"lean": len(text) // 4, "whole": index.whole // 4, "functions": len(shown), "settled": len(left_out), "more": max(0, len(index.slices) - len(shown) - len(left_out))}

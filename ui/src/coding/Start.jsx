@@ -3,7 +3,7 @@ import { ArrowRight, Check, ChevronDown, Minus, Play } from 'lucide-react';
 import { listModels } from '../api';
 import api from './api';
 import Source, { useSource } from './Source';
-import { ago, Button, ErrorNote, Field, Input, Segmented, Select, Status, Toggle } from './ui';
+import { ago, Button, ErrorNote, Field, HowItGoes, Input, Segmented, Select, Status, Toggle } from './ui';
 
 const saved = (() => { try { return JSON.parse(localStorage.getItem('last-session')) || {}; } catch { return {}; } })();
 const IDEAS = ['Explain how this project is put together', 'Find a bug, fix it and add a test for it', 'Add tests for the code that has none'];
@@ -80,6 +80,8 @@ export default function Start({ user, onChange, onOpen }) {
             </div>
           </div>
           <ErrorNote>{error}</ErrorNote>
+          <HowItGoes steps={[['Say what should be different', 'In your own words. Choose where the code is: a repository, an upload, or a new project.'], ['Watch it work', 'It reads, edits and runs the tests. Write to it at any time to add a detail or change direction.'], ['Check and take it', 'See every change, undo a request, have it explained, then download it or open a pull request.']]} />
+          <p className="text-sm text-faint">This agent runs on a model key. Rather use Claude Code, Codex or Antigravity on your own plan? <a className="link" href="#/agents">Connect them</a>, and these checks run inside them.</p>
         </div>
 
         <aside className="space-y-6">

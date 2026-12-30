@@ -4,6 +4,9 @@ const BASE = '/api/v1/insights';
 const call = (method, path, body) => request(BASE, method, path, body);
 const q = encodeURIComponent;
 
+/** Whether a model key is connected, or an agent on this computer was chosen to answer. */
+export const canThink = (user) => !!user.agent || Object.keys(user.providers).length > 0;
+
 export default {
   recent: () => call('GET', ''),
   start: (source, level = localStorage.getItem('reader') || 'new') => call('POST', '', { source, level }),
@@ -20,6 +23,7 @@ export default {
   fixes: (id, ids) => call('POST', `/${id}/fixes.md`, { ids }),
   explain: (id, body) => call('POST', `/${id}/explain`, body),
   review: (id, depth = 'balanced') => call('POST', `/${id}/review`, { depth }),
+  trace: (id, body) => call('POST', `/${id}/trace`, body),
   reading: (id) => call('GET', `/${id}/reading`),
   fix: (id, ids) => call('POST', `/${id}/fix`, { ids }),
 };

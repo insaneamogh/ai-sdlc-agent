@@ -189,3 +189,37 @@ def test_edits_in_a_folder_and_the_terminal(tmp_path):
     env = {**os.environ, "PYTHONPATH": str(PROJECT_ROOT), "DATA_DIR": str(tmp_path / "data")}
     now, first = (subprocess.run([sys.executable, "-m", "app.cli", "explain", *extra], cwd=tmp_path, env=env, capture_output=True, text=True).stdout for extra in ([], ["HEAD"]))
     assert "Takes y now." in " ".join(now.split()) and "First" in first and "new" in first
+
+
+def test_a_package_that_another_one_brings(tmp_path):
+    from app.insight.manager import _walk
+    from app.insight.project import Project
+    from app.insight.review import review
+    from app.insight.wiring import Wiring
+
+    (tmp_path / "pyproject.toml").write_text('[project]\nname = "x"\ndependencies = ["fastmcp==4"]\n')
+    (tmp_path / "uv.lock").write_text('[[package]]\nname = "fastmcp"\n\n[[package]]\nname = "mcp-types"\n')
+    (tmp_path / "a.py").write_text("from mcp_types import A\nfrom mcp_types.version import B\nimport madeup\n\nprint(A, B, madeup)\n")
+    project = Project(tmp_path, _walk(tmp_path))
+    found = [(f["rule"], f["severity"]) for f in review(project, Wiring(project)) if "package" in f["rule"]]
+    assert sorted(found) == [("indirect-package", "low"), ("undeclared-package", "medium")]
+
+
+def test_what_a_name_does_not_mean(tmp_path):
+    """Found in a real project: a tool called manage.py, a switch with KEY in its name, scripts before the program."""
+    from app.insight import running
+    from app.insight.manager import _walk
+    from app.insight.project import Project
+    from app.insight.wiring import Wiring
+
+    for name, text in {
+        "app/tools/manage.py": "def rename(a):\n    return a\n",
+        "app/__main__.py": "import os\n\ndef main():\n    return os.environ.get('SAFE_KEYS_ENABLED', '1'), os.environ['API_KEY']\n\nif __name__ == '__main__':\n    main()\n",
+        "scripts/gen.py": "def main():\n    return 1\n\nif __name__ == '__main__':\n    main()\n",
+    }.items():
+        (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / name).write_text(text)
+    project = Project(tmp_path, _walk(tmp_path))
+    assert not [c for c in running.commands(project) if "manage.py" in c["command"]]
+    assert {v["name"]: v["secret"] for v in running.variables(project)} == {"SAFE_KEYS_ENABLED": False, "API_KEY": True}
+    assert [f["title"] for f in Wiring(project).flows()] == ["Start __main__.py", "Start gen.py"]

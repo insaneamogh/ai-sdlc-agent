@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { Check, ClipboardCopy, Download, Hammer, FileSearch } from 'lucide-react';
 import { Button, cx, ErrorNote, useToast } from '../coding/ui';
-import api from './api';
+import api, { canThink } from './api';
 import { Code, Level, Place, Severity } from './parts';
 
 const KINDS = { all: 'All', bug: 'Bugs', risk: 'Risks', slop: 'Slop' };
@@ -27,7 +27,8 @@ export default function Findings({ id, data, onOpen, onChange, user, whole }) {
   const [reading, setReading] = useState(null);
   useEffect(() => { if (data.change) api.reading(id).then(setReading).catch(() => {}); }, [id, data.change]);
   const toast = useToast();
-  const connected = Object.keys(user.providers).length > 0;
+  const connected = canThink(user);
+  const keyed = Object.keys(user.providers).length > 0; // sessions here need a key of their own
   const counts = useMemo(() => findings.reduce((c, f) => ({ ...c, [f.kind]: (c[f.kind] || 0) + 1, all: c.all + 1 }), { all: 0 }), [findings]);
   const shown = findings.filter((f) => kind === 'all' || f.kind === kind);
   const allIn = shown.length > 0 && shown.every((f) => chosen.has(f.id));
@@ -57,16 +58,16 @@ export default function Findings({ id, data, onOpen, onChange, user, whole }) {
         {findings.length > 0 && (
           <div className="mt-3 flex flex-wrap items-center gap-2 border-t border-line pt-3">
             <label className="mr-auto flex cursor-pointer items-center gap-2.5 text-sm"><input type="checkbox" checked={allIn} onChange={(e) => flip(shown.map((f) => f.id), e.target.checked)} className="h-4 w-4 accent-orange-600" />{chosen.size} of {findings.length} chosen</label>
-            <Button icon={ClipboardCopy} disabled={!chosen.size || !!busy} onClick={() => act('copy', async () => { await navigator.clipboard.writeText(await list()); toast('Copied. Paste it into Claude Code in your project folder.'); })}>Copy for Claude Code</Button>
+            <Button icon={ClipboardCopy} disabled={!chosen.size || !!busy} onClick={() => act('copy', async () => { await navigator.clipboard.writeText(await list()); toast('Copied. Paste it into your coding agent, in your project folder.'); })}>Copy for my agent</Button>
             <Button icon={Download} disabled={!chosen.size || !!busy} onClick={() => act('save', async () => save('FIXES.md', await list()))}>FIXES.md</Button>
-            <Button kind="primary" icon={Hammer} busy={busy === 'fix'} disabled={!chosen.size || !!busy || !connected} title={connected ? undefined : 'Connect a model in Settings first'}
+            <Button kind="primary" icon={Hammer} busy={busy === 'fix'} disabled={!chosen.size || !!busy || !keyed} title={keyed ? undefined : 'Connect a model key in Settings first. Or copy the list into your own agent.'}
               onClick={() => act('fix', async () => { window.location.hash = `/sessions/${(await api.fix(id, findings.filter((f) => chosen.has(f.id)).map((f) => f.id))).id}`; })}>Fix them here</Button>
           </div>)}
         {connected && reading?.whole > 0 && (
           <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-2 border-t border-line pt-3 text-sm text-soft">
             <label className="flex items-center gap-2">How much your model reads
               <select value={depth} onChange={(e) => setDepth(e.target.value)} className="rounded-lg border border-line bg-sunk px-2 py-1 text-ink"><option value="lean">Only what changed</option><option value="balanced">What changed, and it may look things up</option><option value="full">Whole files</option></select></label>
-            <span>{depth === 'full' ? `About ${reading.whole.toLocaleString()} tokens to start with` : `About ${reading.lean.toLocaleString()} tokens to start with, instead of ${reading.whole.toLocaleString()} for the whole files`}{reading.settled > 0 && depth !== 'full' && `. ${reading.settled} proven unchanged, left out`}</span>
+            <span>{depth === 'full' ? `About ${reading.whole.toLocaleString()} tokens to start with` : `About ${reading.lean.toLocaleString()} tokens to start with${reading.lean < reading.whole ? `, instead of ${reading.whole.toLocaleString()} for the whole files` : ''}`}{reading.settled > 0 && depth !== 'full' && `. ${reading.settled} proven unchanged, left out`}{reading.more > 0 && depth !== 'full' && `. This change is big: the ${reading.functions} functions that matter most fit, ${reading.more} more are only listed. Smaller changes get a better review`}</span>
           </div>)}
         {error && <div className="mt-3"><ErrorNote>{error}</ErrorNote></div>}
       </div>

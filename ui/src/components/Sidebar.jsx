@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Code2, Footprints, Layers, Loader2, LogOut, Plus, Settings as SettingsIcon, Ticket } from 'lucide-react';
+import { Code2, Footprints, Layers, Loader2, LogOut, Plug, Plus, Settings as SettingsIcon, Ticket } from 'lucide-react';
 import { listRuns } from '../api';
 import api from '../coding/api';
 import { ago, cx, isActive, Status } from '../coding/ui';
@@ -53,6 +53,7 @@ export default function Sidebar({ user, path, tab, onLeave }) {
         <a href="#/" aria-current={tab === '/' ? 'page' : undefined} className={item(tab === '/')}><Footprints size={16} />Explain</a>
         <a href="#/code" aria-current={tab === '/code' ? 'page' : undefined} className={item(tab === '/code')}><Code2 size={16} />Build with an agent</a>
         <a href="#/tickets" aria-current={tab === '/tickets' ? 'page' : undefined} className={item(tab === '/tickets')}><Ticket size={16} />Tickets and reviews</a>
+        <a href="#/agents" aria-current={path === '/agents' ? 'page' : undefined} className={item(path === '/agents')}><Plug size={16} />My agents</a>
         <a href="#/settings" aria-current={path === '/settings' ? 'page' : undefined} className={item(path === '/settings')}><SettingsIcon size={16} />Settings</a>
       </nav>
       <section aria-label={`Recent ${kind.name}`} className="mt-5 flex min-h-0 flex-1 flex-col">

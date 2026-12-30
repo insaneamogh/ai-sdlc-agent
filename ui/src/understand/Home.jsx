@@ -4,8 +4,8 @@ import { listRepositories } from '../api';
 import GitHubConnect from '../components/GitHubConnect';
 import codeApi from '../coding/api';
 import Upload from '../coding/Upload';
-import { ago, Button, cx, ErrorNote, Input } from '../coding/ui';
-import api from './api';
+import { ago, Button, cx, ErrorNote, HowItGoes, Input } from '../coding/ui';
+import api, { canThink } from './api';
 
 /** What is in the box, so people see that it was understood. The server decides for real. */
 function recognise(text) {
@@ -35,7 +35,7 @@ export default function Home({ user, onChange }) {
   const [error, setError] = useState('');
   const [busy, setBusy] = useState('');
   const what = recognise(text);
-  const connected = Object.keys(user.providers).length > 0;
+  const connected = canThink(user);
 
   useEffect(() => {
     api.recent().then(setRecent).catch(() => {});
@@ -98,7 +98,8 @@ export default function Home({ user, onChange }) {
             </div>)}
         </section>)}
       <div className="mt-4"><ErrorNote>{error}</ErrorNote></div>
-      {!connected && <p className="mt-4 text-sm text-faint">Works without a model. <a className="link" href="#/welcome">Connect your own</a> to have it told in full sentences.</p>}
+      <HowItGoes className="mt-8" steps={[['Give us the code', 'A link, a diff, a folder or an upload. It is read, never run.'], ['We compute what changed', 'Old and new code side by side, on the same inputs. Takes seconds, uses no tokens.'], ['Walk through it', 'An explanation in order, a map, a review and documents. Hand the fixes to your agent.']]} />
+      {!connected && <p className="mt-4 text-sm text-faint">Works without a model. <a className="link" href="#/welcome">Connect a key</a>, or <a className="link" href="#/agents">your Claude Code, Codex or Antigravity</a>, to have it told in full sentences.</p>}
       <p className="mt-2 text-sm text-faint">How good are the checks? <a className="link" href="#/scoreboard">See them measured on known bugs</a>.</p>
 
       {recent.length > 0 && (

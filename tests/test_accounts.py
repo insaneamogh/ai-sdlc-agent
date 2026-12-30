@@ -26,7 +26,7 @@ def test_everything_needs_a_session(client):
 
 def test_sign_up_sign_in_and_out(client):
     cookie = client.cookies["sdlc_session"]
-    assert client.get("/api/v1/auth/options").json() == {"signup": True, "first_account": False}
+    assert client.get("/api/v1/auth/options").json() == {"signup": True, "first_account": False, "github": False, "local": False}
     assert client.post("/api/v1/auth/signup", json=LOGIN).status_code == 409
     assert client.post("/api/v1/auth/signup", json={**BOB, "password": "short"}).status_code == 400
     assert client.post("/api/v1/auth/logout").status_code == 204
@@ -150,3 +150,68 @@ def test_files_with_secrets_are_private(client):
     folder = get_settings().data_dir
     for name in ("secret.key", "accounts.db"):
         assert os.stat(f"{folder}/{name}").st_mode & 0o077 == 0
+
+
+def test_the_link_of_the_terminal_signs_in_once(monkeypatch):
+    from fastapi.testclient import TestClient
+
+    from app.config import get_settings
+    from app.main import app
+
+    monkeypatch.setenv("LOCAL_TOKEN", "a-long-secret")
+    get_settings.cache_clear()
+    with TestClient(app, follow_redirects=False) as c:
+        assert "problem" in c.get("/api/v1/auth/open?token=wrong").headers["location"] and c.get("/api/v1/me").status_code == 401
+        assert c.get("/api/v1/auth/open?token=a-long-secret").headers["location"] == "/" and c.get("/api/v1/me").json()["is_owner"]
+        c.cookies.clear()
+        assert c.post("/api/v1/auth/signup", json=LOGIN).status_code == 400  # nobody else becomes the owner
+        assert c.get("/api/v1/auth/options", headers={"host": "evil.example"}).status_code == 403
+        assert "problem" in c.get("/api/v1/auth/open?token=a-long-secret").headers["location"] and c.get("/api/v1/me").status_code == 401
+
+
+def test_signing_in_with_github(monkeypatch):
+    from fastapi.testclient import TestClient
+
+    from app.api import account
+    from app.config import get_settings
+    from app.main import app
+
+    who = {"id": 7, "email": "new@example.com"}
+
+    async def identity(settings, code):
+        return who["id"], who["email"]
+
+    monkeypatch.setattr(account, "github_identity", identity)
+    with TestClient(app, follow_redirects=False) as c:
+        assert c.get("/api/v1/auth/github").status_code == 404 and c.get("/api/v1/auth/options").json()["github"] is False
+    monkeypatch.setenv("GITHUB_CLIENT_ID", "id")
+    monkeypatch.setenv("GITHUB_CLIENT_SECRET", "secret")
+    get_settings.cache_clear()
+    with TestClient(app, follow_redirects=False) as c:
+
+        def come_back(state=None):
+            sent = c.get("/api/v1/auth/github").headers["location"]
+            return c.get(f"/api/v1/auth/github/callback?code=x&state={state or sent.split('state=')[1]}").headers["location"]
+
+        assert "problem" in come_back("forged") and c.get("/api/v1/me").status_code == 401
+        assert come_back() == "/" and c.get("/api/v1/me").json()["email"] == "new@example.com"
+        c.cookies.clear()
+        who["email"] = "renamed@example.com"  # the same person, whatever the address is now
+        assert come_back() == "/" and c.get("/api/v1/me").json()["email"] == "new@example.com"
+        c.cookies.clear()
+        who.update(id=8, email="new@example.com")  # an address alone does not open someone's account
+        assert "already" in come_back() and c.get("/api/v1/me").status_code == 401
+
+
+def test_a_claude_key_of_the_server(monkeypatch, tmp_path):
+    from app.accounts import Accounts
+    from app.config import Settings
+
+    make = lambda **more: Accounts(Settings(_env_file=None, data_dir=str(tmp_path / str(len(more)) / more.get("anthropic_api_key", "x")[:12]), **more))  # noqa: E731
+    for more in ({"anthropic_api_key": "sk-ant-abc"}, {"anthropic_api_key": "add-your-key-here", "use_anthropic_key": True}):
+        store = make(**more)
+        assert store.connections(store.sign_up("a@example.com", "long enough password")) == {}
+    store = make(anthropic_api_key="sk-ant-abc", use_anthropic_key=True)
+    owner, other = store.sign_up("a@example.com", "long enough password"), store.sign_up("b@example.com", "long enough password")
+    found = store.connection(owner)
+    assert (found.kind, found.model, found.api_key) == ("anthropic", "claude-opus-5-6", "sk-ant-abc") and store.connections(other) == {}

@@ -19,7 +19,7 @@ from typing import Dict, Iterable, List, NamedTuple, Optional, Set, Tuple
 
 from app.codegraph.modules import Modules
 from app.codegraph.parser import VERSION, FileFacts, Import, Reference, Symbol, language_of, parse
-from app.services.repo_context import RepoSnapshot, bm25, is_test
+from app.services.repo_context import RepoSnapshot, bm25, widen, is_test
 
 MAX_FILES = 8_000
 KEEP_SECONDS = 30 * 24 * 3600
@@ -379,7 +379,7 @@ class CodeGraph:
             for node, s in enumerate(self.symbols)
             if s and s.kind != "class" or s and s.end - s.start < 60
         }
-        scores = bm25(query, {str(n): t for n, t in texts.items()})
+        scores = bm25(widen(query) if " " in query.strip() else query, {str(n): t for n, t in texts.items()})
         written = set(re.findall(r"[A-Za-z_]\w{2,}", query))
         best = {}
         for node in texts:

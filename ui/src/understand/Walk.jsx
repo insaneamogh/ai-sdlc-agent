@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowLeft, ArrowRight, Check, CheckCircle2, ChevronDown, Lightbulb, Loader2, Map as MapIcon, Shuffle, AlertTriangle, XCircle } from 'lucide-react';
 import { Button, cx, useToast } from '../coding/ui';
-import api from './api';
+import api, { canThink } from './api';
 import Behaviour, { isDifferent } from './Behaviour';
 import { base, Dot, Level, Place, Severity } from './parts';
 import Words from './Words';
@@ -10,7 +10,7 @@ const store = (id) => `walked-${id}`;
 const NEWS = { address: 'New web address', gone: 'Web address removed', data: 'New data', package: 'New package' };
 
 /** A change, told one part at a time, in the order in which the parts build on each other. */
-export default function Walk({ id, data, record, onOpen, onMap, user, level, onStory }) {
+export default function Walk({ id, data, record, onOpen, onMap, user, level, onStory, onTrace }) {
   const { change, story, findings } = data;
   const stops = useMemo(() => [{ key: 'idea', title: 'The idea' }, ...(change.checks?.totals.changed ? [{ key: 'differently', title: 'What it does differently' }] : []), ...change.steps.map((s) => ({ key: s.file, title: base(s.file), step: s })), { key: 'before', title: 'Before you accept it' }, ...(change.questions.length || story?.questions.length ? [{ key: 'quiz', title: 'Did it stick?' }] : [])], [change, story]);
   const [at, setAt] = useState(0);
@@ -43,7 +43,7 @@ export default function Walk({ id, data, record, onOpen, onMap, user, level, onS
 
       <article key={stop.key} className="arrive min-w-0 max-w-3xl pb-10">
         {stop.key === 'idea' && <Idea {...{ data, record, story, user, id, level, onStory, onOpen, onMap }} />}
-        {stop.key === 'differently' && <Behaviour checks={change.checks} onOpen={onOpen} />}
+        {stop.key === 'differently' && <Behaviour checks={change.checks} onOpen={onOpen} onTrace={onTrace} />}
         {stop.step && <Part checks={change.checks} step={stop.step} told={told[stop.step.file]} findings={fresh.filter((f) => stop.step.findings.includes(f.id))} onOpen={onOpen} />}
         {stop.key === 'before' && <Before {...{ change, story, fresh, onOpen }} />}
         {stop.key === 'quiz' && <Quiz questions={change.questions} open={story?.questions || []} onOpen={onOpen} />}
@@ -81,7 +81,7 @@ function Idea({ data, record, story, user, id, level, onStory, onOpen, onMap }) 
 /** The model's own words, or how to get them. */
 export function Telling({ record, story, user, id, level, onStory }) {
   const toast = useToast();
-  const connected = Object.keys(user.providers).length > 0;
+  const connected = canThink(user);
   const again = () => api.story(id, level).then(onStory).catch((e) => toast(e.message, 'error'));
   if (record.telling) return <p className="mt-4 flex items-center gap-2.5 text-soft"><Loader2 size={16} className="animate-spin text-brand-ink" aria-hidden />Your model is writing the explanation. You can start already.</p>;
   if (story) {

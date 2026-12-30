@@ -402,7 +402,7 @@ class SessionManager:
         settings = live.settings = self.accounts.settings_for(user)
         demo = source["type"] == "demo"
         connection = None if demo else self.accounts.connection(user, row["provider"], row["model"])
-        live.secrets = [s for s in (connection.api_key if connection else "", settings.openai_api_key, settings.github_token,
+        live.secrets = [s for s in (connection.api_key if connection else "", settings.openai_api_key, settings.anthropic_api_key, settings.github_token,
                                     settings.jira_api_token, settings.clickup_token, *(m["token"] for m in settings.mcp_servers)) if s]
         repo = parse_repo(source["url"]) if source["type"] == "git" else None
         llm = DemoClient() if demo else LLMClient(connection)

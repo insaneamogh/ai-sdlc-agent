@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { FileText, Footprints, GraduationCap, Loader2, Map as MapIcon, FileSearch, Trash2 } from 'lucide-react';
+import { FileText, Footprints, GraduationCap, Loader2, Map as MapIcon, FileSearch, ListTree, Trash2 } from 'lucide-react';
 import { Button, cx, ErrorNote, Segmented } from '../coding/ui';
 import api from './api';
 import Documents from './Documents';
@@ -8,9 +8,18 @@ import Learn from './Learn';
 import MapView from './MapView';
 import Overview from './Overview';
 import RunIt from './RunIt';
+import { TracePage } from './Trace';
 import Walk from './Walk';
 
-const TABS = [['explained', 'Explained', Footprints], ['map', 'Map', MapIcon], ['review', 'Review', FileSearch], ['learn', 'Learn', GraduationCap], ['documents', 'Documents', FileText]];
+const HINTS = {
+  explained: ['Read it step by step. Select a file name to see the code.', 'What changed, in reading order.'],
+  map: ['Each box is a file, each line a connection. Select one to see who uses it and what breaks when it changes.', 'Files and how they depend on each other. Select one for its callers.'],
+  trace: ['Follow one function on a real input: every line, every value, every error.', 'Step through a function: values, calls across files, errors, memory.'],
+  review: ['Problems with their exact place. "Proven" was computed, "opinion" is a judgement. Choose some and hand them to an agent.', 'Findings, most serious first. Choose some and hand them to an agent.'],
+  learn: ['The ideas this code is built on, and how to run it.', 'Concepts, start commands, settings and containers.'],
+  documents: ['Ready-made documents about this code. Copy or download them.', 'Generated documents to copy or download.'],
+};
+const TABS = [['explained', 'Explained', Footprints], ['map', 'Map', MapIcon], ['trace', 'Trace', ListTree], ['review', 'Review', FileSearch], ['learn', 'Learn', GraduationCap], ['documents', 'Documents', FileText]];
 
 export default function Insight({ id, tab, user }) {
   const [record, setRecord] = useState(null);
@@ -19,6 +28,7 @@ export default function Insight({ id, tab, user }) {
   const [round, setRound] = useState(0); // bumped when the model starts writing again
   const [file, setFile] = useState(null); // { path, line } shown beside the map
   const [trail, setTrail] = useState(null);
+  const [target, setTarget] = useState(''); // the function that is traced, as path::name
   const [level, setLevel] = useState(() => localStorage.getItem('reader') || 'new');
   const go = useCallback((to) => { window.location.hash = `/explain/${id}/${to}`; }, [id]);
 
@@ -45,7 +55,7 @@ export default function Insight({ id, tab, user }) {
   const open = useCallback((path, line) => { setTrail(null); setFile({ path, line }); if (!window.location.hash.endsWith('/map')) go('map'); }, [go]);
   const remove = async () => { if (window.confirm('Delete this analysis? The code itself is not touched.')) { await api.remove(id).catch(() => {}); window.dispatchEvent(new Event('work-changed')); window.location.hash = '/'; } };
   const snippet = record?.source.type === 'snippet';
-  const tabs = snippet ? TABS.filter(([key]) => ['explained', 'review', 'learn'].includes(key)) : TABS;
+  const tabs = snippet ? TABS.filter(([key]) => ['explained', 'trace', 'review', 'learn'].includes(key)) : TABS;
   const at = tabs.some(([key]) => key === tab) ? tab : 'explained';
   const count = data ? data.findings.filter((f) => !data.change || f.new).length : 0;
 
@@ -54,7 +64,8 @@ export default function Insight({ id, tab, user }) {
   if (!data) return <Waiting record={record} />;
   const onMap = (flow) => { setFile(null); setTrail(flow); go('map'); };
   const retell = () => { setRecord((r) => ({ ...r, telling: true })); setRound(round + 1); };
-  const shared = { id, data, onOpen: open, user, level };
+  const onTrace = (what) => { setTarget(what); go('trace'); };
+  const shared = { id, data, onOpen: open, user, level, onTrace };
   return (
     <div className="flex h-full min-h-0 flex-col">
       <header className="shrink-0 border-b border-line bg-page/90 px-4 pt-4 sm:px-6">
@@ -72,7 +83,9 @@ export default function Insight({ id, tab, user }) {
       </header>
       {at === 'map' ? <div className="min-h-0 flex-1"><MapView {...shared} file={file?.path} line={file?.line} onClose={() => setFile(null)} trail={trail} onTrail={setTrail} /></div> : (
         <div key={at} className="min-h-0 flex-1 overflow-y-auto"><div className="mx-auto max-w-7xl px-4 py-6 sm:px-6 lg:px-8">
+          <p className="mb-6 text-sm text-faint">{at === 'explained' && !data.change ? 'What this project is, what happens when it runs, and where to start reading.' : HINTS[at][level === 'new' ? 0 : 1]}</p>
           {at === 'explained' && (data.change ? <Walk {...shared} record={record} onMap={onMap} onStory={retell} /> : <Overview {...shared} record={record} onMap={onMap} onStory={retell} />)}
+          {at === 'trace' && <TracePage {...shared} target={target} onTarget={setTarget} onMap={onMap} />}
           {at === 'review' && <Findings {...shared} whole={snippet ? record.source.file : null} onChange={(findings) => setData((d) => ({ ...d, findings }))} />}
           {at === 'learn' && <><Learn {...shared} />{!snippet && <div className="mt-12"><h2 className="mb-4 text-xl font-semibold">How it runs</h2><RunIt {...shared} onTab={go} /></div>}</>}
           {at === 'documents' && <Documents {...shared} onTab={go} />}

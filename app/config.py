@@ -18,6 +18,10 @@ class Settings(BaseSettings):
     openai_api_key: str = ""
     openai_base_url: str = ""
     openai_model: str = "gpt-4o"
+    # The same with Claude. The key alone does nothing: on a developer's machine it is often there for other programs.
+    use_anthropic_key: bool = False
+    anthropic_api_key: str = ""
+    anthropic_model: str = "claude-opus-5-6"
 
     llm_timeout_seconds: float = 600
     llm_max_output_tokens: int = 16_384
@@ -34,6 +38,11 @@ class Settings(BaseSettings):
     share_server_credentials: bool = False
     session_days: int = 30
     cookie_secure: bool = False
+    # "Continue with GitHub", from an OAuth app of yours whose callback is <this site>/api/v1/auth/github/callback
+    github_client_id: str = ""
+    github_client_secret: str = ""
+    # Signs the owner in once. `sdlc web` makes a new one each time and opens the browser with it.
+    local_token: str = ""
     # Encrypts stored keys. When empty, one is created in DATA_DIR.
     app_secret_key: str = ""
 
@@ -66,6 +75,8 @@ class Settings(BaseSettings):
     # Coding sessions (the terminal app and "Code" in the browser)
     # Folders the owner may open from the browser, comma-separated. `sdlc web` sets this.
     workspace_allowed_roots: str = ""
+    # Lets the owner use the coding agents installed on this machine. `sdlc web` sets this. Never set it on a public server.
+    local_agents: bool = False
     git_allowed_hosts: str = "github.com,gitlab.com,bitbucket.org,dev.azure.com"
     # off, ask (each command that needs the network is asked for) or on. Empty: ask for the owner, off for others.
     sandbox_network: str = Field("", pattern="^(|off|ask|on)$")
@@ -90,6 +101,11 @@ class Settings(BaseSettings):
     # Set per user, never from the environment (see Accounts.settings_for).
     is_owner: bool = Field(True, validation_alias="_is_owner")
     mcp_servers: list = Field([], validation_alias="_mcp_servers")
+
+    @property
+    def anthropic_ready(self) -> bool:
+        """A placeholder is not a key."""
+        return self.use_anthropic_key and self.llm_provider == "auto" and self.anthropic_api_key.startswith("sk-ant-")
 
     @property
     def jira_configured(self) -> bool:

@@ -46,6 +46,38 @@ export const Panel = ({ title, note, aside, children, className }) => (
   </section>
 );
 
+/** Cards of different heights in two columns that end at the same line: each goes where there is room, and the last ones stretch. */
+export function Cards({ children }) {
+  const items = React.Children.toArray(children).filter(Boolean);
+  const box = React.useRef(null);
+  const [columns, setColumns] = React.useState(null); // which cards are left and right, once their heights are known
+  const [wide, setWide] = React.useState(false);
+  React.useLayoutEffect(() => {
+    const seen = new ResizeObserver(([e]) => { setWide(e.contentRect.width >= 900); });
+    seen.observe(box.current);
+    return () => seen.disconnect();
+  }, []);
+  React.useLayoutEffect(() => { setColumns(null); }, [wide, items.length]);
+  React.useLayoutEffect(() => {
+    if (columns || !wide) return;
+    const heights = [];
+    box.current.querySelectorAll('[data-card]').forEach((el) => { heights[Number(el.dataset.card)] = el.offsetHeight; });
+    let best = null;
+    for (let pick = 0; pick < 2 ** Math.min(items.length, 10); pick += 2) { // the first card stays on the left
+      const sums = heights.reduce((s, h, i) => { s[(pick >> i) & 1] += h + 24; return s; }, [0, 0]);
+      if (!best || Math.abs(sums[0] - sums[1]) < best.gap) best = { gap: Math.abs(sums[0] - sums[1]), pick };
+    }
+    setColumns([0, 1].map((side) => items.map((_, i) => i).filter((i) => ((best.pick >> i) & 1) === side)));
+  }, [columns, wide, items.length]);
+  const split = wide ? columns || [items.map((_, i) => i).filter((i) => i % 2 === 0), items.map((_, i) => i).filter((i) => i % 2)] : [items.map((_, i) => i)];
+  return (
+    <div ref={box} className="flex gap-6">
+      {split.filter((c) => c.length).map((column, side) => (
+        <div key={side} className="flex min-w-0 flex-1 flex-col gap-6">{column.map((i, at) => <div key={i} data-card={i} className={cx('grid min-w-0', columns && wide && at === column.length - 1 && 'flex-1')}>{items[i]}</div>)}</div>))}
+    </div>
+  );
+}
+
 export function Markdown({ children }) {
   return (
     <div className="prose-md doc">

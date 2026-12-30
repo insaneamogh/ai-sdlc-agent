@@ -33,6 +33,10 @@ body {
   .link { @apply text-orange-400 hover:text-orange-300 underline underline-offset-2; }
 }
 
+/* As many beside each other as fit, and always the full width. */
+.tiles { display: flex; flex-wrap: wrap; gap: 0.75rem; }
+.tiles > * { flex: 1 1 17rem; }
+
 /* The timeline follows its own width, not the window's: opening the details panel can halve it. */
 .timeline { container-type: inline-size; }
 .timeline-row { display: grid; grid-template-columns: minmax(0, 1fr) 5rem; align-items: center; gap: 0.75rem; }

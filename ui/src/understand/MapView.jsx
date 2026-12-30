@@ -78,7 +78,7 @@ function useMoving(target) {
   return now;
 }
 
-export default function MapView({ id, data, file, line, onOpen, onClose, trail, onTrail, user, level }) {
+export default function MapView({ id, data, file, line, onOpen, onClose, trail, onTrail, user, level, onTrace }) {
   const { map, findings } = data;
   const [shown, setShown] = useState(() => new Set(['ui', 'api', 'logic', 'data', 'setup'].filter((l) => map.files.some((f) => f.layer === l)).concat(map.files.every((f) => ['tests', 'docs'].includes(f.layer)) ? ['tests', 'docs'] : [])));
   const [open, setOpen] = useState(new Set());
@@ -281,7 +281,7 @@ export default function MapView({ id, data, file, line, onOpen, onClose, trail, 
         {error && <div className="absolute inset-x-3 top-28 z-10 mx-auto max-w-md bg-page"><ErrorNote>{error}</ErrorNote></div>}
         {about && spotOf && <Tip n={about} x={spotOf.x * view.k + view.x} y={spotOf.y * view.k + view.y} k={view.k} r={spotOf.r} box={frame.current} links={scene.links} nodes={scene.nodes} wrong={wrong.get(about.path)} />}
       </div>
-      {file && <FilePanel key={file} id={id} path={file} line={line} meta={byPath.get(file)} findings={findings} impact={impact} onImpact={showImpact} onOpen={onOpen} onClose={onClose} user={user} level={level} />}
+      {file && <FilePanel key={file} id={id} path={file} line={line} meta={byPath.get(file)} findings={findings} impact={impact} onImpact={showImpact} onOpen={onOpen} onClose={onClose} onTrail={onTrail} user={user} level={level} />}
     </div>
   );
 }

@@ -18,6 +18,7 @@ from cryptography.fernet import Fernet, InvalidToken
 
 from app.config import Settings
 from app.errors import AuthError, ConflictError, NotFoundError, RateLimitedError, SDLCError
+from app.bridge.clients import CLIENTS
 from app.llm.providers import DEMO, PROVIDERS, Connection
 
 MIN_PASSWORD = 10
@@ -62,6 +63,7 @@ class Accounts:
         folder.mkdir(mode=0o700, parents=True, exist_ok=True)  # also holds traces, which contain code
         self._cipher = _cipher(settings, folder)
         self._lock = threading.Lock()
+        self._local_token = settings.local_token
         self._failures: Dict[str, List[float]] = defaultdict(list)
         self._db = sqlite3.connect(folder / "accounts.db", check_same_thread=False)
         os.chmod(folder / "accounts.db", 0o600)
@@ -79,6 +81,8 @@ class Accounts:
                 CREATE TABLE IF NOT EXISTS credentials (
                     user_id TEXT REFERENCES users ON DELETE CASCADE, name TEXT, secret BLOB, public TEXT,
                     PRIMARY KEY (user_id, name));
+                CREATE TABLE IF NOT EXISTS identities (
+                    subject TEXT PRIMARY KEY, user_id TEXT REFERENCES users ON DELETE CASCADE);
                 """
             )
             self._db.execute("DELETE FROM sessions WHERE expires_at < ?", (time.time(),))
@@ -125,6 +129,8 @@ class Accounts:
         self._check_password(password)
         if not self.settings.allow_signup and not self.is_empty:
             raise SDLCError("Sign-up is closed on this server.")
+        if self.settings.local_token:  # `sdlc web`: the owner is whoever has the terminal, and any program or page may reach this port
+            raise SDLCError("This app runs on your own computer and signs you in by itself. Use the link that `sdlc web` opens.")
         user_id, hashed = secrets.token_hex(8), hash_password(password)
         if self._run("UPDATE users SET email = ?, password = ? WHERE email = ?", email, hashed, LOCAL):
             return self._one("SELECT * FROM users WHERE email = ?", email)  # the first account takes over from the terminal
@@ -136,6 +142,31 @@ class Accounts:
         except sqlite3.IntegrityError:
             raise ConflictError("There is already an account with this email address.") from None
         return self._one("SELECT * FROM users WHERE id = ?", user_id)
+
+    def sign_in_with(self, subject: str, email: str) -> dict:
+        """For someone whom another service vouches for. `subject` names them there for good, `email` is one it has checked."""
+        known = self._one("SELECT users.* FROM users JOIN identities ON user_id = users.id WHERE subject = ?", subject)
+        if known:
+            return known
+        if not email:
+            raise SDLCError("Your GitHub account has no verified email address, and a new account here needs one.")
+        if self._one("SELECT 1 FROM users WHERE email = ?", email.strip().lower()):  # addresses here are not checked, so it may be someone else's account
+            raise ConflictError("There is already an account with your email address here. Sign in with its password.")
+        user = self.sign_up(email, secrets.token_urlsafe(32))
+        try:
+            self._run("INSERT INTO identities VALUES (?, ?)", subject, user["id"])
+        except sqlite3.Error:  # without this row nobody could ever get into that account
+            self._run("DELETE FROM users WHERE id = ?", user["id"])
+            raise ConflictError("Signing in did not work. Try again.") from None
+        return user
+
+    def use_local_token(self, token: str) -> bool:
+        """Whether this is the link that `sdlc web` opened. It is right once."""
+        with self._lock:
+            expected, right = self._local_token, False
+            if expected and secrets.compare_digest(token.encode(), expected.encode()):
+                self._local_token, right = "", True
+        return right
 
     def sign_in(self, email: str, password: str) -> dict:
         email, now = email.strip().lower(), time.time()
@@ -236,6 +267,7 @@ class Accounts:
             blank = (
                 "openai_api_key",
                 "openai_base_url",
+                "anthropic_api_key",
                 "github_token",
                 "jira_url",
                 "jira_email",
@@ -275,9 +307,22 @@ class Accounts:
             if name in PROVIDERS
         }
         settings = self.settings_for(user)
-        if settings.llm_provider != "demo" and (settings.openai_api_key or settings.openai_base_url):
+        if settings.anthropic_ready:
+            found["server"] = {"name": "This server", "model": settings.anthropic_model, "hint": "Claude, from the server's settings"}
+        elif settings.llm_provider != "demo" and (settings.openai_api_key or settings.openai_base_url):
             found["server"] = {"name": "This server", "model": settings.openai_model, "hint": "from .env"}
         return found
+
+    def choose_agent(self, user_id: str, agent: str) -> None:
+        """An agent installed on this machine that answers in place of a model key. Empty: none."""
+        if agent:
+            self.save_credential(user_id, "agent", "", {"id": agent})
+        else:
+            self._run("DELETE FROM credentials WHERE user_id = ? AND name = 'agent'", user_id)
+
+    def agent(self, user: dict) -> str:
+        settings = self.settings_for(user)
+        return self.credentials(user["id"]).get("agent", {}).get("id", "") if settings.local_agents and settings.is_owner else ""
 
     def default_provider(self, user: dict) -> str:
         connected = self.connections(user)
@@ -289,7 +334,14 @@ class Accounts:
             raise NotFoundError(f"{provider} is not connected.")
         self._run("UPDATE users SET default_provider = ? WHERE id = ?", provider, user["id"])
 
-    def connection(self, user: dict, provider: Optional[str] = None, model: Optional[str] = None) -> Connection:
+    def connection(self, user: dict, provider: Optional[str] = None, model: Optional[str] = None, agents: bool = False) -> Connection:
+        """`agents`: the caller can also work with a coding agent on this machine, as `agent:claude`."""
+        chosen = self.agent(user) if agents else ""
+        if provider and provider.startswith("agent:") or chosen and not provider and not self.connections(user):
+            name = (provider or f"agent:{chosen}").split(":", 1)[1]
+            if not chosen or name != chosen:
+                raise ConflictError("Choose that agent under My agents first.")
+            return Connection(f"agent:{name}", "agent", model=CLIENTS[name].name)
         provider = provider or self.default_provider(user)
         if provider == "demo":
             return DEMO
@@ -299,6 +351,9 @@ class Accounts:
         model = model or connected[provider]["model"]
         if provider == "server":
             settings = self.settings_for(user)
+            if settings.anthropic_ready:
+                spec = PROVIDERS["anthropic"]
+                return Connection("server", spec.kind, settings.anthropic_api_key, spec.base_url, model, False)
             return Connection("server", "openai", settings.openai_api_key, settings.openai_base_url, model, True)
         secret, public = self.credential(user["id"], provider)
         spec = PROVIDERS[provider]

@@ -151,6 +151,21 @@ class RepoSnapshot:
         return "\n".join(shown) + (f"\n[... {rest} more files ...]" if rest else "")
 
 
+# How people ask, and how the same thing is called in code.
+_CALLED = [
+    ({"sign", "signed", "signin", "login", "log", "logged", "password"}, "login signin sign_in auth authenticate session token user credential"), ({"pay", "paid", "payment", "price", "bill"}, "payment charge invoice price checkout billing"),
+    ({"save", "saved", "store", "stored", "kept", "database"}, "save store insert database db repository write persist"), ({"mail", "email", "notify", "message"}, "mail email send notify smtp message"),
+    ({"start", "starts", "started", "begin"}, "main start run app create_app serve"), ({"delete", "removed", "remove"}, "delete remove destroy drop"), ({"error", "errors", "fail", "fails"}, "error exception handle retry fail"),
+    ({"allowed", "permission", "rights", "access"}, "permission role allow access authorize policy guard"), ({"upload", "file", "files"}, "upload file read write path"), ({"limit", "limits", "often"}, "limit rate throttle quota"),
+]  # fmt: skip
+
+
+def widen(question: str) -> str:
+    """The question with the words that code uses for the same things."""
+    said = set(re.findall(r"[a-z]+", question.lower()))
+    return " ".join([question, *(words for asked, words in _CALLED if asked & said)])
+
+
 def bm25(query: str, texts: Dict[str, str]) -> Dict[str, float]:
     """Okapi BM25 over path and contents; path words count five times."""
     terms = set(tokenize(query))

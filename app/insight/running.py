@@ -103,7 +103,7 @@ def commands(project: Project) -> List[dict]:
             add("install", "R CMD INSTALL .", source.path)
         elif name == "CMakeLists.txt" and not folder:
             add("build", "cmake -B build && cmake --build build", source.path)
-        elif name == "manage.py":
+        elif name == "manage.py" and "django" in source.text.lower():
             add("start", "python manage.py migrate && python manage.py runserver", source.path)
         elif name == "Procfile":
             for kind, command in re.findall(r"(?m)^(\w+):\s*(.+)$", source.code):
@@ -165,7 +165,7 @@ def variables(project: Project) -> List[dict]:
                     spots.append((f[1].upper(), (f[2] or "").strip(" \"'"), start + body.count("\n", 0, f.start(1))))
         for name, default, line in spots:
             if name not in found and name not in _GIVEN:
-                secret = bool(_SECRET_NAME.search(name)) and not re.search(r"MAX|LIMIT|EXPIRE|MINUTES", name)
+                secret = bool(_SECRET_NAME.search(name)) and not re.search(r"MAX|LIMIT|EXPIRE|MINUTES|ENABLED?$|DISABLED?$|^(USE|ALLOW|HAS|IS)_|_(TTL|SIZE|COUNT|SECONDS|NAME)$", name)
                 found[name] = {"name": name, "default": "" if secret else default[:80], "secret": secret, "file": source.path, "line": line, "documented": documented.get(name, "")}
     return sorted(found.values(), key=lambda v: (not v["secret"], v["name"]))
 
