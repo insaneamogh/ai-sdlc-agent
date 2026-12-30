@@ -32,6 +32,9 @@ tree-sitter-scala==0.26.15
 tree-sitter-swift==0.7.4
 tree-sitter-typescript==0.23.2
 
+# The solver behind "the same for every input"
+z3-solver==5.5.0.0
+
 # Reads Docker Compose, Kubernetes and workflow files
 pyyaml==6.0.3
 

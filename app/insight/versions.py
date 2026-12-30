@@ -7,10 +7,11 @@ from pathlib import Path
 from typing import Dict, Optional
 from urllib.parse import urlsplit
 
-from app.coding.workspace import _COPY_SKIP, Workspace, WorkspaceError, check_local, parse_repo
+from app.coding.workspace import _COPY_SKIP, Workspace, WorkspaceError, check_local, parse_repo, token_for
 from app.config import PROJECT_ROOT, Settings
 from app.errors import NotFoundError, SDLCError
 from app.insight import change, history
+from app.services import git_hosts
 from app.services.github_service import GitHubService
 
 _PLACE = re.compile(r"^/(?P<slug>[\w.-]+(?:/[\w.-]+)+?)/(?:-/)?(?:pull/(?P<pull>\d+)|commits?/(?P<commit>[0-9a-fA-F]{7,40})|compare/(?P<base>[\w./-]+?)\.{2,3}(?P<head>[\w./:-]+))(?:[/?#].*)?$")
@@ -22,6 +23,8 @@ def parse_change(url: str) -> Optional[Dict[str, str]]:
     short = re.fullmatch(r"([\w.-]+/[\w.-]+)#(\d+)", url)
     if short:
         return {"slug": short[1], "pull": short[2], "url": f"https://github.com/{short[1]}"}
+    if git_hosts.parse(url):
+        return {"elsewhere": url}
     parts = urlsplit(url)
     found = _PLACE.match(parts.path) if parts.scheme == "https" else None
     if not found:
@@ -34,6 +37,10 @@ async def describe(source: dict, settings: Settings) -> dict:
     place = parse_change(source["url"])
     if not place:
         raise SDLCError("That is not a link to a pull request or a commit")
+    if "elsewhere" in place:
+        found = await git_hosts.describe(git_hosts.parse(place["elsewhere"]), settings)
+        parse_repo(found["url"])
+        return {"type": "change", "link": place["elsewhere"], **{k: found[k] for k in ("url", "name", "before", "after")}}
     repo = parse_repo(place["url"])
     if repo["host"] != "github.com":
         if not place.get("commit") or len(place["commit"]) != 40:
@@ -61,7 +68,7 @@ async def prepare(source: dict, folder: Path, settings: Settings, session: Optio
     kind = source["type"]
     if kind == "change":
         repo = parse_repo(source["url"])
-        token = settings.github_token if repo["host"] == "github.com" else ""
+        token = token_for(settings, repo["host"])
         store = Workspace(folder / "store")
         await history.fetch(store, repo, source["after"], token, depth=1 if source["before"] else 2)
         old = source["before"] or (await store.git("rev-parse", "--verify", "--quiet", f"{source['after']}^", check=False)).strip()
@@ -121,6 +128,27 @@ async def prepare(source: dict, folder: Path, settings: Settings, session: Optio
         shutil.rmtree(theirs.dir, ignore_errors=True)
         return {"title": told[0]["subject"] if told else "Changes not committed yet", "with": history.assistant(told[0]) if told else ""}
     raise WorkspaceError("Nothing to compare")
+
+
+async def prepare_system(source: dict, folder: Path, settings: Settings, say=lambda text: None) -> dict:
+    """Several repositories next to each other, each in a folder of its own. One or more may be there in two versions."""
+    after, before, title = folder / "repo", folder / "before", ""
+    after.mkdir(parents=True, exist_ok=True)
+    changes = source["type"] == "system_change"
+    for number, part in enumerate(source["parts"]):
+        say(f"Fetching {part['folder']}, {number + 1} of {len(source['parts'])}")
+        place = folder / "parts" / str(number)
+        if part["type"] == "change":
+            found = await prepare(part, place, settings)
+            title = title or found["title"]
+            await asyncio.to_thread(shutil.move, place / "before", before / part["folder"])
+        else:
+            await Workspace(place).create(part, token_for(settings, parse_repo(part["url"])["host"]))
+            if changes:
+                await asyncio.to_thread(shutil.copytree, place / "repo", before / part["folder"], symlinks=True)
+        await asyncio.to_thread(shutil.move, place / "repo", after / part["folder"])
+    await asyncio.to_thread(shutil.rmtree, folder / "parts", True)
+    return {"title": title, "with": ""}
 
 
 async def _old_side(ws: Workspace, commit: str, target: Path) -> None:

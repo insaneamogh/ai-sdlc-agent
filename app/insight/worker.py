@@ -10,13 +10,13 @@ from typing import Dict, List
 from app.codegraph.graph import FactsCache
 from app.insight import map as project_map
 from app.insight import change as changes
-from app.insight import running, standards
+from app.insight import proof, running, standards
 from app.insight.concepts import CONCEPTS
 from app.insight.project import Project, in_tests
 from app.insight.review import review
 from app.insight.wiring import Wiring
 
-VERSION = 1
+VERSION = 2
 KINDS = ["call", "inherit", "use"]
 
 
@@ -38,6 +38,17 @@ def concepts(project: Project) -> List[dict]:
         if places:
             found.append({"id": concept.id, "title": concept.title, "group": concept.group, "what": concept.what, "why": concept.why, "machine": concept.machine, "places": places[:6], "count": len(places)})
     return found
+
+
+def _computed_are_new(findings: List[dict], old: Project, wiring: Wiring) -> None:
+    """A computed finding belongs to the change unless the old code had it too."""
+    was = {(w["title"], w["steps"][-1]["file"], w["function"]) for w in proof.outside_data(old, wiring)}
+    for f in findings:
+        if f["rule"] in ("breaks-input", "misfit-call", "lost-address", "lost-field", "fails-on-input"):
+            f["new"] = True
+        elif f["rule"] == "outside-data":
+            place = (f["title"], f["file"])
+            f["new"] = not any(w[:2] == place for w in was)
 
 
 def index(project: Project) -> dict:
@@ -69,6 +80,15 @@ def analyse(root: Path, paths: List[str], cache: Path = None, past: tuple = None
     drawn = project_map.build(project, wiring)
     say("Reviewing the code")
     findings = review(project, wiring)
+    then_project = then_wiring = checks = None
+    if before:
+        say("Running the old and the new version side by side")
+        then_project = Project(*before, facts)
+        then_wiring = Wiring(then_project)
+        checks = proof.behaviour(then_project, project)
+    say("Following outside data through the code")
+    computed = proof.mark(project, wiring, checks) + proof.across(then_project, project, wiring, then_wiring)
+    findings = proof.merge(findings, computed)
     say("Working out how it runs")
     around, settings, how, held = running.containers(project), running.variables(project), running.transports(project, wiring), running.state(project, wiring)
     now = standards.numbers(project)
@@ -82,11 +102,13 @@ def analyse(root: Path, paths: List[str], cache: Path = None, past: tuple = None
             then = standards.numbers(old)
             then["slop"] = slop(review(old, Wiring(old)), then["lines"])
             change = standards.compare(then, now)
-    flows, edited = wiring.flows(), None
+    flows, edited, told_slices = wiring.flows(), None, {}
     if before:
         say("Comparing before and after")
-        old = Project(*before, facts)
-        edited = changes.explain(changes.Version(old, Wiring(old)), changes.Version(project, wiring), findings, flows)
+        edited = changes.explain(changes.Version(then_project, then_wiring), changes.Version(project, wiring), findings, flows)
+        edited["checks"] = checks
+        _computed_are_new(findings, then_project, then_wiring)
+        told_slices = {"slices": proof.slices(then_project, project), "whole": proof.whole_files(then_project, project)}
     languages = Counter()
     for source in project.code:
         languages[project_map.language_name(source.path)] += len(source.lines)
@@ -101,6 +123,7 @@ def analyse(root: Path, paths: List[str], cache: Path = None, past: tuple = None
         "standards": {"habits": [h._asdict() for h in standards.habits(project)], "numbers": now, "labels": standards.LABELS, "change": change, "history": history, "examples": standards.examples(project)},
     }  # fmt: skip
     told = index(project)
+    told.update(told_slices)
     if facts:
         facts.close()
     return result, told

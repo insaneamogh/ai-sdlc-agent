@@ -1,6 +1,6 @@
 """What a connected model adds: explanations at the reader's level, answers about the code, and a second, deeper review."""
 
-from typing import List, Literal, Optional
+from typing import Dict, List, Literal, Optional
 
 from pydantic import BaseModel, Field
 
@@ -160,6 +160,33 @@ def _chosen(index: Index, result: dict, budget: int) -> List[str]:
     return chosen
 
 
+def settle_lines(output: Review, texts: Dict[str, str]) -> None:
+    """Every finding has to point at a line that exists. The quote decides, not the number."""
+    for finding in output.findings:
+        if finding.file not in texts:
+            raise ValueError(f"{finding.file} is not one of the files you were given")
+        lines = texts[finding.file].split("\n")
+        wanted = " ".join(finding.quote.split())
+        places = [n for n, line in enumerate(lines, 1) if wanted and wanted in " ".join(line.split())]
+        if not places:
+            raise ValueError(f"{finding.file} has no line with {finding.quote!r}. Copy the line exactly")
+        line = min(places, key=lambda n: abs(n - finding.line))
+        finding.end = min(len(lines), max(line, finding.end + line - finding.line))
+        finding.line = line
+
+
+def as_findings(output: Review, texts: Dict[str, str], model: str) -> List[dict]:
+    found = []
+    for f in output.findings:
+        lines = texts[f.file].split("\n")
+        first, last = max(1, f.line - 2), min(len(lines), min(f.end, f.line + 14) + 2)
+        found.append({
+            "rule": "model", "title": f.title, "kind": f.kind, "severity": f.severity, "level": "opinion", "file": f.file, "line": f.line, "end": f.end, "note": "", "why": f.why, "instead": f.instead, "also": [],
+            "code": {"start": first, "lines": [x[:300] for x in lines[first - 1 : last]]}, "by": model, "where": "",
+        })  # fmt: skip
+    return found
+
+
 async def review(llm: LLMClient, index: Index, result: dict, budget: int) -> dict:
     """{summary, findings, files}. Every finding is tied to a line that exists: the quote decides, not the number."""
     chosen = _chosen(index, result, budget)
@@ -167,30 +194,9 @@ async def review(llm: LLMClient, index: Index, result: dict, budget: int) -> dic
     known = "\n".join(f"{f['file']}:{f['line']} {f['title']}" for f in result["findings"] if f["file"] in texts and f["by"] == "rules")
     files = "\n\n".join(f"=== {p} ===\n{_with_numbers(t, 10**9)}" for p, t in texts.items())
 
-    def check(output: Review) -> None:
-        for finding in output.findings:
-            if finding.file not in texts:
-                raise ValueError(f"{finding.file} is not one of the files you were given")
-            lines = texts[finding.file].split("\n")
-            wanted = " ".join(finding.quote.split())
-            places = [n for n, line in enumerate(lines, 1) if wanted and wanted in " ".join(line.split())]
-            if not places:
-                raise ValueError(f"{finding.file} has no line with {finding.quote!r}. Copy the line exactly")
-            line = min(places, key=lambda n: abs(n - finding.line))
-            finding.end = min(len(lines), max(line, finding.end + line - finding.line))
-            finding.line = line
-
     parts = [_block("project", _overview(result)), _block("known_findings", known or "none"), _block("files", files)]
-    output = await llm.ask("Reviewer", REVIEW, "\n\n".join(parts), Review, check)
-    found = []
-    for f in output.findings:
-        lines = texts[f.file].split("\n")
-        first, last = max(1, f.line - 2), min(len(lines), min(f.end, f.line + 14) + 2)
-        found.append({
-            "rule": "model", "title": f.title, "kind": f.kind, "severity": f.severity, "file": f.file, "line": f.line, "end": f.end, "note": "", "why": f.why, "instead": f.instead, "also": [],
-            "code": {"start": first, "lines": [x[:300] for x in lines[first - 1 : last]]}, "by": llm.connection.model, "where": "",
-        })  # fmt: skip
-    return {"summary": output.summary, "findings": found, "files": chosen}
+    output = await llm.ask("Reviewer", REVIEW, "\n\n".join(parts), Review, lambda o: settle_lines(o, texts))
+    return {"summary": output.summary, "findings": as_findings(output, texts, llm.connection.model), "files": chosen}
 
 
 def _diff_of(step: dict) -> str:

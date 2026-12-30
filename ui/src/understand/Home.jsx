@@ -12,8 +12,10 @@ function recognise(text) {
   const t = text.trim();
   if (!t) return '';
   if (/^@@+ -\d+(,\d+)? \+\d+/m.test(t)) return 'A diff';
+  const links = t.split(/\s+/);
+  if (links.length > 1 && links.length <= 5 && links.every((l) => /^(https:\/\/|git@)\S+$|^[\w.-]+\/[\w.-]+(#\d+)?$/.test(l))) return `${links.length} repositories, as one system`;
   if (!t.includes('\n')) {
-    if (/\/pull\/\d+|^[\w.-]+\/[\w.-]+#\d+$/.test(t)) return 'A pull request';
+    if (/\/pull\/\d+|\/-\/merge_requests\/\d+|\/pullrequest\/\d+|^[\w.-]+\/[\w.-]+#\d+$/.test(t)) return 'A pull request';
     if (/\/commits?\/[0-9a-f]{7,40}/i.test(t)) return 'A commit';
     if (/\/compare\/.+\.\.\.?.+/.test(t)) return 'A comparison';
     if (/^https:\/\/|^git@|^[\w.-]+\/[\w.-]+$/.test(t)) return 'A repository';
@@ -63,9 +65,9 @@ export default function Home({ user, onChange }) {
       <p className="mt-3 text-lg text-soft">Paste what the AI changed. You get it explained step by step: what it does, why, and what else it touches.</p>
 
       <div className="panel mt-8 focus-within:border-zinc-600">
-        <textarea aria-label="A link or code" autoFocus rows={text.includes('\n') ? 12 : 3} value={text} spellCheck={false} onChange={(e) => setText(e.target.value)}
+        <textarea aria-label="A link or code" autoFocus rows={text.includes('\n') && !/ system$/.test(what) ? 12 : 3} value={text} spellCheck={false} onChange={(e) => setText(e.target.value)}
           onKeyDown={(e) => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey || (!text.includes('\n') && !e.shiftKey && what && what !== 'Code'))) { e.preventDefault(); submit(); } }}
-          placeholder="Link to a pull request, a commit or a repository. Or paste a diff, or some code."
+          placeholder="Link to a pull request, a commit or a repository. Several links for a system of up to 5. Or paste a diff, or some code."
           className={cx('block w-full resize-none rounded-t-xl bg-transparent px-5 py-4 leading-relaxed placeholder:text-faint focus:outline-none', text.includes('\n') ? 'font-mono text-xs' : 'text-base')} />
         <div className="flex items-center justify-between gap-3 border-t border-line px-4 py-3">
           <span className="text-sm text-soft" aria-live="polite">{what}</span>
@@ -97,6 +99,7 @@ export default function Home({ user, onChange }) {
         </section>)}
       <div className="mt-4"><ErrorNote>{error}</ErrorNote></div>
       {!connected && <p className="mt-4 text-sm text-faint">Works without a model. <a className="link" href="#/welcome">Connect your own</a> to have it told in full sentences.</p>}
+      <p className="mt-2 text-sm text-faint">How good are the checks? <a className="link" href="#/scoreboard">See them measured on known bugs</a>.</p>
 
       {recent.length > 0 && (
         <section className="mt-12 lg:hidden" aria-label="Recent">

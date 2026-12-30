@@ -21,6 +21,7 @@ class Index:
         data = json.loads((folder / "index.json").read_text("utf-8"))
         self.symbols = data["symbols"]
         self.files, self.imports, self.tests, self.unresolved = _Files(root), data["imports"], set(data["tests"]), data["unresolved"]
+        self.slices, self.whole = data.get("slices", []), data.get("whole", 0)
         self.out, self.into = defaultdict(list), defaultdict(list)
         for a, b, kind, sure, line in data["edges"]:
             self.out[a].append((b, kind, sure, line))

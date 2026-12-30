@@ -32,6 +32,13 @@ export function Severity({ value }) {
   return <span className={cx('inline-flex shrink-0 items-center gap-1 text-xs font-medium', color)}><Icon size={13} aria-hidden />{label}</span>;
 }
 
+const LEVEL = { proven: ['Proven', 'Computed from the code, with nothing assumed', 'border-emerald-500/50 text-good'], likely: ['Likely', 'Computed or recognised, but something had to be assumed', 'border-line text-soft'], opinion: ['Opinion', 'A judgement. It may be wrong', 'border-line text-faint'] };
+/** How sure a statement is. */
+export function Level({ value }) {
+  const [label, hint, look] = LEVEL[value] || LEVEL.likely;
+  return <span title={hint} className={cx('inline-flex shrink-0 items-center rounded-md border px-1.5 text-xs font-medium leading-5', look)}>{label}</span>;
+}
+
 export const Panel = ({ title, note, aside, children, className }) => (
   <section className={cx('panel min-w-0 p-5', className)}>
     {title && <div className="mb-4 flex flex-wrap items-start justify-between gap-x-4 gap-y-1"><div className="min-w-0"><h2 className="font-semibold">{title}</h2>{note && <p className="mt-1 text-sm text-soft">{note}</p>}</div>{aside}</div>}

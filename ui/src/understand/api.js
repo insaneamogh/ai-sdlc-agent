@@ -19,6 +19,7 @@ export default {
   document: (id, name) => call('GET', `/${id}/documents/${name}.md`),
   fixes: (id, ids) => call('POST', `/${id}/fixes.md`, { ids }),
   explain: (id, body) => call('POST', `/${id}/explain`, body),
-  review: (id) => call('POST', `/${id}/review`, {}),
+  review: (id, depth = 'balanced') => call('POST', `/${id}/review`, { depth }),
+  reading: (id) => call('GET', `/${id}/reading`),
   fix: (id, ids) => call('POST', `/${id}/fix`, { ids }),
 };

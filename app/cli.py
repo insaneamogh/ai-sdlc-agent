@@ -34,7 +34,7 @@ HELP = """\
 
 def parse(argv: List[str]) -> argparse.Namespace:
     p = argparse.ArgumentParser(prog="sdlc", description="A coding agent that works in the current folder, on your own model key.",
-                                epilog="Other commands: sdlc explain [commit], sdlc login, sdlc web, sdlc undo, sdlc demo")
+                                epilog="Other commands: sdlc explain [commit], sdlc check [commit], sdlc connect claude|codex, sdlc mcp, sdlc login, sdlc web, sdlc undo, sdlc demo")
     p.add_argument("task", nargs="*", help="what to do; leave out to start a conversation")
     p.add_argument("-C", dest="folder", default=".", metavar="DIR", help="work in this folder")
     p.add_argument("-p", "--print", dest="headless", action="store_true", help="do the task without asking anything, print the result and exit")
@@ -46,7 +46,16 @@ def parse(argv: List[str]) -> argparse.Namespace:
     p.add_argument("--model", help="model to use")
     p.add_argument("-c", "--continue", dest="resume", action="store_true", help="carry on with the last session in this folder")
     p.add_argument("--port", type=int, default=8001, help="for sdlc web")
+    p.add_argument("--base", default="", metavar="BRANCH", help="for sdlc check: compare with where this branch left BRANCH")
+    p.add_argument("--github", action="store_true", help="for sdlc check: also mark the lines in a GitHub Actions run")
+    p.add_argument("--tests", default="", metavar="COMMAND", help="for sdlc check: break the changed lines on purpose and see whether this command notices")
     a = p.parse_args(argv)
+    if a.task and a.task[0] == "check" and len(a.task) <= 2 and (len(a.task) == 1 or re.fullmatch(r"HEAD[~^\d]*|[0-9a-f]{7,40}", a.task[1])):
+        a.command, a.commit, a.task = "check", (a.task[1:] or [""])[0], []
+        return a
+    if a.task in (["hook"], ["mcp"]) or len(a.task) == 2 and a.task[0] == "connect" and a.task[1] in ("claude", "codex"):
+        a.command, a.agent, a.task = a.task[0], a.task[-1], []
+        return a
     if a.task and a.task[0] == "explain" and len(a.task) <= 2 and (len(a.task) == 1 or re.fullmatch(r"HEAD[~^\d]*|[0-9a-f]{7,40}", a.task[1])):
         a.command, a.commit, a.task = "explain", (a.task[1:] or [""])[0], []
         return a
@@ -733,6 +742,25 @@ def _plain(text: str) -> str:
     return text.replace("[", "\\[")
 
 
+# ---- check --------------------------------------------------------------------
+
+def gate(args: argparse.Namespace, folder: Path) -> int:
+    """The computed checks. None of them needs a model, an account or the network."""
+    from app.proof import gate as checks
+    if args.command == "check":
+        return checks.command(folder, args.commit, args.base, "json" if args.json else "github" if args.github else "text", args.tests)
+    if args.command == "mcp":
+        return checks.serve(folder)
+    if args.command == "hook":
+        print(checks.hook(sys.stdin.read()), end="")
+        return 0
+    try:
+        print(checks.connect(folder, args.agent, shutil.which("sdlc") or str(Path(__file__).resolve().parent.parent / "sdlc")))
+        return 0
+    except checks.NotHere as e:
+        raise Stop(str(e)) from None
+
+
 # ---- web ----------------------------------------------------------------------
 
 def web(args: argparse.Namespace, folder: Path) -> int:
@@ -790,6 +818,8 @@ def main(argv: Optional[List[str]] = None) -> int:
     try:
         from app.coding.workspace import check_in_place
         folder = Path(args.folder).expanduser().resolve()
+        if args.command in ("check", "hook", "mcp", "connect"):
+            return gate(args, folder)
         if args.command == "web":
             return web(args, folder)
         if args.command == "explain":

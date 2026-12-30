@@ -12,6 +12,7 @@ import Start from './coding/Start';
 import { ToastProvider } from './coding/ui';
 import Insight from './understand/Insight';
 import ExplainHome from './understand/Home';
+import Scoreboard from './understand/Scoreboard';
 
 const go = (path) => { window.location.hash = path; };
 
@@ -48,6 +49,7 @@ export default function App() {
   };
 
   if (user === undefined && !error) return null;
+  if (!user && !error && path === '/scoreboard') return <main className="px-4 py-10 sm:px-6"><p className="mx-auto mb-10 max-w-3xl"><a href="#/" className="link text-sm">Sign in</a></p><Scoreboard /></main>;
   if (!user && !error) return <Auth onDone={signedIn} />;
   if (!user) return <main className="max-w-md mx-auto p-6 pt-24"><Alert>{error}</Alert></main>;
 
@@ -59,6 +61,7 @@ export default function App() {
   if (path === '/code') page = <Start user={user} onChange={setUser} onOpen={(id) => go(`/sessions/${id}`)} />;
   if (path === '/tickets') page = <Home user={user} onOpen={(id) => go(`/runs/${id}`)} />;
   if (runId) page = <Run key={runId} runId={runId} user={user} />;
+  if (path === '/scoreboard') page = <Scoreboard />;
   if (path === '/settings') page = <Settings user={user} onChange={setUser} />;
   if (path === '/welcome') page = <Welcome user={user} onChange={setUser} onDone={() => go('/')} />;
 

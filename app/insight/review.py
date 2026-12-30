@@ -120,6 +120,23 @@ RULES: Dict[str, Rule] = {
     "assert-tuple": Rule("Check that always passes", "bug", "high",
         "`assert (condition, message)` tests a tuple, and a tuple with something in it is always true.",
         "Remove the brackets: `assert condition, message`."),
+    # ---- computed by app/proof
+    "breaks-input": Rule("Stops working for an input that worked before", "bug", "high",
+        "Both versions were computed with the same input. The old one had an answer, the new one does not.",
+        "Handle this case the way the old version did, and add a test with this input."),
+    "fails-on-input": Rule("New function that fails on an input its types allow", "bug", "low",
+        "Nothing in it says that this input must not come.",
+        "Handle the case, or say in the function's description that callers must not do this."),
+    "misfit-call": Rule("Call that no longer fits the function", "bug", "high",
+        "What the function takes was changed, and this call was not. It fails when it runs.",
+        "Change this call too, or give the new parameter a default."),
+    "outside-data": Rule("Outside data reaches a dangerous place", "risk", "high", "", ""),
+    "lost-address": Rule("Calls an address that is gone", "bug", "high",
+        "The other side of this call was removed or renamed, so it now gets an error.",
+        "Change both sides together, or keep the old address until nobody uses it."),
+    "lost-field": Rule("Reads a field that is gone", "bug", "high",
+        "The answer no longer has this field, so it is empty here and nothing says so.",
+        "Change both sides together, or send both names for a while."),
     # ---- risks
     "secret": Rule("Key or password in the code", "risk", "high",
         "Everyone who can read the code can use it, and it stays in the Git history after you delete it.",
@@ -624,7 +641,7 @@ def _finding(project: Project, mark: Mark) -> dict:
     severity = "low" if in_tests(mark.file) and rule.severity == "medium" else rule.severity
     return {
         "rule": mark.rule, "title": rule.title, "kind": rule.kind, "severity": severity, "file": mark.file, "line": mark.line, "end": end,
-        "note": mark.note, "why": rule.why, "instead": rule.instead, "also": list(mark.also[:30]), "code": excerpt(source, mark.line, end), "by": "rules",
+        "level": "opinion" if rule.kind == "slop" else "likely", "note": mark.note, "why": rule.why, "instead": rule.instead, "also": list(mark.also[:30]), "code": excerpt(source, mark.line, end), "by": "rules",
         "where": (project.graph.label(project.around(mark.file, mark.line)).split(" (")[0] if mark.file in project.graph.facts else ""),
     }  # fmt: skip
 

@@ -253,6 +253,7 @@ class Accounts:
             update.update(jira_url=public["url"], jira_email=public["email"], jira_api_token=secret)
         if "clickup" in connected:
             update["clickup_token"] = self.credential(user["id"], "clickup")[0]
+        update["git_tokens"] = {name[4:]: self.credential(user["id"], name)[0] for name in connected if name.startswith("git:")}
         update["mcp_servers"] = [
             {
                 "name": public["name"],

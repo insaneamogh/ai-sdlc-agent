@@ -3,7 +3,7 @@ import { ArrowRight, Check, ExternalLink, KeyRound, Lock, Plus, Star, Trash2 } f
 import Connectors from './Connectors';
 import GitHubConnect from './GitHubConnect';
 import {
-  changePassword, connectClickUp, connectJira, connectProvider, disconnect, listModels, listProviders, setDefaultProvider,
+  changePassword, connectClickUp, connectHost, connectJira, connectProvider, disconnect, listModels, listProviders, setDefaultProvider,
 } from '../api';
 import { Alert, Button, Card, Field, useAction } from './ui';
 
@@ -251,7 +251,33 @@ function GitHub({ user, onChange }) {
   );
 }
 
-const SECTIONS = [['models', 'Models'], ['github', 'GitHub'], ['tickets', 'Jira and ClickUp'], ['connectors', 'Connectors'], ['account', 'Account']];
+const HOSTS = {
+  'gitlab.com': { title: 'GitLab', about: 'Opens private projects and merge requests.', hint: '(on GitLab: Preferences, Access tokens, with read_api and read_repository)' },
+  'dev.azure.com': { title: 'Azure DevOps', about: 'Opens repositories and pull requests of one organisation.', hint: '(in Azure DevOps: User settings, Personal access tokens, with Code: Read)' },
+};
+
+function Host({ host, user, onChange }) {
+  const spec = HOSTS[host];
+  const mine = user.hosts?.[host];
+  const [token, setToken] = useState('');
+  const [organisation, setOrganisation] = useState('');
+  const { busy, error, run } = useAction();
+  const submit = (event) => { event.preventDefault(); run(async () => { onChange(await connectHost(host, { token, organisation })); setToken(''); }); };
+  return (
+    <Card title={spec.title} aside={mine && <Button className="!py-1.5" disabled={busy} onClick={() => window.confirm(`Disconnect ${spec.title} and delete the stored token?`) && run(async () => onChange(await disconnect(`git:${host}`)))}>Disconnect</Button>}>
+      {mine ? <p className="flex items-center gap-2 break-all text-sm text-zinc-300"><Check size={15} className="shrink-0 text-emerald-400" /> Connected to {mine.login} · token {mine.hint}</p> : (
+        <form onSubmit={submit} className="space-y-3">
+          <p className="text-sm text-zinc-400">{spec.about}</p>
+          {host === 'dev.azure.com' && <Field label="Organisation" hint="(the name after dev.azure.com/)"><input className="input" required value={organisation} onChange={(e) => setOrganisation(e.target.value)} /></Field>}
+          <Field label="Access token" hint={spec.hint}><input className="input font-mono" type="password" autoComplete="off" required value={token} onChange={(e) => setToken(e.target.value)} /></Field>
+          <Button primary type="submit" disabled={busy}>{busy ? 'Checking…' : 'Connect'}</Button>
+        </form>)}
+      {error && <div className="mt-3"><Alert>{error}</Alert></div>}
+    </Card>
+  );
+}
+
+const SECTIONS = [['models', 'Models'], ['github', 'Code hosts'], ['tickets', 'Jira and ClickUp'], ['connectors', 'Connectors'], ['account', 'Account']];
 
 export default function Settings({ user, onChange }) {
   const [clickup, setClickup] = useState('');
@@ -268,7 +294,7 @@ export default function Settings({ user, onChange }) {
         </nav>
         <div className="min-w-0 space-y-6 [&>*]:scroll-mt-20">
           <div id="models"><Models user={user} onChange={onChange} /></div>
-          <div id="github"><GitHub user={user} onChange={onChange} /></div>
+          <div id="github" className="space-y-6"><GitHub user={user} onChange={onChange} />{Object.keys(HOSTS).map((h) => <Host key={h} host={h} user={user} onChange={onChange} />)}</div>
           <div id="tickets" className="space-y-6">
             <Connection title="Jira" name="jira" about="Start from Jira tickets, Cloud or Data Center." connected={user.jira} own={user.jira?.hint} onChange={onChange}
               summary={`${user.jira?.url}${user.jira?.email ? ` as ${user.jira.email}` : ''}`}

@@ -15,6 +15,7 @@ from app.llm.mcp import PRESETS, MCPClient, summarize
 from app.llm.providers import PROVIDERS, Connection, catalog
 from app.net import check_url
 from app.services.clickup_service import ClickUpService
+from app.services import git_hosts
 from app.services.github_service import GitHubService
 from app.services.jira_service import JiraService
 from app.services.sandbox import execution_mode
@@ -45,6 +46,11 @@ class DefaultProvider(BaseModel):
 
 class GitHubInput(BaseModel):
     token: str = Field(min_length=1, max_length=1000)
+
+
+class HostInput(BaseModel):
+    token: str = Field(min_length=1, max_length=1000)
+    organisation: str = Field("", max_length=100, description="Azure DevOps only")
 
 
 class JiraInput(BaseModel):
@@ -79,6 +85,7 @@ def describe(request: Request, user: dict) -> dict:
         "default_provider": store.default_provider(user),
         "demo_ticket": DEMO_TICKET,
         "github": connected.get("github") or ({"login": "from .env"} if settings.github_token else None),
+        "hosts": {name[4:]: public for name, public in connected.items() if name.startswith("git:")},
         "jira": connected.get("jira") or ({"url": settings.jira_url} if settings.jira_configured else None),
         "clickup": connected.get("clickup") or ({"user": "from .env"} if settings.clickup_token else None),
         "mcp": {name[4:]: public for name, public in connected.items() if name.startswith("mcp:")},
@@ -218,6 +225,19 @@ async def connect_github(body: GitHubInput, request: Request, user: dict = Depen
     async with GitHubService(store.settings.model_copy(update={"github_token": token})) as github:
         found = await github.identity()
     store.save_credential(user["id"], "github", token, {**found, "hint": hint(token)})
+    return describe(request, user)
+
+
+@router.put("/connections/git:{host}")
+async def connect_host(host: str, body: HostInput, request: Request, user: dict = Depends(current_user)):
+    """GitLab or Azure DevOps, with a token that can read code."""
+    if host not in git_hosts.NAMES:
+        raise NotFoundError("Only gitlab.com and dev.azure.com can be connected here")
+    token = body.token.strip()
+    if not token.isascii() or any(c.isspace() for c in token):
+        raise SDLCError("That is not a valid token.")
+    who = await git_hosts.whoami(host, token, body.organisation.strip())
+    accounts(request).save_credential(user["id"], f"git:{host}", token, {"login": who, "hint": hint(token)})
     return describe(request, user)
 
 

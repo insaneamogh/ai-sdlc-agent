@@ -1,6 +1,7 @@
 """FastAPI application: the API, plus the built web UI when it exists."""
 
 import asyncio
+import json
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Request
@@ -90,6 +91,13 @@ app.include_router(account_router, prefix="/api/v1")
 app.include_router(router, prefix="/api/v1")
 app.include_router(sessions_router, prefix="/api/v1")
 app.include_router(insights_router, prefix="/api/v1")
+
+
+@app.get("/api/v1/scoreboard")
+def scoreboard():
+    """How good the checks are, measured by bench/run.py. Public: it holds nothing about anyone."""
+    place = PROJECT_ROOT / "data" / "scoreboard.json"
+    return JSONResponse(json.loads(place.read_text("utf-8"))) if place.is_file() else JSONResponse({"detail": "Not measured yet"}, status_code=404)
 
 
 @app.get("/health")

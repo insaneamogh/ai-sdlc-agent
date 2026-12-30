@@ -13,7 +13,7 @@ from app.coding import uploads
 from app.coding.workspace import check_local, parse_repo
 from app.config import Settings
 from app.errors import ConflictError, NotFoundError, SDLCError
-from app.insight import ask, documents, versions
+from app.insight import ask, documents, lean, versions
 from app.insight.change import looks_like_diff
 from app.insight.manager import InsightManager, display_name, snippet_file
 from app.llm.client import LLMClient
@@ -24,9 +24,10 @@ Level = Literal["new", "experienced"]
 
 
 class Source(BaseModel):
-    type: Literal["auto", "git", "change", "diff", "session", "upload", "local", "edits", "snippet", "demo", "example"] = "auto"
+    type: Literal["auto", "git", "change", "diff", "session", "upload", "local", "edits", "snippet", "demo", "example", "system"] = "auto"
     text: str = Field("", max_length=1_000_000, description="auto only: a link to a repository, pull request or commit, a diff, or code")
     url: str = Field("", max_length=500)
+    urls: List[str] = Field([], max_length=5, description="system only: 2 to 5 links to repositories, pull requests or commits that belong together")
     ref: str = Field("", max_length=200)
     path: str = Field("", max_length=1000)
     id: str = Field("", max_length=64, description="upload: what POST /sessions/uploads answered. session: the coding session")
@@ -47,6 +48,10 @@ class Told(BaseModel):
 class Model(BaseModel):
     provider: Optional[str] = None
     model: Optional[str] = Field(None, max_length=200)
+
+
+class Depth(Model):
+    depth: lean.Depth = Field("balanced", description="how much the model reads of a change: lean, balanced (it may look things up) or full")
 
 
 class Explain(Model):
@@ -79,6 +84,9 @@ def recognise(given: Source) -> Source:
         raise SDLCError("Paste a link or some code first")
     if looks_like_diff(text):
         return Source(type="diff", code=given.text)
+    links = text.split()
+    if 2 <= len(links) <= 5 and all(re.fullmatch(r"(https://|git@)\S+|[\w.-]+/[\w.-]+(#\d+)?", x) for x in links):
+        return Source(type="system", urls=links)
     if "\n" not in text and versions.parse_change(text):
         return Source(type="change", url=text)
     if "\n" not in text and re.fullmatch(r"(https://|git@)\S+|[\w.-]+/[\w.-]+", text):
@@ -91,6 +99,28 @@ def recognise(given: Source) -> Source:
 @router.get("")
 def recent(request: Request, user: dict = Depends(current_user)):
     return [_public(r) for r in insights(request).recent(user)]
+
+
+async def _system(urls: List[str], settings: Settings) -> dict:
+    """Repositories that make up one system. A link to a change brings its repository in two versions."""
+    if len(urls) < 2:
+        raise SDLCError("A system needs at least two repositories. For one, paste its link alone.")
+    parts, used = [], set()
+    for url in urls:
+        if versions.parse_change(url):
+            part = await versions.describe({"url": url}, settings)
+        else:
+            repo = parse_repo(url)
+            if repo["host"] == "github.com":
+                async with GitHubService(settings) as github:
+                    await github.check_access(repo["slug"])
+            part = {"type": "git", "url": url.strip(), "ref": ""}
+        name = re.sub(r"[^\w.-]", "-", parse_repo(part["url"])["slug"].split("/")[-1]).lstrip(".-") or "repository"
+        while name in used:
+            name += "-2"
+        used.add(name)
+        parts.append({**part, "folder": name})
+    return {"type": "system_change" if any(p["type"] == "change" for p in parts) else "system", "parts": parts}
 
 
 @router.post("", status_code=201)
@@ -110,6 +140,8 @@ async def create(body: NewInsight, request: Request, user: dict = Depends(curren
         source = {"type": "edits", "path": str(check_local(given.path)), "ref": given.ref.strip()}
     elif given.type == "example":
         source = {"type": "example"}
+    elif given.type == "system":
+        source = await _system(given.urls, settings)
     elif given.type == "git":
         repo = parse_repo(given.url)
         source = {"type": "git", "url": given.url.strip(), "ref": given.ref.strip()}
@@ -245,18 +277,29 @@ async def explain(body: Explain, request: Request, record: dict = Depends(owned)
     return {"text": text, "model": llm.connection.model, "tokens": llm.tokens}
 
 
+@router.get("/{insight_id}/reading")
+def reading(request: Request, record: dict = Depends(owned), settings: Settings = Depends(user_settings)):
+    """How much a model would read to review this change, before any token is spent."""
+    manager = insights(request)
+    index, data = manager.index(record["id"]), manager.result(record["id"])
+    return lean.estimate(index, data, settings.max_context_chars) if data["change"] and index.slices else {}
+
+
 @router.post("/{insight_id}/review")
-async def review(body: Model, request: Request, record: dict = Depends(owned), user: dict = Depends(current_user), settings: Settings = Depends(user_settings)):
+async def review(body: Depth, request: Request, record: dict = Depends(owned), user: dict = Depends(current_user), settings: Settings = Depends(user_settings)):
     """A second reading by the connected model. Its findings join those of the rules."""
     manager = insights(request)
     index, data = manager.index(record["id"]), manager.result(record["id"])
     llm = _client(request, user, body, settings)
     try:
-        found = await ask.review(llm, index, data, settings.max_context_chars * 2)
+        if data["change"] and index.slices:
+            found = await lean.review(llm, index, data, record["name"], body.depth, settings.max_context_chars * (3 if body.depth == "full" else 1))
+        else:
+            found = await ask.review(llm, index, data, settings.max_context_chars * 2)
     finally:
         await llm.close()
     data = manager.add_findings(record["id"], found["findings"])
-    return {"summary": found["summary"], "files": found["files"], "findings": data["findings"], "model": llm.connection.model, "tokens": llm.tokens}
+    return {"summary": found["summary"], "files": found["files"], "reading": found.get("reading"), "findings": data["findings"], "model": llm.connection.model, "tokens": llm.tokens}
 
 
 @router.post("/{insight_id}/fix", status_code=201)

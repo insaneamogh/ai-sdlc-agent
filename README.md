@@ -5,11 +5,13 @@ a diff or some code. You are walked through it one step at a time:
 
 1. **The idea.** What is different now, and the way from a click through the server to the database, with the changed parts
    marked.
-2. **Each file, in the order the parts build on each other.** What it is for, what is different in words, the lines, who
+2. **What it does differently.** Both versions of every changed function are computed with the same inputs, and you see the
+   input on which they disagree. See [Computed, not guessed](#computed-not-guessed).
+3. **Each file, in the order the parts build on each other.** What it is for, what is different in words, the lines, who
    notices although it was not changed, and the ideas behind it (a port, a migration, `async`) where they are used.
-3. **Before you accept it.** Bugs, risks and slop in the changed lines, things that were removed but are still used, and
+4. **Before you accept it.** Bugs, risks and slop in the changed lines, things that were removed but are still used, and
    whether a test covers any of it.
-4. **Did it stick?** A few questions. The answers are facts of the code.
+5. **Did it stick?** A few questions. The answers are facts of the code.
 
 All of this is worked out from the code before and after, without a model. Connect your own model and it also tells the
 reasons, other ways it could have been done, and what the change leaves open, for a beginner or for an expert.
@@ -24,6 +26,72 @@ In a terminal, inside a project:
 sdlc explain            # what is not committed yet
 sdlc explain HEAD       # the last commit, or any other
 ```
+
+## Computed, not guessed
+
+An AI reviewer gives an opinion, and a second one gives another. This app first computes what can be computed, and asks a
+model only about the rest.
+
+```
+$ sdlc check
+Must be fixed (computed, not guessed):
+- shop.py:2 With total = 0.0, when user is missing, `discount` gave 0.0. Now it stops with a missing value (None).
+- use.py:3 calls `mean` with 1, but it takes 2: return mean([1.0])
+```
+
+How it works, without running any code of the project:
+
+1. **One small language for many.** Functions of 15 languages are translated into one simple form (`app/proof/ir.py`).
+2. **Side by side.** A small machine computes the old and the new version on hundreds of inputs made from the types and
+   from the numbers and texts in the code (`machine.py`, `behaviour.py`). A database or a library it cannot see is an
+   unknown that answers the same question the same way in both versions. The idea is from Microsoft's
+   [SymDiff](https://www.microsoft.com/en-us/research/project/symdiff-differential-program-verifier/).
+3. **All inputs at once.** For functions without open-ended loops, the solver Z3 proves that nothing changed for any input,
+   or finds the one input in a million (`prove.py`). What it finds is computed again before anyone hears of it.
+4. **Data flow.** Input from outside is followed through assignments, calls and files to queries, commands, paths and
+   pages (`flow.py`).
+5. **Callers** that no longer fit what a function takes (`check.py`).
+
+Every finding says how sure it is: **proven** (nothing was assumed), **likely** (something was) or **opinion** (a style rule
+or a model). Only a function that worked before and now fails, or a call that no longer fits, stops a change. Everything
+else is a question to you, because no program can know what you wanted.
+
+How good is it? The [scoreboard](https://ai-sdlc-agent-ai-sdlc.up.railway.app/#/scoreboard) has the numbers, including what it
+misses. Measure it yourself with `python -m bench.run`.
+
+### Inside Claude Code and Codex
+
+```bash
+sdlc connect claude     # or: sdlc connect codex
+```
+
+This adds a Stop hook to the project. When the agent says it is done, the changed functions are computed. If one is broken,
+the agent gets the input that breaks it and carries on, in the same conversation, while it still knows why it wrote the
+code. There is no second agent to ask and no round of review for these. `sdlc mcp` offers the same check to any agent
+that speaks MCP, with `context` and `impact` so that it reads the functions that matter and not whole files:
+
+```bash
+claude mcp add sdlc -- sdlc mcp
+```
+
+### In CI, and for your tests
+
+```bash
+sdlc check --base main --github                 # marks the lines in a pull request; exit code 1 when something is broken
+sdlc check --tests "pytest -q"                  # breaks the changed lines on purpose and says which mistakes your tests miss
+```
+
+### What your model reads
+
+A review by your own model gets the changed functions, the places that call them and the results above, not whole files.
+Functions that were proven unchanged are left out. In between "too little" and "everything" it can look up other
+functions itself, a few at a time. The page shows the size before you spend anything and what was used after.
+
+### Several repositories, and other hosts
+
+Paste up to five links to look at a system as one project. If one link is a pull request, you see what it breaks in the other
+repositories: an address that is gone, or a field that a client still reads. Pull requests of GitHub and Azure DevOps and
+merge requests of GitLab can be opened; connect private ones in **Settings**.
 
 ## It can write the code too
 
@@ -88,7 +156,8 @@ GitHub Actions files are read for what they set up.
 - **GitHub:** choose **Private repository** on the start page. It links to a GitHub token with the right permissions
   filled in; pick the repositories, paste the token, and they appear in the list. The agent clones with it and can open
   pull requests, and push later changes to the same one. The token is stored encrypted and never reaches the model.
-- **Anything else** (GitLab, Bitbucket, no Git at all): choose **Upload a folder** and drop the folder or a ZIP, up to 100 MB zipped.
+- **GitLab and Azure DevOps:** connect them in **Settings** with a token that can read code.
+- **Anything else** (Bitbucket, no Git at all): choose **Upload a folder** and drop the folder or a ZIP, up to 100 MB zipped.
   `.env` files, keys, `.git` and `node_modules` stay on your computer. Download the result, or a patch.
 - **Keep it on your machine:** run `sdlc` in the folder.
 

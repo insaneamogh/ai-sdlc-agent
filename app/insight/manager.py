@@ -16,7 +16,7 @@ from typing import Dict, List, Optional
 
 from app.accounts import Accounts
 from app.coding import uploads
-from app.coding.workspace import Workspace, WorkspaceError, parse_repo
+from app.coding.workspace import Workspace, WorkspaceError, parse_repo, token_for
 from app.config import PROJECT_ROOT, Settings
 from app.errors import ConflictError, NotFoundError, RateLimitedError, SDLCError
 from app.insight import ask, history, versions
@@ -25,7 +25,7 @@ from app.llm.client import LLMClient
 from app.utils.logger import logger
 
 LIMIT_SECONDS = 420
-CHANGES = {"change", "diff", "session", "example", "edits", "snippet"}  # these have a before and an after; for a snippet, nothing was before
+CHANGES = {"change", "diff", "session", "example", "edits", "snippet", "system_change"}  # these have a before and an after; for a snippet, nothing was before
 KEEP = 30  # analyses per person; older ones make room
 KEEP_CODE_DAYS = 30
 # Endings for code that is pasted without a name.
@@ -151,7 +151,7 @@ class InsightManager:
         past, told, before, found = None, None, None, {}
         if source["type"] in CHANGES:
             self._update(insight_id, step="Fetching the code before and after")
-            found = await versions.prepare(source, folder, settings, session)
+            found = await (versions.prepare_system(source, folder, settings, lambda text: self._update(insight_id, step=text)) if source["type"] == "system_change" else versions.prepare(source, folder, settings, session))
             before = {"root": str(folder / "before"), "paths": await asyncio.to_thread(_walk, folder / "before")}
             paths = await asyncio.to_thread(_walk, ws.repo)
             if found["title"] and source["type"] in ("change", "example", "edits") and " · " not in self._name(insight_id):
@@ -160,7 +160,7 @@ class InsightManager:
             await self._fetch(insight_id, folder, source, user, ws, settings)
             if source["type"] in ("git", "local"):
                 self._update(insight_id, step="Reading the history")
-                token = settings.github_token if source["type"] == "git" and parse_repo(source["url"])["host"] == "github.com" else ""
+                token = token_for(settings, parse_repo(source["url"])["host"]) if source["type"] == "git" else ""
                 told = await history.collect(folder / "history", source, token)
                 if told and told.get("past"):
                     old = Workspace(folder / "history" / "past")
@@ -183,12 +183,15 @@ class InsightManager:
     async def _fetch(self, insight_id: str, folder: Path, source: dict, user: dict, ws: Workspace, settings: Settings) -> None:
         repo = parse_repo(source["url"]) if source["type"] == "git" else None
         self._update(insight_id, step=f"Fetching {repo['slug']}" if repo else "Preparing the code")
-        if source["type"] == "demo":
+        if source["type"] == "system":
+            await versions.prepare_system(source, folder, settings, lambda text: self._update(insight_id, step=text))
+            await ws.create_around()
+        elif source["type"] == "demo":
             await asyncio.to_thread(shutil.copytree, PROJECT_ROOT / "data" / "tour_project", ws.repo)
             await ws.create_around()
         else:
             upload = uploads.find(user["id"], source["id"]) if source["type"] == "upload" else None
-            await ws.create(source, settings.github_token if repo and repo["host"] == "github.com" else "", upload)
+            await ws.create(source, token_for(settings, repo["host"]) if repo else "", upload)
 
     async def tell(self, insight_id: str, user: dict, level: str) -> None:
         """Let the connected model write the story. Everything else is already there, so a failure only leaves this out."""
@@ -319,4 +322,6 @@ def display_name(source: dict) -> Optional[str]:
         return parse_repo(source["url"])["slug"]
     if source["type"] == "local":
         return Path(source["path"]).name
+    if source["type"] in ("system", "system_change"):
+        return " + ".join(p["folder"] for p in source["parts"])[:200]
     return {"demo": "Notes, a sample project", "example": "Let people pin important notes", "diff": "A pasted diff", "edits": "Changes not committed yet", "change": source.get("name"), "session": source.get("name"), "snippet": source.get("file"), "upload": source.get("name")}.get(source["type"])

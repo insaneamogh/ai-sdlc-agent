@@ -23,7 +23,7 @@ from app.coding.sandbox import sandbox_mode, scratch_home
 from app.coding.store import Store, new_id, now_ms
 from app.coding.tools import Toolbox
 from app.coding.trace import Tracer
-from app.coding.workspace import Workspace, WorkspaceError, is_secret, parse_repo
+from app.coding.workspace import Workspace, WorkspaceError, is_secret, parse_repo, token_for
 from app.config import Settings
 from app.errors import ConflictError, NotFoundError, RateLimitedError, SDLCError
 from app.llm.mcp import Connectors
@@ -415,7 +415,7 @@ class SessionManager:
                 await live.emit("setup", text=f"Cloning {repo['slug']}" if repo else
                                 f"Working in {source['path']}" if source.get("in_place") else "Preparing the workspace")
                 upload = uploads.find(live.user_id, source["id"]) if source["type"] == "upload" else None
-                await ws.create(source, settings.github_token if repo and repo["host"] == "github.com" else "", upload,
+                await ws.create(source, token_for(settings, repo["host"]) if repo else "", upload,
                                 self.folder / "insights" / source["id"] / "repo" if source["type"] == "copy" else None)
                 if upload:
                     upload.unlink(missing_ok=True)

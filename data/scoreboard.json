@@ -1,0 +1,157 @@
+{
+ "known": [
+  {
+   "language": "Python",
+   "bugs": 164,
+   "caught": 163,
+   "proven": 145,
+   "wrong_proofs": 0,
+   "rewrites": 118,
+   "alarms": 1,
+   "proven_alarms": 0,
+   "missed": [
+    "Python/92"
+   ],
+   "seconds": 64.7
+  },
+  {
+   "language": "JavaScript",
+   "bugs": 164,
+   "caught": 160,
+   "proven": 133,
+   "wrong_proofs": 0,
+   "rewrites": 91,
+   "alarms": 0,
+   "proven_alarms": 0,
+   "missed": [
+    "JavaScript/107",
+    "JavaScript/136",
+    "JavaScript/160",
+    "JavaScript/87"
+   ],
+   "seconds": 100.7
+  },
+  {
+   "language": "Java",
+   "bugs": 164,
+   "caught": 155,
+   "proven": 150,
+   "wrong_proofs": 0,
+   "rewrites": 147,
+   "alarms": 0,
+   "proven_alarms": 0,
+   "missed": [
+    "Java/116",
+    "Java/124",
+    "Java/131",
+    "Java/144",
+    "Java/158",
+    "Java/69",
+    "Java/75",
+    "Java/92",
+    "Java/95"
+   ],
+   "seconds": 89.2
+  },
+  {
+   "language": "Go",
+   "bugs": 164,
+   "caught": 156,
+   "proven": 146,
+   "wrong_proofs": 0,
+   "rewrites": 150,
+   "alarms": 0,
+   "proven_alarms": 0,
+   "missed": [
+    "Go/124",
+    "Go/136",
+    "Go/137",
+    "Go/141",
+    "Go/19",
+    "Go/22",
+    "Go/92",
+    "Go/95"
+   ],
+   "seconds": 90.7
+  },
+  {
+   "language": "C++",
+   "bugs": 164,
+   "caught": 158,
+   "proven": 157,
+   "wrong_proofs": 0,
+   "rewrites": 150,
+   "alarms": 0,
+   "proven_alarms": 0,
+   "missed": [
+    "CPP/111",
+    "CPP/120",
+    "CPP/124",
+    "CPP/137",
+    "CPP/162",
+    "CPP/95"
+   ],
+   "seconds": 70.3
+  },
+  {
+   "language": "Rust",
+   "bugs": 164,
+   "caught": 154,
+   "proven": 148,
+   "wrong_proofs": 0,
+   "rewrites": 141,
+   "alarms": 1,
+   "proven_alarms": 0,
+   "missed": [
+    "Rust/111",
+    "Rust/124",
+    "Rust/131",
+    "Rust/140",
+    "Rust/144",
+    "Rust/18",
+    "Rust/33",
+    "Rust/78",
+    "Rust/92",
+    "Rust/99"
+   ],
+   "seconds": 76.1
+  }
+ ],
+ "measured": "2026-12-30",
+ "inputs_per_function": 240,
+ "real": {
+  "commits": 100,
+  "repos": [
+   "click",
+   "express",
+   "fd",
+   "gin",
+   "pino",
+   "requests"
+  ],
+  "functions": 617,
+  "unclear": 21,
+  "proven_same": 129,
+  "stopped": [],
+  "fixes": 56,
+  "fixes_noticed": 40,
+  "fixes_missed": [
+   "requests e511bc7277 Fix mutability issues with headers input types (#7431)",
+   "requests 27e0981962 Fix remaining typos (#7395)",
+   "gin 83c3daf634 fix(render): keep the DataFromReader headers map read-only (fixes #4899) (#4905)",
+   "gin 4886642619 fix(gin): root the trailing-slash redirect after X-Forwarded-Prefix is sanitized (#4923)",
+   "gin 9bc6427b1f fix(router): return 404 for directories with OnlyFilesFS values (#5030)",
+   "gin e8929ce165 fix(binding): report the real type in the plain binding error (#5023)",
+   "gin 6d7c947802 fix(binding): stop infinite recursion on self-referencing structs (#4916)",
+   "gin e27261eb9b fix(context): handle nil request body in ShouldBindBodyWith (#4841)",
+   "fd 14aa8d6e3f fix: preserve raw bytes with --path-separator on pipes",
+   "fd 3dcff9289d fix: write raw bytes for piped --format output on unix",
+   "fd e0a9ba5458 fix: Treat a single \"\" as maching all",
+   "pino ca5d0c868f fix(caller): fall back to prepareStackTrace when getCallSites yields no scriptName (#2589)",
+   "pino ad9e3f85e4 fix(multistream): guard stream.end() and support dedupe at level 0 (#2559)",
+   "pino b394c2c16a fix(multistream): fix clone add crash and missing end/remove methods (#2493)",
+   "pino e25dbbb659 fix: build the serializer and stringifier maps without Object.prototype (#2457)",
+   "pino 98d8fa4d95 fix(multistream): resolve string level labels in write() (#2474)"
+  ]
+ }
+}

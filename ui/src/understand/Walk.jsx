@@ -2,7 +2,8 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowLeft, ArrowRight, Check, CheckCircle2, ChevronDown, Lightbulb, Loader2, Map as MapIcon, Shuffle, AlertTriangle, XCircle } from 'lucide-react';
 import { Button, cx, useToast } from '../coding/ui';
 import api from './api';
-import { base, Dot, Place, Severity } from './parts';
+import Behaviour, { isDifferent } from './Behaviour';
+import { base, Dot, Level, Place, Severity } from './parts';
 import Words from './Words';
 
 const store = (id) => `walked-${id}`;
@@ -11,7 +12,7 @@ const NEWS = { address: 'New web address', gone: 'Web address removed', data: 'N
 /** A change, told one part at a time, in the order in which the parts build on each other. */
 export default function Walk({ id, data, record, onOpen, onMap, user, level, onStory }) {
   const { change, story, findings } = data;
-  const stops = useMemo(() => [{ key: 'idea', title: 'The idea' }, ...change.steps.map((s) => ({ key: s.file, title: base(s.file), step: s })), { key: 'before', title: 'Before you accept it' }, ...(change.questions.length || story?.questions.length ? [{ key: 'quiz', title: 'Did it stick?' }] : [])], [change, story]);
+  const stops = useMemo(() => [{ key: 'idea', title: 'The idea' }, ...(change.checks?.totals.changed ? [{ key: 'differently', title: 'What it does differently' }] : []), ...change.steps.map((s) => ({ key: s.file, title: base(s.file), step: s })), { key: 'before', title: 'Before you accept it' }, ...(change.questions.length || story?.questions.length ? [{ key: 'quiz', title: 'Did it stick?' }] : [])], [change, story]);
   const [at, setAt] = useState(0);
   const [done, setDone] = useState(() => { try { return new Set(JSON.parse(localStorage.getItem(store(id))) || []); } catch { return new Set(); } });
   const top = useRef(null);
@@ -42,7 +43,8 @@ export default function Walk({ id, data, record, onOpen, onMap, user, level, onS
 
       <article key={stop.key} className="arrive min-w-0 max-w-3xl pb-10">
         {stop.key === 'idea' && <Idea {...{ data, record, story, user, id, level, onStory, onOpen, onMap }} />}
-        {stop.step && <Part step={stop.step} told={told[stop.step.file]} findings={fresh.filter((f) => stop.step.findings.includes(f.id))} onOpen={onOpen} />}
+        {stop.key === 'differently' && <Behaviour checks={change.checks} onOpen={onOpen} />}
+        {stop.step && <Part checks={change.checks} step={stop.step} told={told[stop.step.file]} findings={fresh.filter((f) => stop.step.findings.includes(f.id))} onOpen={onOpen} />}
         {stop.key === 'before' && <Before {...{ change, story, fresh, onOpen }} />}
         {stop.key === 'quiz' && <Quiz questions={change.questions} open={story?.questions || []} onOpen={onOpen} />}
         <div className="mt-10 flex items-center justify-between gap-3 border-t border-line pt-5">
@@ -105,7 +107,8 @@ function grouped(parts) {
 
 const STATE = { added: ['New', 'text-good'], changed: ['Changed', 'text-warn'], removed: ['Removed', 'text-bad'] };
 
-function Part({ step, told, findings, onOpen }) {
+function Part({ step, told, findings, checks, onOpen }) {
+  const inside = (checks?.functions || []).filter((f) => f.file === step.file && isDifferent(f)).slice(0, 4);
   const outside = step.reaches.filter((r) => !r.changed);
   return (
     <>
@@ -121,6 +124,7 @@ function Part({ step, told, findings, onOpen }) {
               <li key={p.name + p.status}><p className="flex flex-wrap items-baseline gap-x-2.5"><span className={cx('text-xs font-medium', color)}>{word}</span><span className="min-w-0 break-words font-mono text-[15px] font-medium">{p.name}</span></p>
                 <p className="mt-0.5 leading-relaxed text-soft">{p.about && <><Words>{p.about}</Words> </>}<Words>{p.said.join(' ')}</Words>{p.users.length > 0 && p.status !== 'removed' && <> Used by <Words>{p.users.slice(0, 3).map((u) => `\`${u}\``).join(', ')}</Words>.</>}</p></li>); })}
           </ul></>)}
+      {inside.length > 0 && <><Label>What that means for an input</Label><ul className="space-y-2.5 text-sm leading-relaxed">{inside.map((f) => <li key={f.name}><code className="text-ink">{f.name}</code> <Level value={f.level} /><p className="break-words text-soft">{f.given || f.assumed.length ? `With ${[f.given, ...f.assumed.slice(0, 2)].filter(Boolean).join(', ')}: before, it ${f.before}. Now it ${f.after}.` : `Before, it ${f.before}. Now it ${f.after}.`}</p></li>)}</ul></>}
       <Label>The lines</Label>
       <Diff step={step} findings={findings} />
       {step.left_behind.map((b) => <p key={b.file + b.name} className="mt-4 flex gap-2.5 rounded-lg border border-bad/40 bg-bad/10 p-3.5 text-sm"><AlertTriangle size={16} className="mt-0.5 shrink-0 text-bad" aria-hidden /><span><Words>{`\`${b.name}\` is gone, but it is still used here: `}</Words><Place file={b.file} line={b.line} onOpen={onOpen} className="align-bottom" /></span></p>)}
@@ -194,7 +198,7 @@ function Before({ change, story, fresh, onOpen }) {
       <p className="mt-2 text-soft">{nothing ? 'Nothing stood out. That means no known mistake was found, not that there is none.' : 'What is still open, and why it matters.'}</p>
       <ul className="mt-6 space-y-6">
         {gone.map((b) => <li key={b.file + b.name}><p className="flex items-center gap-3 font-medium">Something removed is still used<Severity value="high" /></p><p className="mt-1 text-soft"><Words>{`\`${b.name}\` no longer exists. `}</Words><Place file={b.file} line={b.line} onOpen={onOpen} className="align-bottom" /> would fail.</p></li>)}
-        {fresh.map((f) => <li key={f.id}><p className="flex flex-wrap items-center gap-x-3 font-medium">{f.title}<Severity value={f.severity} /></p><Place file={f.file} line={f.line} onOpen={onOpen} /><p className="mt-1.5 leading-relaxed text-soft">{f.why}</p><p className="mt-1.5 leading-relaxed"><Words>{f.instead}</Words></p></li>)}
+        {fresh.map((f) => <li key={f.id}><p className="flex flex-wrap items-center gap-x-3 font-medium">{f.title}<Severity value={f.severity} /><Level value={f.level} /></p><Place file={f.file} line={f.line} onOpen={onOpen} />{f.note && <p className="mt-1.5 break-words leading-relaxed"><Words>{f.note}</Words></p>}<p className="mt-1.5 leading-relaxed text-soft">{f.why}</p><p className="mt-1.5 leading-relaxed"><Words>{f.instead}</Words></p></li>)}
         {change.untested && <li><p className="font-medium">No test covers this change</p><p className="mt-1 text-soft">Nobody would notice if it breaks. Ask for a test that fails without the change and passes with it.</p></li>}
         {story?.watch.map((w) => <li key={w}><p className="leading-relaxed"><Words>{w}</Words></p><p className="text-xs text-faint">from your model</p></li>)}
       </ul>

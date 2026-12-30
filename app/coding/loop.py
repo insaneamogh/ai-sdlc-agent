@@ -8,9 +8,12 @@ from collections import Counter
 from dataclasses import dataclass, field
 from typing import Any, Awaitable, Callable, Dict, List, Optional
 
+from app.codegraph.parser import language_of
 from app.coding.tools import READ_ONLY, Toolbox, ToolError, ToolResult
 from app.coding.trace import Tracer
 from app.coding.model import LLMClient, LLMError, Reply
+from app.proof import check
+from app.services.repo_context import is_test
 
 Emit = Callable[..., Awaitable[None]]
 
@@ -97,6 +100,7 @@ class Agent:
     _pending_chars: int = 0
     _turn_tree: str = ""    # the code as it was when this request began
     _warned_tests: bool = False
+    _warned_behaviour: bool = False
     _turn_checks: int = 0   # and how many checks had run by then
 
     def __post_init__(self):
@@ -171,6 +175,7 @@ class Agent:
         self.preface = ""
         self._turn_tree = await self.tools.ws.tree() if self.mode == "build" else ""
         self._turn_checks, self._warned_tests = len(self.tools.checks), False
+        self._warned_behaviour = False
         repeats: Counter = Counter()
         failures = bounces = truncated = talk = 0
         nudged = False
@@ -392,6 +397,11 @@ class Agent:
                 return None, (f"The last check failed: {failed[0]['command']}\nFix the cause and run it again. " if failed else
                               "No test or build has passed on the code as it is now.\nRun the relevant one. ") + \
                     "If that is truly impossible here, call finish again with unverified_reason."
+            broken = await self._broken()
+            if broken and not self._warned_behaviour:
+                self._warned_behaviour = True
+                span.output = broken
+                return None, f"Both versions of the changed functions were computed on the same inputs.\n{broken}\nFix what is broken. Leave a difference that the task asks for, then finish again."
             weakened = await self._weakened_tests()
             if weakened and not self._warned_tests:
                 self._warned_tests = True
@@ -406,6 +416,23 @@ class Agent:
             reason = f"{len(real)} new errors remain" if real else excuse or ("No check passed on the final code" if can_run else "Commands are turned off on this server")
             span.output, span.status = reason, "error"
             return Outcome("unverified", summary, reason=reason, caution=caution), None
+
+    async def _broken(self) -> str:
+        """What the change certainly breaks, computed without running the project. Empty when there is nothing to say."""
+        tree = await self.tools.ws.tree()
+        names = (await self.tools.ws.git("diff", "--no-ext-diff", "--no-renames", "--ignore-submodules", "--name-only", "-z", self._turn_tree, tree)).split("\0")
+        paths = [n for n in names if n and language_of(n)][:200]
+        show = lambda at, name: self.tools.ws.git("show", f"{at}:{name}", check=False)  # noqa: E731
+        had = set((await self.tools.ws.git("ls-tree", "-r", "-z", "--name-only", self._turn_tree)).split("\0"))
+        has = set((await self.tools.ws.git("ls-tree", "-r", "-z", "--name-only", tree)).split("\0"))
+        old = {n: await show(self._turn_tree, n) for n in paths if n in had}
+        new = {n: await show(tree, n) for n in paths if n in has}
+        repo = self.tools.graph.now.repo
+        try:
+            found = await asyncio.to_thread(check.check, old, new, lambda: ((p, repo.read(p) or "") for p in repo.paths), 25, is_test)
+        except (RecursionError, ValueError, TypeError, KeyError, AttributeError, IndexError):  # a gap in the checks must not cost anyone their work
+            return ""
+        return check.report(found, 6) if found["totals"]["blocking"] else ""
 
     async def _weakened_tests(self) -> List[str]:
         """Expectations that this request removed from test files, or tests it switched off. Moved lines do not count."""

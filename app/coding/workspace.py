@@ -12,7 +12,7 @@ import shutil
 import subprocess
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
-from urllib.parse import urlsplit
+from urllib.parse import quote, unquote, urlsplit
 
 from app.config import PROJECT_ROOT, get_settings
 from app.errors import SDLCError
@@ -37,6 +37,14 @@ def is_secret(name: str) -> bool:
     return bool(_SECRET_FILE.match(name)) and name not in (".env.example", ".env.sample", ".env.template")
 
 
+def token_for(settings, host: str) -> str:
+    """The person's own access to this host, if they connected it."""
+    return settings.github_token if host == "github.com" else settings.git_tokens.get(host, "")
+
+
+_AZURE = re.compile(r"^/(?P<org>[^/]+)/(?P<project>[^/]+)/_git/(?P<repo>[^/]+)")
+
+
 def parse_repo(url: str) -> Dict[str, str]:
     """Accept https://host/owner/name, git@host:owner/name and owner/name. Returns host, slug and clone URL."""
     url = url.strip().rstrip("/")
@@ -50,6 +58,12 @@ def parse_repo(url: str) -> Dict[str, str]:
         if parts.scheme != "https" or not parts.hostname or parts.username or parts.password:
             raise WorkspaceError("Enter a repository as https://github.com/owner/name or owner/name")
         host = parts.hostname
+        azure = _AZURE.match(unquote(parts.path)) if host == "dev.azure.com" else None
+        if azure:
+            slug = f"{azure['org']}/{azure['project']}/{azure['repo']}"
+            if not all(re.fullmatch(r"[\w. -]+", p) and p.strip(".") for p in slug.split("/")) or "dev.azure.com" not in get_settings().git_allowed_hosts:
+                raise WorkspaceError("That does not look like a repository address")
+            return {"host": host, "slug": slug, "url": f"https://{host}/{quote(azure['org'])}/{quote(azure['project'])}/_git/{quote(azure['repo'])}"}
         slug = re.split(r"/(?:-/)?(?:tree|blob|pull|issues|merge_requests)/", parts.path)[0].strip("/")
     slug = slug.removesuffix(".git")
     allowed = {h.strip().lower() for h in get_settings().git_allowed_hosts.split(",") if h.strip()}
@@ -101,7 +115,8 @@ class Workspace:
                "GIT_AUTHOR_NAME": "SDLC Agent", "GIT_AUTHOR_EMAIL": "agent@localhost",
                "GIT_COMMITTER_NAME": "SDLC Agent", "GIT_COMMITTER_EMAIL": "agent@localhost"}
         if token:  # through the environment, so it never shows in a process list or in .git/config
-            basic = base64.b64encode(f"x-access-token:{token}".encode()).decode()
+            user = {"gitlab.com": "oauth2", "dev.azure.com": "", "bitbucket.org": "x-token-auth"}.get(host, "x-access-token")
+            basic = base64.b64encode(f"{user}:{token}".encode()).decode()
             env |= {"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": f"http.https://{host}/.extraheader",
                     "GIT_CONFIG_VALUE_0": f"Authorization: Basic {basic}"}
         base = ["git", "-c", "core.hooksPath=/dev/null", "-c", "core.quotePath=false", "-c", "core.fsmonitor=false"]
@@ -323,7 +338,7 @@ def _explain(err: str, host: str = "", signed_in: bool = False) -> str:
         return "Someone else pushed to that branch, so nothing was sent. Download the patch and apply it there."
     if re.search(r"could not read Username|Authentication failed|Repository not found|not found|403", err):
         if host and host != "github.com":
-            return f"The repository was not found on {host}, or it is private. For private code there, upload the folder instead."
+            return f"The repository was not found on {host}, or it is private. For private code, connect {host} in Settings, or upload the folder."
         return ("Your GitHub token has no access to this repository. Add the repository to the token, or connect another one."
                 if signed_in else "The repository was not found or is private. Check the address, or connect GitHub.")
     return "git: " + (err.strip().splitlines() or ["failed"])[-1][:300]

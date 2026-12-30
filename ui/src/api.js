@@ -40,6 +40,7 @@ export const getMe = () => request('/me');
 export const connectProvider = (provider, body) => put(`/providers/${id(provider)}`, body);
 export const setDefaultProvider = (provider) => put('/me/default-provider', { provider });
 export const connectGitHub = (token) => put('/connections/github', { token });
+export const connectHost = (host, body) => put(`/connections/git:${host}`, body);
 export const connectJira = (body) => put('/connections/jira', body);
 export const connectClickUp = (token) => put('/connections/clickup', { token });
 export const connectMcp = (body) => put('/mcp', body);

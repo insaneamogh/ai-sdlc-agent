@@ -1,8 +1,8 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { Check, ClipboardCopy, Download, Hammer, FileSearch } from 'lucide-react';
 import { Button, cx, ErrorNote, useToast } from '../coding/ui';
 import api from './api';
-import { Code, Place, Severity } from './parts';
+import { Code, Level, Place, Severity } from './parts';
 
 const KINDS = { all: 'All', bug: 'Bugs', risk: 'Risks', slop: 'Slop' };
 
@@ -23,6 +23,9 @@ export default function Findings({ id, data, onOpen, onChange, user, whole }) {
   const [busy, setBusy] = useState('');
   const [error, setError] = useState('');
   const [summary, setSummary] = useState(null);
+  const [depth, setDepth] = useState('balanced');
+  const [reading, setReading] = useState(null);
+  useEffect(() => { if (data.change) api.reading(id).then(setReading).catch(() => {}); }, [id, data.change]);
   const toast = useToast();
   const connected = Object.keys(user.providers).length > 0;
   const counts = useMemo(() => findings.reduce((c, f) => ({ ...c, [f.kind]: (c[f.kind] || 0) + 1, all: c.all + 1 }), { all: 0 }), [findings]);
@@ -37,7 +40,7 @@ export default function Findings({ id, data, onOpen, onChange, user, whole }) {
   };
   const list = () => api.fixes(id, findings.filter((f) => chosen.has(f.id)).map((f) => f.id));
   const deeper = () => act('review', async () => {
-    const found = await api.review(id);
+    const found = await api.review(id, depth);
     setSummary(found);
     setChosen((s) => new Set([...s, ...found.findings.filter((f) => f.by !== 'rules').map((f) => f.id)]));
     onChange(found.findings);
@@ -59,9 +62,15 @@ export default function Findings({ id, data, onOpen, onChange, user, whole }) {
             <Button kind="primary" icon={Hammer} busy={busy === 'fix'} disabled={!chosen.size || !!busy || !connected} title={connected ? undefined : 'Connect a model in Settings first'}
               onClick={() => act('fix', async () => { window.location.hash = `/sessions/${(await api.fix(id, findings.filter((f) => chosen.has(f.id)).map((f) => f.id))).id}`; })}>Fix them here</Button>
           </div>)}
+        {connected && reading?.whole > 0 && (
+          <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-2 border-t border-line pt-3 text-sm text-soft">
+            <label className="flex items-center gap-2">How much your model reads
+              <select value={depth} onChange={(e) => setDepth(e.target.value)} className="rounded-lg border border-line bg-sunk px-2 py-1 text-ink"><option value="lean">Only what changed</option><option value="balanced">What changed, and it may look things up</option><option value="full">Whole files</option></select></label>
+            <span>{depth === 'full' ? `About ${reading.whole.toLocaleString()} tokens to start with` : `About ${reading.lean.toLocaleString()} tokens to start with, instead of ${reading.whole.toLocaleString()} for the whole files`}{reading.settled > 0 && depth !== 'full' && `. ${reading.settled} proven unchanged, left out`}</span>
+          </div>)}
         {error && <div className="mt-3"><ErrorNote>{error}</ErrorNote></div>}
       </div>
-      {summary && <div className="panel arrive border-brand/50 p-4 text-sm"><p className="leading-relaxed">{summary.summary}</p><p className="mt-2 text-xs text-faint">{summary.model} read {summary.files.length} {summary.files.length === 1 ? 'file' : 'files'}. Its findings are marked with its name.</p></div>}
+      {summary && <div className="panel arrive border-brand/50 p-4 text-sm"><p className="leading-relaxed">{summary.summary}</p><p className="mt-2 text-xs text-faint">{summary.model} read {summary.files.length} {summary.files.length === 1 ? 'file' : 'files'}. Its findings are marked with its name.{summary.reading && ` It used ${summary.reading.used.toLocaleString()} tokens of yours${summary.reading.looked.length ? ` and looked up ${summary.reading.looked.slice(0, 5).join(', ')}` : ''}. The whole files alone would have been about ${summary.reading.whole.toLocaleString()}.`}</p></div>}
       {!findings.length && (
         <div className="panel p-8 text-center"><Check className="mx-auto text-good" aria-hidden /><p className="mt-2 font-medium">The rules found nothing</p>
           <p className="mx-auto mt-1 max-w-md text-sm text-soft">They know common mistakes and habits, not whether the code does the right thing.{connected ? ' A deeper review with your model reads the logic too.' : ''}</p></div>)}
@@ -73,9 +82,10 @@ export default function Findings({ id, data, onOpen, onChange, user, whole }) {
             <div className="flex items-start gap-3">
               <input type="checkbox" aria-label={`Choose ${f.title} in ${f.file}`} checked={chosen.has(f.id)} onChange={(e) => flip([f.id], e.target.checked)} className="mt-1 h-4 w-4 shrink-0 accent-orange-600" />
               <div className="min-w-0 flex-1">
-                <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1"><h3 className="font-medium">{f.title}</h3><Severity value={f.severity} />{f.by !== 'rules' && <span className="text-xs text-faint">found by {f.by}</span>}</div>
+                <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1"><h3 className="font-medium">{f.title}</h3><Severity value={f.severity} /><Level value={f.level} />{f.by !== 'rules' && <span className="text-xs text-faint">found by {f.by}</span>}</div>
                 <div className="mt-0.5 flex flex-wrap gap-x-3 text-xs text-faint"><Place file={f.file} line={f.line} onOpen={onOpen} />{f.where && f.where !== f.file && <span>in {f.where}</span>}</div>
-                {f.note && <p className="mt-2 break-words text-sm">{f.note}</p>}
+                {f.path ? <ol className="mt-3 space-y-1 border-l-2 border-zinc-700 pl-4 text-sm">{f.path.map((s, i) => <li key={i} className="break-words">{i ? 'then it ' : ''}{s.what.replace(/`/g, '')} <Place file={s.file} line={s.line} onOpen={onOpen} className="align-bottom" /></li>)}</ol>
+                  : f.note && <p className="mt-2 break-words text-sm">{f.note}</p>}
                 <Code text={f.code.lines.join('\n')} path={f.file} start={f.code.start} marks={[f]} className="mt-3" />
                 <dl className="mt-3 grid gap-x-6 gap-y-2 text-sm sm:grid-cols-2">
                   <div><dt className="text-xs text-faint">Why it matters</dt><dd className="mt-0.5 leading-relaxed text-soft">{f.why}</dd></div>

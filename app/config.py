@@ -48,6 +48,8 @@ class Settings(BaseSettings):
     clickup_api_url: str = "https://api.clickup.com/api/v2"
     github_token: str = ""
     github_api_url: str = "https://api.github.com"
+    # Set per user from what they connected: host -> token, for GitLab, Azure DevOps and Bitbucket.
+    git_tokens: dict = Field({}, validation_alias="_git_tokens")
 
     # Running tests executes model-written code. auto: only in a sandbox. true: on this
     # machine when there is no sandbox (owner only). false: never.
@@ -64,7 +66,7 @@ class Settings(BaseSettings):
     # Coding sessions (the terminal app and "Code" in the browser)
     # Folders the owner may open from the browser, comma-separated. `sdlc web` sets this.
     workspace_allowed_roots: str = ""
-    git_allowed_hosts: str = "github.com,gitlab.com,bitbucket.org"
+    git_allowed_hosts: str = "github.com,gitlab.com,bitbucket.org,dev.azure.com"
     # off, ask (each command that needs the network is asked for) or on. Empty: ask for the owner, off for others.
     sandbox_network: str = Field("", pattern="^(|off|ask|on)$")
     command_timeout_seconds: int = 180
