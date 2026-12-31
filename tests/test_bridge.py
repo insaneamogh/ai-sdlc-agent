@@ -362,3 +362,10 @@ def test_the_page_at_home(home, shop, fake):
     assert home.put("/api/v1/my-agents/thinker", json={"agent": "codex"}).status_code == 400
     assert home.put("/api/v1/my-agents/thinker", json={"agent": "claude"}).status_code == 200 and home.get("/api/v1/me").json()["agent"] == "claude"
     assert home.put("/api/v1/my-agents/thinker", json={"agent": ""}).status_code == 200 and home.get("/api/v1/me").json()["agent"] == ""
+
+
+def test_context_hides_keys(shop):
+    key = "ghp_" + "x" * 36
+    (shop / "shop.py").write_text(f'def price():\n    return "{key}"\n')
+    answer = server.call(shop, "context", {"question": "price"})
+    assert key not in answer and "[REDACTED SECRET]" in answer

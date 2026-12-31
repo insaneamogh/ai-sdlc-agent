@@ -38,10 +38,17 @@ class Tracer:
             text = text[:MAX_TEXT // 3] + f"\n[{len(text) - MAX_TEXT} characters not stored]\n" + text[-MAX_TEXT * 2 // 3:]
         return self.clean(text)
 
+    def _attrs(self, value: Any) -> Any:
+        if isinstance(value, dict):
+            return {self.clean(k): self._attrs(v) for k, v in value.items()}
+        if isinstance(value, (list, tuple)):
+            return [self._attrs(v) for v in value]
+        return self.clean(value) if isinstance(value, str) else value
+
     @asynccontextmanager
     async def span(self, kind: str, name: str, input: Any = None, **attrs):
-        s = Span(secrets.token_hex(8), kind, name[:200])
-        s.attrs.update(attrs)
+        s = Span(secrets.token_hex(8), kind, self.clean(name)[:200])
+        s.attrs.update(self._attrs(attrs))
         parent, start = _parent.get(), now_ms()
         self.store.open_span(self.session_id, {"id": s.id, "parent_id": parent, "kind": kind, "name": s.name, "start_ms": start,
                                                "attrs": s.attrs, "input": self._text(input)})
@@ -58,6 +65,7 @@ class Tracer:
         finally:
             _parent.reset(token)
             end = now_ms()
+            s.attrs = self._attrs(s.attrs)
             self.store.close_span(s.id, s.status, end, s.attrs, self._text(s.output))
             self._done.append({"id": s.id, "parent": parent, "kind": kind, "name": s.name, "status": s.status,
                                "start": start, "end": end, "attrs": dict(s.attrs)})

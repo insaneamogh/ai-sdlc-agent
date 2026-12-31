@@ -27,6 +27,7 @@ from app.coding.workspace import Workspace, WorkspaceError, is_secret, parse_rep
 from app.config import Settings
 from app.errors import ConflictError, NotFoundError, RateLimitedError, SDLCError
 from app.llm.mcp import Connectors
+from app.llm.providers import Connection
 from app.llm.redact import redact
 from app.utils.logger import logger
 
@@ -65,6 +66,7 @@ class Live:
         self.approvals: Dict[str, Tuple[asyncio.Future, str]] = {}  # id -> (answer, kind)
         self.always: Set[str] = set()  # kinds of action the user has allowed for the rest of the session
         self.task: Optional[asyncio.Task] = None
+        self.steering = False
         self.agent: Optional[Agent] = None
         self.settings: Optional[Settings] = None
         self.graph: Optional[LiveGraph] = None
@@ -156,8 +158,13 @@ class SessionManager:
         folders = list(base.iterdir()) if base.is_dir() else []  # before asking which are known, as a new one is known first
         known, limit = self.store.ids(), time.time() - self.settings.workspace_retention_days * 86_400
         for d in folders:
-            if d.name not in known or (d.stat().st_mtime < limit and not self.busy(d.name)):
-                shutil.rmtree(d, ignore_errors=True)
+            if d.name in known:
+                if self.busy(d.name) or d.stat().st_mtime >= limit:
+                    continue
+                row = self.store.get(d.name)
+                if row and (alive_elsewhere(row) or (row["finished_at"] or row["created_at"]) >= limit * 1000):
+                    continue
+            shutil.rmtree(d, ignore_errors=True)
 
     async def shutdown(self) -> None:
         for live in list(self._live.values()):
@@ -238,6 +245,22 @@ class SessionManager:
         self.store.update(session["id"], options=merged)
         return {**session, "options": merged}
 
+    def _client(self, live: Live, connection: Connection) -> LLMClient:
+        client = LLMClient(connection)
+        if connection.provider != "server":
+            def validate() -> None:
+                try:
+                    current = self.accounts.connection(self.accounts.user(live.user_id), connection.provider, connection.model)
+                except SDLCError as e:
+                    raise LLMError("auth", str(e)) from e
+                if current != connection:
+                    raise LLMError("auth", "The model key changed. Send your message again.")
+
+            client.validate = validate
+            if connection.api_key:
+                live.secrets.append(connection.api_key)
+        return client
+
     async def use_model(self, session: dict, provider: Optional[str], model: Optional[str]) -> None:
         live = self._of(session)
         if live.busy or alive_elsewhere(session):
@@ -245,7 +268,7 @@ class SessionManager:
         connection = self.accounts.connection(self.accounts.user(session["user_id"]), provider or session["provider"], model)
         self.store.update(session["id"], provider=connection.provider, model=connection.model)
         if live.agent:
-            await live.agent.switch_model(LLMClient(connection))
+            await live.agent.switch_model(self._client(live, connection))
 
     async def message(self, session: dict, text: str, mode: Optional[str] = None) -> str:
         """Steer a working session, or carry on with a finished one."""
@@ -254,8 +277,8 @@ class SessionManager:
         live = self._of(session)
         if live.busy and mode and mode != session["options"].get("mode", "build"):
             raise ConflictError("Stop the session before switching between planning and building")
-        if live.busy and not live.agent:
-            raise ConflictError("The session is still being set up. Try again in a moment.")
+        if live.busy and not live.steering:
+            raise ConflictError("The agent is starting or finishing. Try again in a moment.")
         if not live.busy:
             self._check(session["user_id"], session["source"], session["id"])
             self.configure(session, pid=os.getpid(), **({"mode": mode} if mode else {}))
@@ -282,8 +305,12 @@ class SessionManager:
             raise ConflictError("This session is running in a terminal. Stop it there.")
         if not live or not live.busy:
             return False
-        live.task.cancel()
-        await asyncio.gather(live.task, return_exceptions=True)
+        task = live.task
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+        # Cancellation can precede the first instruction of _drive.
+        if live.task is task and self.get(session_id)["status"] in ACTIVE:
+            await live.set_status("cancelled", finished_at=now_ms())
         return True
 
     async def undo(self, session: dict) -> dict:
@@ -298,8 +325,9 @@ class SessionManager:
         restored, kept = await ws.undo(turn["before"], turn["after"])
         _write_turns(ws, turns)
         # The verdict was about code that is no longer there.
+        reason = f"Left {len(kept)} changed paths alone" if kept else "The last changes were undone"
         result = {**(session["result"] or {}), "files": await ws.changes(), "outcome": "undone", "evidence": None, "caution": "",
-                  "reason": "The last changes were undone", **await _pull_request(ws, session["result"] or {})}
+                  "reason": reason, **await _pull_request(ws, session["result"] or {})}
         self.store.update(session["id"], result=result, diff=live.clean(await ws.diff()))
         if live.agent and restored:
             live.agent.preface += (f"[The user undid your changes to {', '.join(restored)}, so those files are back to how they were before "
@@ -361,10 +389,19 @@ class SessionManager:
                 if live.agent is None:
                     text = await self._prepare(live, row, ws, tracer, text)
                 else:
+                    if row["provider"] not in ("demo", "server"):
+                        connection = self.accounts.connection(self.accounts.user(live.user_id), row["provider"], row["model"])
+                        if live.agent.llm.connection != connection:
+                            await live.agent.llm.close()
+                            live.agent.llm = self._client(live, connection)
                     live.agent.tracer = tracer
                     live.agent.switch_mode(row["options"].get("mode", "build"))
                 before = await ws.tree()
-                outcome = await live.agent.run(text)
+                live.steering = True
+                try:
+                    outcome = await live.agent.run(text)
+                finally:
+                    live.steering = False
                 span.output = f"{outcome.status}: {outcome.summary}"
                 span.attrs["outcome"] = outcome.status
                 final["result"] = await self._result(live, ws, outcome, row)
@@ -377,6 +414,7 @@ class SessionManager:
             logger.exception(f"Session {live.id} failed")
             final["error"] = f"Something went wrong in the agent ({type(e).__name__}). The trace shows where."
         if live.agent:
+            final["pending"] = live.clean(live.agent.inbox)
             t = live.agent.totals
             final |= {"steps": t.steps, "input_tokens": t.input, "cached_tokens": t.cached, "output_tokens": t.output}
         try:
@@ -402,10 +440,10 @@ class SessionManager:
         settings = live.settings = self.accounts.settings_for(user)
         demo = source["type"] == "demo"
         connection = None if demo else self.accounts.connection(user, row["provider"], row["model"])
-        live.secrets = [s for s in (connection.api_key if connection else "", settings.openai_api_key, settings.anthropic_api_key, settings.github_token,
+        live.secrets = [s for s in (settings.openai_api_key, settings.anthropic_api_key, settings.github_token,
                                     settings.jira_api_token, settings.clickup_token, *(m["token"] for m in settings.mcp_servers)) if s]
         repo = parse_repo(source["url"]) if source["type"] == "git" else None
-        llm = DemoClient() if demo else LLMClient(connection)
+        llm = DemoClient() if demo else self._client(live, connection)
         if not ws.exists:
             if ws.dir.exists():
                 ws.remove()
@@ -440,6 +478,7 @@ class SessionManager:
         tools = Toolbox(ws, live.graph, live.lsp, home, mode, settings, live.approve, on_plan, max(4_000, min(24_000, int(llm.context * 0.35))),
                         lambda t: redact(without(t, hidden)), live.connectors)
         live.agent = Agent(llm, tools, tracer, live.emit, Limits(settings.max_session_steps, settings.max_run_tokens), mode)
+        live.agent.inbox.extend(row.get("pending", []))
         live.agent.totals = Totals(row["steps"], row["input_tokens"], row["cached_tokens"], row["output_tokens"])
         parts = []
         if row["steps"]:  # continuing after a restart: the conversation is gone but the work is not
@@ -452,7 +491,7 @@ class SessionManager:
         parts.append(_conventions(ws.repo, files, min(12_000, int(llm.context * 0.3))))
         if "run_command" not in tools.by_name and mode != "plan":
             parts.append("Commands cannot be run in this environment, so check your work by reading it.")
-        return "\n\n".join([f"Task:\n{text}", *filter(None, parts)])
+        return f"Task:\n{text}\n\n" + tools.hide("\n\n".join(filter(None, parts)))
 
     async def _result(self, live: Live, ws: Workspace, outcome: Outcome, row: dict) -> dict:
         before = row["result"] or {}

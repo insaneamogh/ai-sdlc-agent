@@ -141,3 +141,112 @@ def test_container_command_lines(tmp_path):
 ])  # fmt: skip
 def test_only_a_command_that_runs_the_check_counts(command, ok):
     assert is_check(command) is ok
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("extra", ["mine", ".env", None])
+async def test_undo_file_replaced_by_directory(tmp_path, extra):
+    ws = Workspace(tmp_path / "run")
+    await ws.create({"type": "empty"})
+    thing = ws.repo / "thing"
+    thing.write_text("old")
+    before = await ws.tree()
+    thing.unlink()
+    thing.mkdir()
+    (thing / "file").write_text("agent")
+    (ws.repo / "other").write_text("agent")
+    after = await ws.tree()
+    if extra:
+        (thing / extra).write_text("mine")
+    restored, kept = await ws.undo(before, after)
+    assert "other" in restored and not (ws.repo / "other").exists()
+    if extra:
+        assert kept == ["thing", "thing/file"]
+        assert (thing / extra).read_text() == "mine" and (thing / "file").exists()
+    else:
+        assert not kept and thing.read_text() == "old"
+
+
+def test_cleanup_respects_terminal_and_recent_work(client):
+    import os
+    import time
+    from app.main import app
+
+    manager = app.state.sessions
+
+    def workspace(pid, finished=None):
+        run = manager.store.create("user", options={"pid": pid}, created_at=1, finished_at=finished,
+                                   status="completed" if finished else "running")
+        folder = manager.workspace(run).dir
+        folder.mkdir(parents=True)
+        os.utime(folder, (1, 1))
+        return folder
+
+    active = workspace(os.getppid())
+    abandoned = workspace(None)
+    recent = workspace(None, int(time.time() * 1000))
+    manager.clear_old()
+    assert active.exists() and recent.exists() and not abandoned.exists()
+
+
+@pytest.mark.parametrize("policy", ["", "off", "ask", "on"])
+def test_only_owner_can_use_network(policy):
+    settings = Settings(_env_file=None, sandbox_network=policy)
+    assert sandbox.network_policy(settings) == (policy or "ask")
+    assert sandbox.network_policy(settings.model_copy(update={"is_owner": False})) == "off"
+
+
+@pytest.mark.asyncio
+async def test_verification_needs_a_real_check(tmp_path, monkeypatch):
+    from unittest.mock import Mock
+    from app.coding.graph import LiveGraph
+    from app.coding.loop import Agent, Limits
+    from app.coding.store import Store
+    from app.coding.tools import Toolbox
+    from app.coding.trace import Tracer
+
+    async def allow(*args, **kwargs):
+        return True
+
+    async def shell(*args, **kwargs):
+        return 0, output, False
+
+    monkeypatch.setattr("app.coding.tools.run_shell", shell)
+    ws = Workspace(tmp_path / "run")
+    await ws.create({"type": "empty"})
+    tools = Toolbox(ws, LiveGraph(ws.repo, ws.files_now), Mock(), tmp_path, "build", get_settings(), allow, allow)
+    store = Store(tmp_path / "db")
+    agent = Agent(None, tools, Tracer(store, store.create("user"), lambda x: x), allow, Limits(5, 500))
+    agent._turn_tree = await ws.tree()
+    (ws.repo / "a.py").write_text("x = 1\n")
+    for command, output in [
+        ("python -m pytest -h", "usage: pytest"), ("pytest --co", "1 test collected"), ("make clean", ""),
+        ("npm test -- --listTests", "test.js"), ("cargo test --no-run", ""), ("make -n", ""),
+        ("jest --version", "30"), ("python -m unittest", "Ran 0 tests in 0.001s\nOK"),
+        ("npm test", "No tests found, exiting with code 0"), ("pytest", "1 passed"),
+    ]:
+        await tools._run_command(command)
+        outcome, _ = await agent._judge("Done", "", 2)
+        assert outcome.status == ("verified" if output == "1 passed" else "unverified"), command
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("edited", [False, True])
+async def test_undo_directory_replaced_by_file(tmp_path, edited):
+    ws = Workspace(tmp_path / "run")
+    await ws.create({"type": "empty"})
+    thing = ws.repo / "thing"
+    thing.mkdir()
+    (thing / "file").write_text("old")
+    before = await ws.tree()
+    (thing / "file").unlink()
+    thing.rmdir()
+    thing.write_text("agent")
+    after = await ws.tree()
+    if edited:
+        thing.write_text("mine")
+    restored, kept = await ws.undo(before, after)
+    if edited:
+        assert not restored and kept == ["thing", "thing/file"] and thing.read_text() == "mine"
+    else:
+        assert not kept and (thing / "file").read_text() == "old"

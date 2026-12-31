@@ -4,6 +4,7 @@ import json
 import os
 import sqlite3
 from dataclasses import replace
+from unittest.mock import AsyncMock
 
 import pytest
 from fastapi.testclient import TestClient
@@ -292,3 +293,62 @@ def test_signing_in_with_claude_and_google(monkeypatch):
         sent = c.get("/api/v1/auth/with/claude")
         assert sent.headers["set-cookie"].startswith("__Host-sdlc_signin=") and "Path=/;" in sent.headers["set-cookie"] and "Secure" in sent.headers["set-cookie"]
         assert "redirect_uri=https%3A%2F%2Flab.example" in sent.headers["location"]
+
+
+@pytest.mark.parametrize("restore", [False, True])
+def test_session_rechecks_provider_key(client, monkeypatch, restore):
+    from app.coding.model import LLMClient, Reply
+    from tests.test_sessions import wait
+
+    used = []
+
+    async def chat(self, *args):
+        used.append(self.connection.api_key)
+        return Reply(text="Done")
+
+    monkeypatch.setattr(LLMClient, "list_models", AsyncMock(return_value=[]))
+    monkeypatch.setattr(LLMClient, "_openai_chat", chat)
+    manager = app.state.sessions
+    store = manager.accounts
+    store.save_credential(store.owner_id(), "groq", "first-key", {"model": "m"})
+    url = "/api/v1/sessions"
+    run = client.post(url, json={"task": "Say hi", "source": {"type": "empty"}, "provider": "groq", "mode": "plan"}).json()["id"]
+    assert wait(client, run)["status"] == "completed" and used == ["first-key"]
+    store.save_credential(store.owner_id(), "groq", "second-key", {"model": "m"})
+    for disconnect in (False, True):
+        if restore:
+            client.portal.call(manager._live.pop(run).close)
+        if disconnect:
+            assert client.delete("/api/v1/connections/groq").status_code == 200
+        client.post(f"{url}/{run}/messages", json={"text": "Again"})
+        row = wait(client, run)
+        assert used == ["first-key", "second-key"]
+        if disconnect:
+            assert row["status"] == "failed" and "Settings" in row["error"]
+
+
+def test_project_instructions_and_trace_hide_keys(client, monkeypatch, tmp_path):
+    from app.coding.model import LLMClient, Reply
+    from tests.test_sessions import wait
+
+    prompt, title, model = ["ghp_" + c * 36 for c in "abc"]
+    seen = []
+
+    async def chat(self, system, history, *args):
+        seen.append(history[0]["content"])
+        return Reply(text="Done")
+
+    monkeypatch.setattr(LLMClient, "list_models", AsyncMock(return_value=[]))
+    monkeypatch.setattr(LLMClient, "_openai_chat", chat)
+    manager = app.state.sessions
+    owner = manager.accounts.local_user()
+    manager.accounts.save_credential(owner["id"], "groq", "test-key", {"model": model})
+    monkeypatch.setattr(get_settings(), "workspace_allowed_roots", str(tmp_path))
+    folder = tmp_path / "project"
+    folder.mkdir()
+    (folder / "AGENTS.md").write_text("Use this " + prompt)
+    run = client.portal.call(manager.start, owner, title, {"type": "local", "path": str(folder)}, {"mode": "plan"}, "groq")
+    assert wait(client, run)["status"] == "completed"
+    assert "Use this [REDACTED SECRET]" in seen[0] and prompt not in seen[0]
+    spans = json.dumps(manager.store.spans(run))
+    assert title not in spans and model not in spans

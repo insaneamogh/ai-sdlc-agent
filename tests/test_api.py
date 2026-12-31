@@ -136,3 +136,55 @@ def test_other_endpoints(client):
     assert "graph TD" in client.get("/api/v1/workflow/diagram").json()["diagram"]
     assert client.get("/api/v1/tickets/PROJ-124").json()["source"] == "sample"
     assert client.get("/api/v1/jira/test").json() == {"configured": False, "connected": False}
+
+
+@pytest.mark.parametrize("finish,limit", [(False, 2), (True, 2), (True, 1)])
+def test_steering_during_final_reply(client, monkeypatch, finish, limit):
+    from app.coding.demo import DemoClient as Coder
+    from app.coding.model import Reply, ToolCall
+
+    manager = app.state.sessions
+    seen = []
+
+    async def reply(self, system, history, *args):
+        seen.append(history[-1]["content"])
+        if len(seen) == 1:
+            assert await manager.message(manager.get(run), "Also check tax") == "steered"
+        calls = [ToolCall("done", "finish", {"summary": "Plan"})] if finish else []
+        return Reply(text="Plan", tool_calls=calls)
+
+    async def drive():
+        nonlocal run
+        run = await manager.start(manager.accounts.local_user(), "Plan", {"type": "demo"}, {"mode": "plan"})
+        await manager._live[run].task
+
+    run = None
+    monkeypatch.setattr(Coder, "complete", reply)
+    monkeypatch.setattr(manager.settings, "max_session_steps", limit)
+    client.portal.call(drive)
+    result = manager.get(run)["result"]
+    assert len(seen) == limit
+    if limit == 1:
+        assert result["outcome"] == "stopped" and "limit" in result["reason"]
+        client.portal.call(manager._live.pop(run).close)
+        client.portal.call(manager.message, manager.get(run), "Continue")
+        from tests.test_sessions import wait
+        assert wait(client, run)["status"] == "completed"
+        assert len(seen) == 2 and "Also check tax" in seen[-1]
+    else:
+        assert "Also check tax" in seen[-1] and result["outcome"] == "planned"
+
+
+def test_cancel_before_session_starts(client):
+    manager = app.state.sessions
+
+    async def cancel():
+        run = await manager.start(manager.accounts.local_user(), "Plan", {"type": "demo"}, {})
+        assert await manager.cancel(run)
+        return run
+
+    run = client.portal.call(cancel)
+    row = manager.get(run)
+    assert row["status"] == "cancelled" and row["finished_at"] and not manager.busy(run)
+    last = manager.store.events(run)[-1]
+    assert last["type"] == "status" and last["data"]["status"] == "cancelled"

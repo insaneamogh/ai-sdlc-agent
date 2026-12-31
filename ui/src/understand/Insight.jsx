@@ -27,6 +27,7 @@ export default function Insight({ id, tab, user }) {
   const [record, setRecord] = useState(null);
   const [data, setData] = useState(null);
   const [error, setError] = useState('');
+  const [deleteError, setDeleteError] = useState('');
   const [round, setRound] = useState(0); // bumped when the model starts writing again
   const [file, setFile] = useState(null); // { path, line } shown beside the map
   const [trail, setTrail] = useState(null);
@@ -55,7 +56,17 @@ export default function Insight({ id, tab, user }) {
   }, [id, round]);
 
   const open = useCallback((path, line) => { setTrail(null); setFile({ path, line }); if (!window.location.hash.endsWith('/map')) go('map'); }, [go]);
-  const remove = async () => { if (window.confirm('Delete this analysis? The code itself is not touched.')) { await api.remove(id).catch(() => {}); window.dispatchEvent(new Event('work-changed')); window.location.hash = '/'; } };
+  const remove = async () => {
+    if (!window.confirm('Delete this analysis? The code itself is not touched.')) return;
+    try {
+      await api.remove(id);
+    } catch (e) {
+      setDeleteError(e.message);
+      return;
+    }
+    window.dispatchEvent(new Event('work-changed'));
+    window.location.hash = '/';
+  };
   const snippet = record?.source.type === 'snippet';
   const tabs = TABS.filter(([key]) => (key === 'hardware' ? data?.hardware : !snippet || ['explained', 'trace', 'review', 'learn'].includes(key)));
   const at = tabs.some(([key]) => key === tab) ? tab : 'explained';
@@ -78,6 +89,7 @@ export default function Insight({ id, tab, user }) {
             <Button kind="quiet" aria-label="Delete this analysis" title="Delete this analysis" onClick={remove}><Trash2 size={16} /></Button>
           </div>
         </div>
+        {deleteError && <ErrorNote>{deleteError}</ErrorNote>}
         <nav aria-label="Views" className="-mx-1 mt-3 flex gap-1 overflow-x-auto text-sm">
           {tabs.map(([key, label, Icon]) => (
             <a key={key} href={`#/explain/${id}/${key}`} aria-current={at === key ? 'page' : undefined} className={cx('-mb-px inline-flex items-center gap-2 whitespace-nowrap border-b-2 px-3 py-2.5', at === key ? 'border-brand-ink text-ink' : 'border-transparent text-soft hover:text-ink')}><Icon size={15} aria-hidden />{label}{key === 'review' && count > 0 && <span className="text-faint">{count}</span>}</a>))}

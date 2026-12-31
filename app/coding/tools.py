@@ -114,9 +114,17 @@ _RUNS_CHECK = re.compile(
     r"|(?:npx|bunx|pnpm|pnpm\s+exec|yarn)\s+(?:-\S+\s+)*|(?:\S*/)?python[\d.]*\s+(?:-[A-Za-z]\s+)*-m\s+|(?:ba)?sh\s+-c\s+)*(?:\S*/)?" + _CHECK.pattern)
 
 
+_INFO = re.compile(
+    r"(?:^|\s)(?:--(?:version|help|co|collect-?only|list[\w-]*|dry-?run|no-run|just-print|recon|showconfig|show-only|fixtures|setup-plan|trace-config|markers|collect|tasks|describe|print-data-base)"
+    r"|-(?-i:[hV])|-list|help|version|list|tasks|clean|distclean|cleanAll|--clean|--clean-only)(?:[=\s]|$)", re.I)
+_EMPTY = re.compile(
+    r"\b(?:ran 0 tests?|collected 0 items?|no tests? (?:ran|found|collected|to run|files found)|0 tests? (?:executed|collected)"
+    r"|tests? run: 0\b|tests?:\s*0 total|running 0 tests?|no test files|0 passing\b|0 tests? passed|0 tests? total|tests?\s+0\b|0 examples?\b|0 tests? found)|^# tests 0\b", re.I | re.M)
+
+
 def is_check(command: str) -> bool:
     """Would exit code 0 mean the code was really tested or built? '|| true' or a trailing command would hide a failure."""
-    if "||" in command or re.search(r"--(version|help|collect-only)\b", command):
+    if "||" in command:
         return False
     words = shlex.shlex(command, posix=True, punctuation_chars=";&|()<>\n")
     words.whitespace, words.whitespace_split, words.commenters = " \t\r", True, ""
@@ -134,7 +142,15 @@ def is_check(command: str) -> bool:
     except ValueError:
         return False
     last = commands if any(commands) else last
-    return not any(c.startswith(" !") for c in last) and any(_RUNS_CHECK.match(c) for c in last)
+
+    def runs(c):
+        if not _RUNS_CHECK.match(c) or _INFO.search(c):
+            return False
+        if re.search(r"\s-v\b", c) and not re.search(r"\b(?:pytest|unittest)\b", c):
+            return False
+        return not re.search(r"\b(?:make|gradlew?|go|cargo|ctest)\b.*\s-(?:[a-z]*n[a-z]*|N)\b", c)
+
+    return not any(c.startswith(" !") for c in last) and any(runs(c) for c in last)
 
 
 def validate(tool: dict, args: Dict[str, Any]) -> Dict[str, Any]:
@@ -546,10 +562,10 @@ class Toolbox:
         after = {c["path"] for c in await self.ws.changes()}
         if after:
             self.lsp.files_changed(sorted(after))
-        check = is_check(command)
+        text = re.sub(r"\x1b\[[0-9;?]*[A-Za-z]", "", out).strip()
+        check = is_check(command) and not _EMPTY.search(text)
         if check:
             self.checks.append({"command": command, "exit": code, "tree": await self.ws.tree()})
-        text = re.sub(r"\x1b\[[0-9;?]*[A-Za-z]", "", out).strip()
         head = f"timed out after {limit}s" if timed_out else f"exit code {code}"
         created = sorted(after - before)
         extra = f"\n[the command also changed: {', '.join(created[:10])}]" if created else ""

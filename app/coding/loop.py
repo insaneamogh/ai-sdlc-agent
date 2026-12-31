@@ -219,6 +219,8 @@ class Agent:
                     self._user("If this task needs changes to the repository, make them now with the tools. If you have already answered in full, call finish.")
                     continue
                 outcome, objection = await self._judge(reply.text.strip(), "", 0 if changed else bounces)
+                if outcome and self.inbox:
+                    continue
                 if outcome:
                     return outcome
                 if talk >= 5:
@@ -246,6 +248,10 @@ class Agent:
                 args = done.args or {}
                 outcome, objection = await self._judge(str(args.get("summary", "")).strip() or reply.text.strip(),
                                                        str(args.get("unverified_reason", "")).strip(), bounces)
+                if outcome and self.inbox:
+                    results.append((done, ToolResult("Read the new user message before finishing.", True)))
+                    self._results(results, reply)
+                    continue
                 results.append((done, ToolResult(objection or "Accepted", bool(objection))))
                 self._results(results, reply)
                 if outcome:
@@ -463,6 +469,8 @@ class Agent:
 
     async def _stopped(self, why: str) -> Outcome:
         last = next((m["reply"].text.strip() for m in reversed(self.history) if m["role"] == "assistant" and m["reply"].text.strip()), "")
+        if self.inbox:
+            why += ". Your latest messages are still waiting. Continue to have them read."
         return Outcome("stopped", last, reason=why)
 
 
