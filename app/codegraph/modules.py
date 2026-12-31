@@ -188,7 +188,7 @@ class Modules:
             return []
         # The functions a header announces are written in the source file of the same name.
         name = posixpath.basename(target)
-        return list(dict.fromkeys(found + [p for s in self._ending.get(name, ())[:20] for p in self.stems[s] if p.endswith((".c", ".cc", ".cpp", ".cxx"))]))
+        return list(dict.fromkeys(found + [p for s in self._ending.get(name, ())[:20] for p in self.stems[s] if p.endswith((".c", ".cc", ".cpp", ".cxx", ".ino"))]))
 
     def _packaged(self, module: str) -> List[str]:
         parts = [p for p in module.strip(".*_").split(".") if p]

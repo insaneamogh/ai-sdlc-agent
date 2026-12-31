@@ -36,3 +36,6 @@ jobs:
         working-directory: ui
       - run: npm run build
         working-directory: ui
+      # Lessons are run in the physics engine, and the robot language is compared with real Python.
+      - run: npm test
+        working-directory: ui

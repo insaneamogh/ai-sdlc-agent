@@ -150,6 +150,31 @@ A change ends with a verdict you can rely on:
 ![A verified run](docs/screenshots/02-verified-run.png)
 ![The trace of a run](docs/screenshots/03-trace.png)
 
+## The robotics lab
+
+Click the name of the app at the top left and it changes from software to robots. The same two kinds of reader: "I am learning"
+for people who have never built anything, "I know my way" for engineers.
+
+- **Program a robot.** A rover, a robot arm (SO-100), a drone (Crazyflie), a dog (Unitree Go1) and one that balances, in
+  [MuJoCo](https://mujoco.org), the physics engine robotics research uses, inside the browser. 18 lessons, each checked by what
+  the robot really does. Programs are written in a small part of Python that can use the robot and nothing else.
+- **Find the fault.** Eight robots with something broken: a drifting gyro, a weak motor, a servo horn one tooth off. The
+  numbers show which. Three more on the electronics bench.
+- **Electronics bench.** Wire parts to an Arduino Uno or ESP32 and run Arduino C++. Voltages and currents are solved, so an LED
+  without a resistor burns out.
+- **How parts work.** 19 parts to take apart in 3D: motors, gears, joints, sensors, batteries, PID.
+- **Design a robot.** Choose motor, battery, driver and wheels. Torque, current, grip and run time are calculated, then you
+  drive the result.
+- **Your own robot.** Open a URDF or MuJoCo model with its meshes. It stays in your browser.
+- **Hardware code.** Firmware, robot models, ROS packages and KiCad files are read like any other project, with checks of their
+  own: pins used twice or wrongly, variables shared with an interrupt, inertias that cannot exist, topics nobody sends.
+- **Real devices.** A serial monitor and plotter over USB (Chrome and Edge), a live view of an SO-101 that can only read, and
+  files that run a program from the simulator on an ESP32 rover, an SO-101 (LeRobot) or a Crazyflie (cflib). These files were
+  tested against stand-ins, not on real robots.
+
+The robot models come from [MuJoCo Menagerie](https://github.com/google-deepmind/mujoco_menagerie), reduced for the web by
+`ui/scripts/robots.mjs`. Their licences are beside them in `ui/public/robots`.
+
 ## Quick start
 
 You need git, Python 3.11+ and Node 20.19+. Commands and tests run in a sandbox. macOS has one built in; on Linux, run

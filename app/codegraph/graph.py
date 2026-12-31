@@ -23,7 +23,8 @@ from app.services.repo_context import RepoSnapshot, bm25, widen, is_test
 
 MAX_FILES = 8_000
 KEEP_SECONDS = 30 * 24 * 3600
-IMPLICIT_SELF = (".java", ".cs", ".rb", ".cpp", ".cc", ".cxx", ".hpp", ".hh", ".h")  # `f()` may mean `this.f()`
+IMPLICIT_SELF = (".java", ".cs", ".rb", ".cpp", ".cc", ".cxx", ".hpp", ".hh", ".h", ".ino", ".pde")  # `f()` may mean `this.f()`
+C_FILES = (".c", ".cc", ".cpp", ".cxx", ".h", ".hh", ".hpp", ".ino", ".pde")
 SELF = {"self", "this", "cls", "super", "$this", "static", "Self", "parent"}
 # Methods that lists, texts, files and patterns have too. A unique name says nothing about these.
 COMMON = set(
@@ -148,6 +149,7 @@ class CodeGraph:
         modules = Modules(self.facts, self.repo.paths, self.repo.read)
         self._names: Dict[str, Dict[str, Tuple[str, List[str], List[str]]]] = {}  # file -> local name -> (original, files, submodule)
         self._stars: Dict[str, List[str]] = {}
+        self._orders: Dict[Tuple[str, int], Dict[str, int]] = {}
         self._top: Dict[Tuple[str, str], int] = {}
         for node, symbol in enumerate(self.symbols):
             if symbol and (symbol.kind != "method" or symbol.parent < 0):
@@ -230,7 +232,30 @@ class CodeGraph:
         if name == "default":
             stem = path.rsplit("/", 1)[-1].split(".")[0]
             return self._top.get((path, stem))
+        if path.endswith(C_FILES):
+            order = self._included(path, depth)
+            found = [(order[self.files[n]], n) for n in self.by_name.get(name, ()) if self.files[n] in order and self._top.get((self.files[n], name)) == n]
+            return min(found)[1] if found else None
         return next((n for f in self._stars[path] if f != path and (n := self._public(f, name, depth - 1)) is not None), None)
+
+    def _included(self, path: str, depth: int) -> Dict[str, int]:
+        """What a C file includes, through others too, in the order in which it is found.
+
+        Headers include each other in thousands of ways, so each is followed again only when more depth is left than before.
+        """
+        if (path, depth) not in self._orders:
+            order: Dict[str, int] = {}
+            left: Dict[str, int] = {}
+            stack = [(path, depth)]
+            while stack:
+                file, more = stack.pop()
+                if more <= left.get(file, 0) or file not in self.facts:
+                    continue
+                left[file] = more
+                order.setdefault(file, len(order))
+                stack.extend((f, more - 1) for f in reversed(self._stars[file]) if f != file)
+            self._orders[path, depth] = order
+        return self._orders[path, depth]
 
     def _see(self, path: str, name: str) -> Optional[int]:
         """What a plain name means at the top level of this file."""
@@ -240,7 +265,7 @@ class CodeGraph:
             original, files, _ = self._names[path][name]
             return next((n for f in files if (n := self._public(f, original or name)) is not None), None)
         found = next((n for f in self._stars[path] if (n := self._public(f, name)) is not None), None)
-        if found is None and path.endswith((".go", ".java", ".cs", ".kt", ".scala", ".swift", ".h", ".c", ".cc", ".cpp", ".hpp")):
+        if found is None and path.endswith((".go", ".java", ".cs", ".kt", ".scala", ".swift", ".h", ".c", ".cc", ".cpp", ".hpp", ".ino", ".pde")):
             folder = posixpath.dirname(path)
             for node in self.by_name.get(name, ()):
                 if posixpath.dirname(self.files[node]) == folder and self._top.get((self.files[node], name)) == node:
@@ -260,7 +285,7 @@ class CodeGraph:
         if node not in self._annotated:
             text = self.symbols[node].signature
             path = self.files[node]
-            if path.endswith((".java", ".cs", ".c", ".cc", ".cpp", ".h", ".hpp", ".php")):
+            if path.endswith((".java", ".cs", ".c", ".cc", ".cpp", ".h", ".hpp", ".php", ".ino", ".pde")):
                 found = {name: kind for kind, name in _TYPED_BEFORE.findall(text)}
             else:
                 found = dict((_TYPED_AFTER if path.endswith(".go") else _TYPED).findall(text))

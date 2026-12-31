@@ -30,6 +30,8 @@ _OTHER = {
     ".css": "CSS", ".scss": "CSS", ".sass": "CSS", ".less": "CSS", ".sql": "SQL", ".prisma": "Prisma", ".yml": "YAML", ".yaml": "YAML", ".json": "JSON",
     ".toml": "TOML", ".md": "Markdown", ".mdx": "Markdown", ".rst": "Text", ".txt": "Text", ".ini": "Settings", ".cfg": "Settings", ".env": "Settings",
     ".tf": "Terraform", ".ipynb": "Notebook", ".rmd": "R", ".proto": "Protobuf", ".graphql": "GraphQL", ".xml": "XML",
+    ".urdf": "Robot model", ".xacro": "Robot model", ".sdf": "Robot model", ".mjcf": "Robot model", ".launch": "ROS launch file", ".msg": "ROS message", ".srv": "ROS message", ".action": "ROS message",
+    ".kicad_sch": "KiCad", ".kicad_pcb": "KiCad", ".kicad_pro": "KiCad",
 }  # fmt: skip
 _UI = {"ui", "frontend", "client", "web", "components", "pages", "views", "screens", "templates", "static", "public", "widgets", "styles"}
 _DATA = {"models", "model", "db", "database", "migrations", "alembic", "repositories", "repository", "entities", "dao", "schemas", "prisma", "store", "stores"}
@@ -51,6 +53,10 @@ def language_name(path: str) -> str:
     name = posixpath.basename(path)
     if "dockerfile" in name.lower():
         return "Docker"
+    if name == "CMakeLists.txt":
+        return "CMake"
+    if name.startswith("sdkconfig"):
+        return "Settings"
     return _OTHER.get(posixpath.splitext(name)[1].lower(), "Text")
 
 
@@ -98,7 +104,7 @@ def purpose_of(project: Project, wiring: Wiring, source: Source, layer: str) -> 
         return (f"A document: {title[1].strip()}" if title else "A document."), False
     head = [c for c in source.comments if c.docstring or c.own_line][:4]
     first_code = next((i for i, line in enumerate(source.code_lines, 1) if line.strip()), 10**6)
-    if source.path in project.graph.facts or source.text.startswith("#!") or language_name(source.path) in ("YAML", "TOML", "Settings", "Docker", "SQL", "CSS"):
+    if source.path in project.graph.facts or source.text.startswith("#!") or language_name(source.path) in ("YAML", "TOML", "Settings", "Docker", "SQL", "CSS", "Robot model", "ROS message"):
         joined, last = [], 0
         for comment in head:
             if comment.start < first_code and not _NOT_PURPOSE.search(comment.text[:200]) and len(comment.text) > 12 and (not joined or comment.start <= last + 1):
@@ -126,7 +132,7 @@ def purpose_of(project: Project, wiring: Wiring, source: Source, layer: str) -> 
         told = next(((project.graph.symbols[n].name, a) for n in nodes if (a := project.about(n))), None)
         return f"Defines {_listed(names)}." + (f" {told[0]}: {told[1]}" if told else ""), False
     found = {"CSS": "Colours, sizes and layout of the interface.", "SQL": "SQL statements for the database.", "JSON": "Data or settings in JSON form.",
-             "YAML": "Settings in YAML form.", "TOML": "Settings in TOML form.", "HTML": "A web page.", "Notebook": "A notebook: code, results and notes together."}  # fmt: skip
+             "YAML": "Settings in YAML form.", "TOML": "Settings in TOML form.", "HTML": "A web page.", "Robot model": "The parts of a robot and the joints between them.", "ROS launch file": "Starts several ROS programs together.", "ROS message": "What a ROS message holds, field by field.", "KiCad": "A drawing of an electronic circuit or its board.", "Notebook": "A notebook: code, results and notes together."}  # fmt: skip
     return found.get(language_name(source.path), "Code that runs when the file is loaded." if language_of(source.path) else f"Settings for {source.name.strip('.')}." if source.name.startswith(".") else "A text file."), False
 
 
@@ -245,6 +251,7 @@ class Packages:
         self.python_known = False
         self.node: Dict[str, Set[str]] = {}
         self.own: Set[str] = set()
+        self.ros: Set[str] = set()  # folders with a package.xml, whose imports are checked on their own
         self.brought: Set[str] = set()  # Python packages that others bring along, from a lock file
         for path in [*project.generated, *project.paths]:
             if posixpath.basename(path) in ("uv.lock", "poetry.lock", "pdm.lock") and (project.root / path).stat().st_size < 20_000_000:
@@ -261,6 +268,9 @@ class Packages:
                 self.python_known = True
                 project_name = re.search(r"(?m)^\s*name\s*=\s*[\"']([^\"']+)", source.code)
                 self.own |= {_plain(project_name[1])} if project_name else set()
+            elif name == "package.xml":  # ROS has a list of its own
+                self.python |= {_plain(m) for m in re.findall(r"<(?:\w+_)?depend\b[^>]*>\s*([\w.-]+)\s*<", source.code)}
+                self.ros.add(folder)
             elif name == "package.json":
                 data = _loose_json(source.text)
                 groups = [data.get(k) for k in ("dependencies", "devDependencies", "peerDependencies", "optionalDependencies")]
@@ -320,7 +330,7 @@ def origin(project: Project, path: str, module: str, files: List[str]) -> Tuple[
         return "language", "Comes with the language"
     elif language in ("c", "cpp") and not re.search(r"/", module) and re.search(r"^(std\w+|string|math|time|errno|assert|ctype|signal|unistd|pthread|limits|float|locale|setjmp)\.h$|^[a-z_]+$", module):
         return "language", "Comes with C and C++"
-    known = knowledge.describe(module)
+    known = knowledge.header(module) if language in ("c", "cpp") and "/" not in module else knowledge.describe(module)
     return "package", known.what if known else ""
 
 
@@ -369,5 +379,5 @@ def _package_name(path: str, module: str) -> str:
     if language in ("java", "kotlin", "scala", "csharp"):
         return ".".join(module.split(".")[:2])
     if language in ("c", "cpp"):
-        return module.split("/")[0] if "/" in module else ""
+        return module.split("/")[0] if "/" in module else re.sub(r"\.(h|hpp)$", "", module) if knowledge.header(module) else ""
     return "" if module.startswith(".") else module.split(".")[0]

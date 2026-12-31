@@ -7,6 +7,7 @@ from collections import Counter
 from pathlib import Path
 from typing import Dict, List
 
+from app import hardware
 from app.codegraph.graph import FactsCache
 from app.insight import map as project_map
 from app.insight import change as changes
@@ -15,6 +16,7 @@ from app.insight.concepts import CONCEPTS
 from app.insight.project import Project, in_tests
 from app.insight.review import review
 from app.insight.wiring import Wiring
+from app.utils.logger import logger
 
 VERSION = 2
 KINDS = ["call", "inherit", "use"]
@@ -24,11 +26,11 @@ def _steady(text: str) -> None:
     print(json.dumps({"step": text}), flush=True)
 
 
-def concepts(project: Project) -> List[dict]:
+def concepts(project: Project, device: bool = False) -> List[dict]:
     """The ideas a reader of this project meets, with the places where they appear."""
     found = []
     ordinary = [s for s in project.sources.values() if not in_tests(s.path) and not s.name.lower().endswith((".md", ".rst", ".txt")) or s.name == "requirements.txt"]
-    for concept in CONCEPTS:
+    for concept in CONCEPTS if device else (c for c in CONCEPTS if c.group != "Hardware"):
         places = [{"file": s.path, "line": 1} for s in (project.sources.values() if concept.id == "tests" else ordinary) if concept.files and re.search(concept.files, s.path)]
         if concept.code:
             for source in ordinary:
@@ -40,8 +42,21 @@ def concepts(project: Project) -> List[dict]:
     return found
 
 
+_HARDWARE = {"firmware": "firmware for a small board", "ros": "a ROS project", "robot": "a robot model", "circuit": "a circuit"}
+
+
+def _hardware(project: Project) -> tuple:
+    """(the Hardware page or None, its findings). Most projects have no hardware, and none of them may fail because of this part."""
+    try:
+        return hardware.look(project)
+    except Exception:  # noqa: BLE001
+        logger.exception("Reading the hardware failed")
+        return None, []
+
+
 def _computed_are_new(findings: List[dict], old: Project, wiring: Wiring) -> None:
     """A computed finding belongs to the change unless the old code had it too."""
+    boards = {(f["rule"], f["file"], f["subject"]) for f in _hardware(old)[1]} if any("subject" in f for f in findings) else set()
     was = {(w["title"], w["steps"][-1]["file"], w["function"]) for w in proof.outside_data(old, wiring)}
     for f in findings:
         if f["rule"] in ("breaks-input", "misfit-call", "lost-address", "lost-field", "fails-on-input"):
@@ -49,6 +64,8 @@ def _computed_are_new(findings: List[dict], old: Project, wiring: Wiring) -> Non
         elif f["rule"] == "outside-data":
             place = (f["title"], f["file"])
             f["new"] = not any(w[:2] == place for w in was)
+        elif "subject" in f:
+            f["new"] = (f["rule"], f["file"], f["subject"]) not in boards
 
 
 def index(project: Project) -> dict:
@@ -88,7 +105,8 @@ def analyse(root: Path, paths: List[str], cache: Path = None, past: tuple = None
         checks = proof.behaviour(then_project, project)
     say("Following outside data through the code")
     computed = proof.mark(project, wiring, checks) + proof.across(then_project, project, wiring, then_wiring)
-    findings = proof.merge(findings, computed)
+    device, wrong = _hardware(project)
+    findings = proof.merge(findings, computed + wrong)
     say("Working out how it runs")
     around, settings, how, held = running.containers(project), running.variables(project), running.transports(project, wiring), running.state(project, wiring)
     now = standards.numbers(project)
@@ -109,14 +127,20 @@ def analyse(root: Path, paths: List[str], cache: Path = None, past: tuple = None
         edited["checks"] = checks
         _computed_are_new(findings, then_project, then_wiring)
         told_slices = {"slices": proof.slices(then_project, project), "whole": proof.whole_files(then_project, project)}
+    for finding in findings:
+        if finding.pop("subject", None) is not None:
+            device["findings"].append(finding["id"])
     languages = Counter()
     for source in project.code:
         languages[project_map.language_name(source.path)] += len(source.lines)
     code = [f for f in drawn["files"] if f["layer"] not in ("docs", "tests")]
+    kind = running.kind_of(project, wiring, how)
+    if device and kind in ("a collection of code", "a library or program", "a command-line program"):
+        kind = next(text for name, text in _HARDWARE.items() if name in device["kinds"])
     result = {
-        "version": VERSION, "kind": running.kind_of(project, wiring, how), "about": _about(project), "languages": [{"name": n, "lines": k} for n, k in languages.most_common(12)],
+        "version": VERSION, "kind": kind, "about": _about(project), "languages": [{"name": n, "lines": k} for n, k in languages.most_common(12)],
         "totals": {"files": len(project.paths), "read": len(project.sources), "lines": sum(len(s.lines) for s in project.sources.values()), "symbols": project.graph.stats()["symbols"], "links": len(drawn["links"])},
-        "map": drawn, "change": edited, "story": None, "flows": flows, "findings": findings, "concepts": concepts(project),
+        "map": drawn, "change": edited, "story": None, "flows": flows, "findings": findings, "concepts": concepts(project, bool(device)), "hardware": device,
         "start_here": [f["path"] for f in sorted(code, key=lambda f: (-(f["in"] + f["out"]), f["path"]))[:8]],
         "run": {"commands": running.commands(project), "ports": running.ports(project), "settings": settings, "transports": how, "state": held, "costs": running.costs(project, wiring), **around},
         "checks": [c._asdict() for c in running.checks(project, wiring, around, settings, findings, held)],

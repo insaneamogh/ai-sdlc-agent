@@ -41,7 +41,7 @@ _SUFFIXES = {
     ".py": "python", ".pyi": "python", ".js": "javascript", ".jsx": "javascript", ".mjs": "javascript",
     ".cjs": "javascript", ".ts": "typescript", ".mts": "typescript", ".cts": "typescript", ".tsx": "tsx",
     ".go": "go", ".java": "java", ".rs": "rust", ".c": "c", ".h": "cpp", ".cc": "cpp", ".cpp": "cpp",
-    ".cxx": "cpp", ".hpp": "cpp", ".hh": "cpp", ".cs": "csharp", ".rb": "ruby", ".php": "php",
+    ".cxx": "cpp", ".hpp": "cpp", ".hh": "cpp", ".ino": "cpp", ".pde": "cpp", ".cs": "csharp", ".rb": "ruby", ".php": "php",
     ".kt": "kotlin", ".kts": "kotlin", ".swift": "swift", ".scala": "scala", ".sh": "bash", ".bash": "bash", ".lua": "lua", ".r": "r",
     ".html": "html", ".htm": "html", ".vue": "vue", ".svelte": "svelte",
 }  # fmt: skip

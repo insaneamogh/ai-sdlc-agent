@@ -9,6 +9,7 @@ from typing import Dict, List, NamedTuple, Optional, Set, Tuple
 
 from app.insight import knowledge
 from app.insight import map as project_map
+from app.hardware import touches
 from app.insight.concepts import CONCEPTS
 from app.insight.map import language_name
 from app.insight.project import Project, in_tests
@@ -204,7 +205,8 @@ def _part(old: Version, new: Version, name: str, a: Optional[int], b: Optional[i
 def _ideas(source: Source, added: List[int], is_new: bool, seen: Set[str]) -> List[dict]:
     """Things worth learning that the added lines use, each told once."""
     lines, found = set(added), []
-    for concept in CONCEPTS:
+    device = touches(source)
+    for concept in sorted((c for c in CONCEPTS if device or c.group != "Hardware"), key=lambda c: device and c.group != "Hardware"):
         if concept.id in seen or concept.id in ("process", "frontend", "types", "dependencies", "css"):
             continue
         spot = None

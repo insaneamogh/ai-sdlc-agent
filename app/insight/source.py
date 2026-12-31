@@ -100,13 +100,13 @@ class Source:
     def _marked_by_pattern(self) -> Tuple[List[Comment], str]:
         """For files without a grammar: `#` comments in configuration, `/* */` in styles, `<!-- -->` in markup."""
         suffix = self.name.rsplit(".", 1)[-1].lower()
-        if suffix in ("html", "htm", "vue", "svelte", "xml", "md"):
+        if suffix in ("html", "htm", "vue", "svelte", "xml", "md", "urdf", "xacro", "sdf", "mjcf", "launch"):
             pattern = r"<!--.*?-->"
         elif suffix in ("css", "scss", "less"):
             pattern = r"/\*.*?\*/"
         elif suffix == "sql":
             pattern = r"--[^\n]*|/\*.*?\*/"
-        elif suffix in ("json", "txt"):
+        elif suffix in ("json", "kicad_sch", "kicad_pcb") or suffix == "txt" and self.name != "CMakeLists.txt":
             return [], self.text
         else:
             pattern = r"(?m)(?:(?<=\s)|^)#[^\n]*"

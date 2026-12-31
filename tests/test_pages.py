@@ -1,5 +1,7 @@
 """How browsers may keep the web UI."""
 
+import gzip
+
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
@@ -24,3 +26,18 @@ def test_an_update_reaches_people_who_have_the_page_already(tmp_path):
     assert "immutable" in client.get("/assets/index-abc.js").headers["cache-control"]
     missing = client.get("/assets/gone.js")
     assert missing.status_code == 404 and "cache-control" not in missing.headers
+
+
+def test_large_files_travel_compressed_when_the_browser_can(tmp_path):
+    (tmp_path / "assets").mkdir()
+    (tmp_path / "assets" / "engine-abc.wasm").write_bytes(b"plain" * 100)
+    (tmp_path / "assets" / "engine-abc.wasm.gz").write_bytes(gzip.compress(b"plain" * 100))
+    app = FastAPI()
+    app.mount("/", Pages(directory=tmp_path, html=True))
+    client = TestClient(app)
+    for encoding, packed in (("gzip", True), ("identity", False)):
+        got = client.get("/assets/engine-abc.wasm", headers={"Accept-Encoding": encoding})
+        assert got.content == b"plain" * 100
+        assert (got.headers.get("content-encoding") == "gzip") is packed
+        assert got.headers["content-type"] == "application/wasm"
+        assert "immutable" in got.headers["cache-control"] and got.headers["vary"] == "Accept-Encoding"

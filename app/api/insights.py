@@ -24,7 +24,7 @@ Level = Literal["new", "experienced"]
 
 
 class Source(BaseModel):
-    type: Literal["auto", "git", "change", "diff", "session", "upload", "local", "edits", "snippet", "demo", "example", "system"] = "auto"
+    type: Literal["auto", "git", "change", "diff", "session", "upload", "local", "edits", "snippet", "demo", "example", "robot_example", "system"] = "auto"
     text: str = Field("", max_length=1_000_000, description="auto only: a link to a repository, pull request or commit, a diff, or code")
     url: str = Field("", max_length=500)
     urls: List[str] = Field([], max_length=5, description="system only: 2 to 5 links to repositories, pull requests or commits that belong together")
@@ -138,8 +138,8 @@ async def create(body: NewInsight, request: Request, user: dict = Depends(curren
         if not _roots(settings):
             raise SDLCError("Local folders are turned off here. Start the server with `sdlc web`.")
         source = {"type": "edits", "path": str(check_local(given.path)), "ref": given.ref.strip()}
-    elif given.type == "example":
-        source = {"type": "example"}
+    elif given.type in ("example", "robot_example"):
+        source = {"type": given.type}
     elif given.type == "system":
         source = await _system(given.urls, settings)
     elif given.type == "git":
@@ -199,6 +199,16 @@ def file(path: str = Query(max_length=1000), request: Request = None, record: di
     found = insights(request).index(record["id"]).file(path)
     if not found:
         raise NotFoundError("There is no such file, or it is too large to show")
+    return found
+
+
+@router.get("/{insight_id}/robot")
+def robot(file: str = Query(max_length=1000), request: Request = None, record: dict = Depends(owned)):
+    """A robot model with the shape files it names, for the 3D page. Only files of the analysed project are sent."""
+    manager = insights(request)
+    found = manager.robot(record["id"], file)
+    if not found:
+        raise NotFoundError("There is no such robot model in this analysis")
     return found
 
 

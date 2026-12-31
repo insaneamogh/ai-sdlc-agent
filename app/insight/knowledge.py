@@ -1,5 +1,6 @@
 """What well-known packages are for, in one line each, and which names mean what in a project."""
 
+import re
 import sys
 from typing import Dict, NamedTuple, Optional
 
@@ -144,7 +145,81 @@ dplyr tidyr tidyverse data.table | model | Works with tables of data in R
 plumber | web | Turns R functions into web addresses
 testthat | test | Runs the R tests
 SwiftUI UIKit | ui | Builds the screens of an Apple app
+Arduino | hardware | The basic Arduino commands: pins, time and the serial port
+Servo ESP32Servo | hardware | Turns a hobby servo motor to an angle
+Wire | hardware | Talks to sensors and displays over two shared wires (I2C)
+SPI | hardware | Talks to fast parts such as displays, radios and memory cards over SPI
+SoftwareSerial | hardware | Makes an extra serial port out of two ordinary pins
+Stepper AccelStepper FastAccelStepper TMCStepper | hardware | Moves stepper motors step by step, with gentle starts and stops
+PID_v1 QuickPID | hardware | Keeps a value such as speed or temperature where you want it (PID control)
+SimpleFOC | hardware | Turns brushless motors smoothly by steering their magnetic field
+FastLED Adafruit_NeoPixel | hardware | Controls strips of coloured lights
+TFT_eSPI U8g2lib U8x8lib LiquidCrystal LiquidCrystal_I2C lvgl | hardware | Draws text and pictures on a small display
+DHT OneWire DallasTemperature | hardware | Reads temperature or humidity sensors
+MPU6050 Adafruit_MPU6050 MPU9250 | hardware | Reads a motion sensor: which way is down, and how fast it turns
+NewPing | hardware | Measures distance with ultrasound
+Encoder ESP32Encoder | hardware | Counts the turns of a wheel or knob
+EEPROM Preferences | hardware | Keeps a few settings when the power is off
+SD SD_MMC LittleFS SPIFFS FS | hardware | Stores files on a memory card or in the chip
+WiFi ESP8266WiFi WiFiNINA WiFiS3 | hardware | Connects the board to a wireless network
+WebServer ESP8266WebServer ESPAsyncWebServer | hardware | Lets the board answer web pages itself
+PubSubClient | hardware | Sends and receives short messages over MQTT
+ArduinoJson | hardware | Reads and writes JSON on a small board
+BluetoothSerial BLEDevice NimBLEDevice ArduinoBLE | hardware | Talks to phones and other devices over Bluetooth
+RF24 LoRa RadioLib | hardware | Sends messages by radio, without WiFi
+MFRC522 | hardware | Reads contactless cards
+IRremote | hardware | Receives and sends the signals of remote controls
+TinyGPS++ TinyGPSPlus | hardware | Reads the position from a satellite receiver
+AFMotor Adafruit_MotorShield | hardware | Drives motors through a motor board that sits on the Arduino
+micro_ros_arduino | hardware | Lets a small board take part in ROS 2
+freertos | hardware | A small operating system that runs several tasks on one chip
+driver | hardware | The chip maker's own functions for pins, buses and timers of the ESP32
+esp_wifi esp_event esp_netif | hardware | The ESP32 maker's functions for wireless networks
+esp_log esp_err esp_system esp_timer esp_sleep esp_task_wdt | hardware | Part of the ESP32 maker's toolbox: messages, errors, time, sleep and the watchdog
+esp_camera | hardware | Takes pictures with a camera on an ESP32
+esp_now | hardware | Sends short messages from one ESP32 to another, without a router
+nvs_flash | hardware | Keeps settings in the memory of an ESP32
+avr | hardware | Direct access to the inside of the chip on classic Arduinos
+hardware pico | hardware | The Raspberry Pi Pico's own functions for pins, buses and timers
+stm32f4xx_hal stm32f1xx_hal | hardware | The STM32 maker's functions for the parts of the chip
+rclpy | hardware | Write ROS 2 programs in Python
+rclcpp rclcpp_action rclcpp_lifecycle rclcpp_components | hardware | Write ROS 2 programs in C++
+rospy ros roscpp | hardware | Write programs for ROS 1, the older version of ROS
+std_msgs std_srvs example_interfaces | hardware | The simplest ROS messages: a number, a text, yes or no
+geometry_msgs | hardware | ROS messages for positions, directions and speeds
+sensor_msgs | hardware | ROS messages for sensor data: pictures, laser scans, joint positions
+nav_msgs | hardware | ROS messages for maps, paths and where the robot thinks it is
+trajectory_msgs control_msgs | hardware | ROS messages that tell joints how to move over time
+visualization_msgs | hardware | ROS messages that draw shapes in the viewer
+tf2_ros tf2 tf2_geometry_msgs tf_transformations tf | hardware | Keeps track of where every part of the robot is, seen from every other part
+cv_bridge image_transport | hardware | Hands camera pictures between ROS and OpenCV
+launch launch_ros | hardware | Starts several ROS programs together with their settings
+ament_index_python ament_index_cpp | hardware | Finds where a ROS package is installed
+nav2_simple_commander nav2_msgs nav2_util nav2_costmap_2d nav2_core nav2_bringup | hardware | Nav2: lets a robot drive to a place and avoid what is in the way
+moveit moveit_commander moveit_msgs moveit_configs_utils | hardware | MoveIt: plans how a robot arm moves without hitting anything
+controller_manager controller_interface hardware_interface | hardware | ros2_control: the layer between motors and the programs that steer them
+mujoco dm_control mujoco_py | hardware | Simulates how robots move and touch things, very exactly
+pybullet | hardware | Simulates robots and objects, with a simple Python side
+gymnasium gym | hardware | The common form of exercises in which a program learns by trying
+stable_baselines3 | hardware | Ready-made methods with which a robot learns by trying
+lerobot | hardware | Records what you show a robot arm and teaches it to repeat that
+pinocchio | hardware | Works out fast how a robot with many joints moves and which forces it needs
+roboticstoolbox spatialmath | hardware | The mathematics of robot arms in Python
+ikpy | hardware | Finds the joint angles that bring a hand to a place
+serial pyserial | hardware | Talks to a board over the USB cable or a serial port
+smbus smbus2 | hardware | Talks to I2C sensors from a Raspberry Pi
+RPi | hardware | Switches and reads the pins of a Raspberry Pi
+gpiozero pigpio lgpio | hardware | Uses lamps, buttons and motors on a Raspberry Pi with little code
+machine | hardware | MicroPython: pins, timers and buses of the board
+utime uasyncio ujson uos network neopixel ubluetooth esp32 esp rp2 | hardware | Comes with MicroPython on the board
+board digitalio analogio busio pwmio microcontroller | hardware | CircuitPython: pins, voltages and buses of the board
+dynamixel_sdk scservo_sdk | hardware | Talks to servo motors that report their position back
+odrive | hardware | Steers strong brushless motors through an ODrive controller
+pymavlink mavsdk dronekit | hardware | Talks to drones that run PX4 or ArduPilot
 """)
+
+# Marks of Python that runs on a small board. Its modules are built in.
+ON_BOARD = r"(?m)^\s*(?:import|from)\s+(?:machine|micropython|board|digitalio|microcontroller|utime|uasyncio|network|esp32|rp2)\b"
 
 # Import name -> name in the package index, where they differ.
 DISTRIBUTIONS = {
@@ -165,13 +240,24 @@ COMES_WITH = {
 }  # fmt: skip
 
 
+# Packages that come in dozens, told apart by the start of their name.
+_FAMILIES = [("Adafruit_", Package("A library by Adafruit for one of their sensors, displays or boards", "hardware")), ("SparkFun_", Package("A library by SparkFun for one of their sensors or boards", "hardware"))]
+
+
 def describe(name: str) -> Optional[Package]:
     """The entry for an imported name: `sqlalchemy.orm`, `@scope/pkg/part` and `github.com/x/y/z` find their package."""
     tries = [name, name.lower()]
     for separator in ("/", ".", "::"):
         parts = name.split(separator)
         tries += [separator.join(parts[:n]) for n in range(len(parts) - 1, 0, -1)]
-    return next((PACKAGES[t] for t in tries if t in PACKAGES), None)
+    found = next((PACKAGES[t] for t in tries if t in PACKAGES), None)
+    return found or next((p for start, p in _FAMILIES if name.startswith(start)), None)
+
+
+def header(name: str) -> Optional[Package]:
+    """The library behind an `#include <Name.h>`. Only those for hardware: `motor.h` is not the Python package of that name."""
+    found = describe(re.sub(r"\.(h|hpp)$", "", name))
+    return found if found and found.role == "hardware" else None
 
 
 # File names whose purpose is fixed by convention.
@@ -222,6 +308,13 @@ FILES = {
     "composer.json": "The PHP packages this project needs.",
     "description": "The R package card: its name and the packages it needs.",
     "cmakelists.txt": "How CMake builds this C or C++ project.",
+    "platformio.ini": "Which board this firmware is for, which libraries it needs, and how it is sent to the board.",
+    "sdkconfig": "The settings of an ESP-IDF project: chip, memory, WiFi and hundreds more. Written by `idf.py menuconfig`.",
+    "sdkconfig.defaults": "The settings of this ESP-IDF project that differ from the usual ones.",
+    "idf_component.yml": "The libraries this ESP-IDF project needs.",
+    "package.xml": "The card of a ROS package: its name and the other packages it needs.",
+    "library.properties": "The card of an Arduino library: its name, version and the boards it works on.",
+    "sketch.yaml": "Which board and which library versions this Arduino sketch was made for.",
     "schema.prisma": "The database tables, described for Prisma.",
     "index.html": "The page the browser loads first. It pulls in the scripts and styles.",
     "nginx.conf": "How the nginx web server passes requests on to the app.",

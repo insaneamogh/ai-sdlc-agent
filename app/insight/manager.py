@@ -19,10 +19,12 @@ from app.coding import uploads
 from app.coding.workspace import Workspace, WorkspaceError, parse_repo, token_for
 from app.config import PROJECT_ROOT, Settings
 from app.errors import ConflictError, NotFoundError, RateLimitedError, SDLCError
+from app.hardware import meshes
 from app.insight import ask, history, versions
 from app.insight.index import Index
 from app.bridge.helper import AgentClient
 from app.llm.client import LLMClient
+from app.services.repo_context import Inside
 from app.utils.logger import logger
 
 LIMIT_SECONDS = 420
@@ -32,7 +34,7 @@ KEEP_CODE_DAYS = 30
 # Endings for code that is pasted without a name.
 ENDINGS = {
     "python": "py", "javascript": "js", "typescript": "ts", "tsx": "tsx", "jsx": "jsx", "go": "go", "rust": "rs", "java": "java", "kotlin": "kt", "c": "c", "cpp": "cpp", "csharp": "cs", "r": "R",
-    "ruby": "rb", "php": "php", "swift": "swift", "scala": "scala", "shell": "sh", "lua": "lua", "html": "html", "css": "css", "sql": "sql", "yaml": "yaml", "docker": "Dockerfile",
+    "ruby": "rb", "php": "php", "swift": "swift", "scala": "scala", "shell": "sh", "lua": "lua", "html": "html", "css": "css", "sql": "sql", "yaml": "yaml", "docker": "Dockerfile", "arduino": "ino", "robot": "urdf",
 }  # fmt: skip
 
 
@@ -188,8 +190,8 @@ class InsightManager:
         if source["type"] == "system":
             await versions.prepare_system(source, folder, settings, lambda text: self._update(insight_id, step=text))
             await ws.create_around()
-        elif source["type"] == "demo":
-            await asyncio.to_thread(shutil.copytree, PROJECT_ROOT / "data" / "tour_project", ws.repo)
+        elif source["type"] in ("demo", "robot_example"):
+            await asyncio.to_thread(shutil.copytree, PROJECT_ROOT / "data" / ("tour_project" if source["type"] == "demo" else "robot_project"), ws.repo)
             await ws.create_around()
         else:
             upload = uploads.find(user["id"], source["id"]) if source["type"] == "upload" else None
@@ -289,6 +291,14 @@ class InsightManager:
             self._open.popitem(last=False)
         return self._open[insight_id]
 
+    def robot(self, insight_id: str, file: str) -> Optional[dict]:
+        """One of the robot models that the analysis found, with its shapes: {file, xml, meshes, missing}."""
+        device = self.result(insight_id).get("hardware") or {}
+        repo = self.workspace(insight_id).repo
+        if file not in {r["file"] for r in device.get("robots", ())} or not Inside(repo)(file) or not (repo / file).is_file():
+            return None
+        return meshes.send(repo, _walk(repo), file)
+
     def add_findings(self, insight_id: str, more: List[dict]) -> dict:
         """What the model found, next to what the rules found. Asking again replaces its earlier answers."""
         result = self.result(insight_id)
@@ -326,7 +336,7 @@ def snippet_file(name: str, language: str, code: str) -> str:
 def guess(code: str) -> str:
     """The language of pasted code, from marks that are hard to confuse."""
     tests = [
-        ("docker", r"(?m)^FROM\s+\S+[\s\S]*^(RUN|CMD|COPY|ENTRYPOINT)\b"), ("php", r"<\?php"), ("html", r"(?i)<!doctype html|<html"), ("go", r"(?m)^package \w+$"),
+        ("docker", r"(?m)^FROM\s+\S+[\s\S]*^(RUN|CMD|COPY|ENTRYPOINT)\b"), ("php", r"<\?php"), ("html", r"(?i)<!doctype html|<html"), ("robot", r"<robot\b[^>]*\bname="), ("arduino", r"(?s)\bvoid\s+setup\s*\(\s*(void)?\s*\)\s*\{.*\bvoid\s+loop\s*\(\s*(void)?\s*\)\s*\{"), ("go", r"(?m)^package \w+$"),
         ("rust", r"\bfn \w+\s*(<[^>]*>)?\(.*\)\s*(->|\{)|\blet mut\b"), ("java", r"\bpublic\s+(static\s+)?(final\s+)?(class|interface|void)\b"), ("csharp", r"(?m)^using System|\bnamespace \w+"),
         ("cpp", r"#include\s*<(iostream|vector|string|memory|map)>|\bstd::"), ("c", r"#include\s*[<\"]"), ("kotlin", r"\bfun \w+\(.*\).*[{=]"), ("swift", r"\bfunc \w+\(.*\)\s*(->|\{)|\bimport (UIKit|SwiftUI)"),
         ("tsx", r"(?s)(interface|type|:\s*(string|number)).*(</\w+>|/>)"), ("typescript", r"\binterface \w+\s*\{|:\s*(string|number|boolean)\b\s*[;,)=]"), ("jsx", r"return\s*\(?\s*<\w+|className="),
@@ -344,4 +354,4 @@ def display_name(source: dict) -> Optional[str]:
         return Path(source["path"]).name
     if source["type"] in ("system", "system_change"):
         return " + ".join(p["folder"] for p in source["parts"])[:200]
-    return {"demo": "Notes, a sample project", "example": "Let people pin important notes", "diff": "A pasted diff", "edits": "Changes not committed yet", "change": source.get("name"), "session": source.get("name"), "snippet": source.get("file"), "upload": source.get("name")}.get(source["type"])
+    return {"demo": "Notes, a sample project", "robot_example": "Rover, a sample robot", "example": "Let people pin important notes", "diff": "A pasted diff", "edits": "Changes not committed yet", "change": source.get("name"), "session": source.get("name"), "snippet": source.get("file"), "upload": source.get("name")}.get(source["type"])

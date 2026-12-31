@@ -103,6 +103,12 @@ def commands(project: Project) -> List[dict]:
             add("install", "R CMD INSTALL .", source.path)
         elif name == "CMakeLists.txt" and not folder:
             add("build", "cmake -B build && cmake --build build", source.path)
+        elif name == "platformio.ini":
+            add("build", "pio run", source.path, "Needs PlatformIO: pip install platformio")
+            add("start", "pio run -t upload && pio device monitor", source.path, "Sends it to the board, then shows what the board prints")
+        elif name == "package.xml" and "<depend" in source.text.replace("exec_", "").replace("build_", ""):
+            add("install", "rosdep install --from-paths . --ignore-src -y", source.path, "The ROS packages it needs", "")
+            add("build", "colcon build && source install/setup.bash", source.path, "", "")
         elif name == "manage.py" and "django" in source.text.lower():
             add("start", "python manage.py migrate && python manage.py runserver", source.path)
         elif name == "Procfile":

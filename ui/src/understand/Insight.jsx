@@ -1,9 +1,10 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { FileText, Footprints, GraduationCap, Loader2, Map as MapIcon, FileSearch, ListTree, Trash2 } from 'lucide-react';
+import { Cpu, FileText, Footprints, GraduationCap, Loader2, Map as MapIcon, FileSearch, ListTree, Trash2 } from 'lucide-react';
 import { Button, cx, ErrorNote, Segmented } from '../coding/ui';
 import api from './api';
 import Documents from './Documents';
 import Findings from './Findings';
+import Hardware from './Hardware';
 import Learn from './Learn';
 import MapView from './MapView';
 import Overview from './Overview';
@@ -16,10 +17,11 @@ const HINTS = {
   map: ['Each box is a file, each line a connection. Select one to see who uses it and what breaks when it changes.', 'Files and how they depend on each other. Select one for its callers.'],
   trace: ['Follow one function on a real input: every line, every value, every error.', 'Step through a function: values, calls across files, errors, memory.'],
   review: ['Problems with their exact place. "Proven" was computed, "opinion" is a judgement. Choose some and hand them to an agent.', 'Findings, most serious first. Choose some and hand them to an agent.'],
+  hardware: ['The parts of this project that touch the real world. Select a place to see its code.', 'Pins, buses, joints, topics and parts, computed from the source.'],
   learn: ['The ideas this code is built on, and how to run it.', 'Concepts, start commands, settings and containers.'],
   documents: ['Ready-made documents about this code. Copy or download them.', 'Generated documents to copy or download.'],
 };
-const TABS = [['explained', 'Explained', Footprints], ['map', 'Map', MapIcon], ['trace', 'Trace', ListTree], ['review', 'Review', FileSearch], ['learn', 'Learn', GraduationCap], ['documents', 'Documents', FileText]];
+const TABS = [['explained', 'Explained', Footprints], ['map', 'Map', MapIcon], ['trace', 'Trace', ListTree], ['review', 'Review', FileSearch], ['hardware', 'Hardware', Cpu], ['learn', 'Learn', GraduationCap], ['documents', 'Documents', FileText]];
 
 export default function Insight({ id, tab, user }) {
   const [record, setRecord] = useState(null);
@@ -55,7 +57,7 @@ export default function Insight({ id, tab, user }) {
   const open = useCallback((path, line) => { setTrail(null); setFile({ path, line }); if (!window.location.hash.endsWith('/map')) go('map'); }, [go]);
   const remove = async () => { if (window.confirm('Delete this analysis? The code itself is not touched.')) { await api.remove(id).catch(() => {}); window.dispatchEvent(new Event('work-changed')); window.location.hash = '/'; } };
   const snippet = record?.source.type === 'snippet';
-  const tabs = snippet ? TABS.filter(([key]) => ['explained', 'trace', 'review', 'learn'].includes(key)) : TABS;
+  const tabs = TABS.filter(([key]) => (key === 'hardware' ? data?.hardware : !snippet || ['explained', 'trace', 'review', 'learn'].includes(key)));
   const at = tabs.some(([key]) => key === tab) ? tab : 'explained';
   const count = data ? data.findings.filter((f) => !data.change || f.new).length : 0;
 
@@ -87,6 +89,7 @@ export default function Insight({ id, tab, user }) {
           {at === 'explained' && (data.change ? <Walk {...shared} record={record} onMap={onMap} onStory={retell} /> : <Overview {...shared} record={record} onMap={onMap} onStory={retell} />)}
           {at === 'trace' && <TracePage {...shared} target={target} onTarget={setTarget} onMap={onMap} />}
           {at === 'review' && <Findings {...shared} whole={snippet ? record.source.file : null} onChange={(findings) => setData((d) => ({ ...d, findings }))} />}
+          {at === 'hardware' && <Hardware {...shared} />}
           {at === 'learn' && <><Learn {...shared} />{!snippet && <div className="mt-12"><h2 className="mb-4 text-xl font-semibold">How it runs</h2><RunIt {...shared} onTab={go} /></div>}</>}
           {at === 'documents' && <Documents {...shared} onTab={go} />}
         </div></div>)}

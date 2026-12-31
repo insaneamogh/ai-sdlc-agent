@@ -2,19 +2,22 @@
 
 import asyncio
 import json
+import mimetypes
 import re
 from contextlib import asynccontextmanager
 from pathlib import Path
 
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse
+from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
+from starlette.datastructures import Headers
 
 from app.accounts import Accounts
 from app.api.account import router as account_router
 from app.api.agents import router as agents_router
 from app.api.insights import router as insights_router
+from app.api.lab import router as lab_router
 from app.api.routes import router
 from app.api.sessions import router as sessions_router
 from app.coding.manager import SessionManager
@@ -25,6 +28,8 @@ from app.orchestration.runner import RunManager
 from app.utils.logger import logger
 
 UI_DIR = PROJECT_ROOT / "ui" / "dist"
+mimetypes.add_type("application/wasm", ".wasm")  # slim containers have no list of types, and browsers insist on this one
+mimetypes.add_type("text/javascript", ".js")
 
 
 async def clean_up(app: FastAPI) -> None:
@@ -86,7 +91,8 @@ async def security_headers(request: Request, call_next):
     response.headers["Referrer-Policy"] = "same-origin"
     if not request.url.path.startswith(("/docs", "/redoc")):  # these load their scripts from a CDN
         response.headers["Content-Security-Policy"] = (
-            "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-ancestors 'none'"
+            # wasm-unsafe-eval: the physics engine of the robotics lab is WebAssembly. It does not allow eval of text.
+            "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-ancestors 'none'"
         )
     return response
 
@@ -94,8 +100,16 @@ async def security_headers(request: Request, call_next):
 class Pages(StaticFiles):
     """The web UI. Without these headers browsers guess how long to keep the page, and show an old one after an update."""
 
-    def file_response(self, full_path, *args, **kwargs):
-        response = super().file_response(full_path, *args, **kwargs)
+    def file_response(self, full_path, stat_result, scope, status_code=200):
+        packed = Path(f"{full_path}.gz")  # made by the build. The physics engine is 6 MB without
+        accepts = "gzip" in Headers(scope=scope).get("accept-encoding", "")
+        if accepts and packed.is_file():
+            response = FileResponse(packed, status_code, media_type=mimetypes.guess_type(str(full_path))[0] or "application/octet-stream")
+            response.headers["Content-Encoding"] = "gzip"
+        else:
+            response = super().file_response(full_path, stat_result, scope, status_code)
+        if packed.is_file():
+            response.headers["Vary"] = "Accept-Encoding"
         named_by_content = Path(full_path).parent.name == "assets"  # the build puts a hash in these names
         response.headers["Cache-Control"] = "public, max-age=31536000, immutable" if named_by_content else "no-cache"
         return response
@@ -111,6 +125,7 @@ app.include_router(router, prefix="/api/v1")
 app.include_router(sessions_router, prefix="/api/v1")
 app.include_router(insights_router, prefix="/api/v1")
 app.include_router(agents_router, prefix="/api/v1")
+app.include_router(lab_router, prefix="/api/v1")
 
 
 @app.get("/api/v1/scoreboard")

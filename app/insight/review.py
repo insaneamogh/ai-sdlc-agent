@@ -286,6 +286,9 @@ def _functions(project: Project, source: Source) -> Iterator[Mark]:
         else:
             empty = not real and node.type not in ("arrow_function", "function_expression", "constructor_declaration") and function.name not in ("constructor", "init")
             empty = empty and not any(c.type.endswith("comment") for c in function.body.children)
+        empty = empty and not (source.name.endswith((".ino", ".pde")) and function.name in ("setup", "loop"))  # an Arduino program must have both
+        names = function.name.split("::")  # in C++, creating and destroying often needs no work of its own
+        empty = empty and not (source.language == "cpp" and ("~" in function.name or len(names) > 1 and names[-1] == names[-2] or re.match(r"\s*(explicit\s+)?" + re.escape(names[-1]) + r"\s*\(", source.lines[function.start - 1])))
         given = _parameters(source, function)
         chosen = len(project.graph.by_name.get(function.name, ())) > 1 or given and all(p.startswith("_") for p in given)  # one of several with this name, or meant to do nothing
         if empty and not abstract and not test and not chosen and function.name and not function.name.startswith("__"):
@@ -305,7 +308,7 @@ def _functions(project: Project, source: Source) -> Iterator[Mark]:
             inside = [c for c in block.named_children if "comment" not in c.type]
             for one, after in zip(inside, inside[1:]):
                 leaves = one.type in ("return_statement", "raise_statement", "throw_statement", "break_statement", "continue_statement")
-                if leaves and after.type not in ("function_declaration", "case_clause", "default_clause", "labeled_statement", "class_declaration", "empty_statement"):
+                if leaves and after.type not in ("function_declaration", "case_clause", "default_clause", "labeled_statement", "class_declaration", "empty_statement") and not source.of(after).startswith("#"):
                     yield Mark("unreachable", source.path, after.start_point[0] + 1, inside[-1].end_point[0] + 1, f"Line {one.start_point[0] + 1} always leaves first.")
                     break
 
@@ -434,6 +437,8 @@ def _patterns(source: Source) -> Iterator[Mark]:
         for m in re.finditer(pattern, code, re.M):
             if rule == "crash-on-error" and "#[cfg(test)]" in source.code[: m.start()]:
                 continue
+            if rule == "same-compare" and source.language in ("c", "cpp") and (re.search(r"(typename|class)\s*$", code[: m.start()]) or "!=" in m[0]):
+                continue  # `template<typename T> T f()`, and `x != x`, which asks whether a number is none
             if rule == "sql-text" and re.search(r"\bIN\s*\(\s*\{\w+\}\s*\)[^{]*$", m[0] + code[m.end() : m.end() + 40].split("\n")[0], re.I):
                 continue  # a row of question marks
             line = source.line_at(m.start() + len(m[0]) - len(m[0].lstrip()), code)
@@ -485,6 +490,10 @@ def _imports(project: Project, source: Source, packages: Packages) -> Iterator[M
             elif packages.python_known and not re.match(r"(docs?|examples?)/", path) and not in_tests(path):
                 top = module.split(".")[0]
                 local = any(p.startswith(f"{top}/") or f"/{top}/" in p or p.endswith((f"/{top}.py", f"/{top}.pyi")) or p == f"{top}.py" for p in project.repo.paths)
+                kit = known.role == "hardware" if (known := knowledge.describe(top)) else False
+                on_board = kit and re.search(knowledge.ON_BOARD, source.code)  # comes with the Python on the board, or with ROS
+                if packages.ros and (kit or any(not f or path.startswith(f + "/") for f in packages.ros)) or on_board:
+                    continue
                 if top and top not in knowledge.STDLIB["python"] and not local and top.lower() not in packages.own and not packages.declares_python(module):
                     if (path, top) not in told:
                         told.add((path, top))
@@ -552,7 +561,9 @@ def _duplicates(project: Project) -> Iterator[Mark]:
             if function.end - function.start >= 4:
                 shape, size = _shape(source, function)
                 if size >= (40 if function.name else 120):
-                    groups[source.language, shape].append((source, function))
+                    # Arduino programs cannot share a file, so a copy in another one is no mistake.
+                    place = posixpath.dirname(source.path) if source.name.endswith((".ino", ".pde")) else ""
+                    groups[source.language, shape + place].append((source, function))
     for places in groups.values():
         outer = [(s, f) for s, f in places if not any(o is not f and s2 is s and o.start <= f.start and f.end <= o.end for s2, o in places)]
         if len(outer) > 1:
@@ -573,7 +584,7 @@ def _unused(project: Project, wiring: Wiring) -> Iterator[Mark]:
             continue
         path = project.graph.files[node]
         source = project.sources[path]
-        if source.language not in ("python", *SCRIPT) or in_tests(path) or project.by_tool(source) or symbol.name.startswith("__") or symbol.name in ("main", "constructor", "render", "default"):
+        if source.language not in ("python", *SCRIPT) or in_tests(path) or project.by_tool(source) or symbol.name.startswith("__") or symbol.name in ("main", "constructor", "render", "default", "generate_launch_description"):
             continue
         if any(symbol.name.startswith(start) and (len(start) > 2 or path == file) for file, start in built):
             continue
