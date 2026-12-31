@@ -148,6 +148,11 @@ function Elsewhere({ agents }) {
   const lines = [['Get the app on your computer', 'git clone https://github.com/insaneamogh/ai-sdlc-agent.git && cd ai-sdlc-agent && make install link'], ['In your project, connect every agent you have', 'sdlc connect'], ['See this page with your projects', 'sdlc web']];
   return (
     <section>
+      <h2 className="text-lg font-semibold">Two sign-ins, for two different things</h2>
+      <dl className="mb-10 mt-3 grid gap-px overflow-hidden rounded-xl border border-line bg-line sm:grid-cols-2">
+        <div className="bg-card p-5"><dt className="font-medium">Your account on this site</dt><dd className="mt-1.5 text-sm leading-relaxed text-soft">Keeps your explanations and settings. It does not matter which company vouches for you: this site cannot use your plan with them.</dd></div>
+        <div className="bg-card p-5"><dt className="font-medium">Your plan with Claude, ChatGPT or Google</dt><dd className="mt-1.5 text-sm leading-relaxed text-soft">Stays in the maker's own program on your computer. Our app there starts that program and reads its answer. No password or token ever leaves it.</dd></div>
+      </dl>
       <h2 className="text-lg font-semibold">Your agents are on your computer, so this part runs there</h2>
       <p className="mt-2 text-sm leading-relaxed text-soft">Three commands. No key and no account needed: {agents.map((a) => a.name).join(', ')} keep their own sign-in, and nothing of it comes to this site.</p>
       <ol className="mt-5 space-y-4">{lines.map(([title, line], i) => (

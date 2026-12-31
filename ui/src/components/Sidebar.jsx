@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { ArrowLeftRight, Bot, CircuitBoard, Code2, FileSearch, Footprints, GraduationCap, Home as HomeIcon, Layers, Loader2, LogOut, Plug, Plus, Ruler, Settings as SettingsIcon, Settings2, Ticket, Usb } from 'lucide-react';
+import { ArrowLeftRight, Bot, CircuitBoard, Code2, FileSearch, Footprints, GraduationCap, Home as HomeIcon, Layers, Loader2, LogOut, Play, Plug, Plus, Ruler, Settings as SettingsIcon, Settings2, Ticket, Usb } from 'lucide-react';
 import { listRuns } from '../api';
 import api from '../coding/api';
 import { ago, cx, isActive, Status } from '../coding/ui';
@@ -12,7 +12,7 @@ const under = (place) => (path) => path.split('?')[0].startsWith(place);
 // Address, icon, name, short name for phones, and when it is the current page (default: when the address is the same).
 export const SOFTWARE = [['/', Footprints, 'Explain', 'Explain'], ['/code', Code2, 'Build with an agent', 'Build'], ['/tickets', Ticket, 'Tickets and reviews', 'Tickets'], ['/agents', Plug, 'My agents', 'Agents'], ['/settings', SettingsIcon, 'Settings']];
 export const LAB = [
-  ['/lab', HomeIcon, 'Start', 'Start', (p) => p.split('?')[0] === '/lab'], ['/lab/learn', GraduationCap, 'Learning path', 'Learn', under('/lab/learn')], ['/lab/robots/rover', Bot, 'Robots', 'Robots', under('/lab/robots')], ['/lab/bench', CircuitBoard, 'Electronics bench', 'Bench', under('/lab/bench')],
+  ['/lab', HomeIcon, 'Start', 'Start', (p) => p.split('?')[0] === '/lab'], ['/lab/learn', GraduationCap, 'Learning path', 'Learn', under('/lab/learn')], ['/lab/robots/rover', Bot, 'Robots', 'Robots', under('/lab/robots')], ['/lab/run', Play, 'Run a real program', 'Run', under('/lab/run')], ['/lab/bench', CircuitBoard, 'Electronics bench', 'Bench', under('/lab/bench')],
   ['/lab/how', Settings2, 'How parts work', 'Parts', under('/lab/how')], ['/lab/design', Ruler, 'Design a robot', 'Design', under('/lab/design')], ['/lab/repos', FileSearch, 'Hardware projects', 'Projects', (p) => /^\/(lab\/repos|explain\/)/.test(p)], ['/lab/connect', Usb, 'Real devices', 'Devices', under('/lab/connect')],
 ];
 

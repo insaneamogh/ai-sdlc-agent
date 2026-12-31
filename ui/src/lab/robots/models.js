@@ -92,12 +92,27 @@ const goal = (x, y, r = 0.14) => `<geom name="goal" type="cylinder" pos="${x} ${
 export const TRACK = Array.from({ length: 97 }, (_, i) => { const a = (i / 96) * 2 * Math.PI; return [0.72 * Math.sin(a) * (1 + 0.18 * Math.cos(2 * a)), 0.55 - 0.55 * Math.cos(a) + 0.1 * Math.sin(3 * a) * Math.sin(a)]; });
 const line = TRACK.slice(1).map(([x, y], i) => { const [p, q] = TRACK[i]; return `<geom type="box" pos="${n((x + p) / 2)} ${n((y + q) / 2)} 0.0006" size="${n(Math.hypot(x - p, y - q) / 2 + 0.004)} 0.01 0.0005" euler="0 0 ${n((Math.atan2(y - q, x - p) * 180) / Math.PI)}" rgba="0.92 0.92 0.94 1" contype="0" conaffinity="0"/>`; }).join('');
 
+/** Closed courses for robots that look at the floor: a black line of 2 cm on white, once with gentle bends and once with square corners. */
+const rounded = (corners, r) => corners.flatMap((c, i) => {
+  const [a, b] = [corners[(i + corners.length - 1) % corners.length], corners[(i + 1) % corners.length]];
+  const to = (p) => { const d = Math.hypot(p[0] - c[0], p[1] - c[1]); return [c[0] + ((p[0] - c[0]) / d) * r, c[1] + ((p[1] - c[1]) / d) * r]; };
+  return r ? [to(a), c.map((x, k) => (x * 2 + to(a)[k] + to(b)[k]) / 4), to(b)] : [c];
+});
+const SQUARE = rounded([[0.6, 0], [0.6, 0.45], [1.05, 0.45], [1.05, 1.0], [-0.45, 1.0], [-0.45, 0]], 0);
+export const COURSES = { bends: TRACK, corners: [[0, 0], ...SQUARE, [0, 0]] };
+export const RING = 0.55; // radius of a sumo ring: black, with a white edge of 4 cm
+const paper = (x, y, a, b, colour) => `<geom type="box" pos="${x} ${y} 0.0002" size="${a} ${b} 0.0002" rgba="${colour}" contype="0" conaffinity="0"/>`;
+const tape = (points) => points.slice(1).map(([x, y], i) => { const [p, q] = points[i]; return `<geom type="box" pos="${n((x + p) / 2)} ${n((y + q) / 2)} 0.0008" size="${n(Math.hypot(x - p, y - q) / 2 + 0.0098)} 0.01 0.0004" euler="0 0 ${n((Math.atan2(y - q, x - p) * 180) / Math.PI)}" rgba="0.03 0.03 0.03 1" contype="0" conaffinity="0"/>`; }).join('');
+
 export const PLACES = {
   empty: { title: 'Empty floor', xml: FLOOR },
   room: { title: 'Room with boxes', xml: `${FLOOR}${ring.map((r, i) => wall(i, ...r)).join('')}${box('crate1', 1.25, 0, 0.07, 0.09, 0.16, 0.07, '0.55 0.38 0.2 1')}${box('crate2', 0.6, 0.75, 0.06, 0.1, 0.1, 0.06, '0.5 0.35 0.2 1')}${goal(2.05, 0)}` },
   wall: { title: 'Wall ahead', xml: `${FLOOR}${box('wall0', 1.3, 0, 0.08, 0.02, 0.7, 0.08, WALL)}` },
   maze: { title: 'Maze', xml: `${FLOOR}${[[-0.4, -0.9, 2.4, -0.9], [2.4, -0.9, 2.4, 1.2], [2.4, 1.2, -0.4, 1.2], [-0.4, 1.2, -0.4, -0.9], [0.4, -0.9, 0.4, 0.4], [1.0, 1.2, 1.0, -0.2], [1.65, -0.9, 1.65, 0.4]].map((r, i) => wall(i, ...r)).join('')}${goal(2.08, -0.6)}` },
   line: { title: 'Line on the floor', xml: `${FLOOR}${line}` },
+  bends: { title: 'Black line with bends', xml: `${FLOOR}${paper(0, 0.55, 1.15, 0.85, '0.9 0.9 0.88 1')}${tape(COURSES.bends)}` },
+  corners: { title: 'Black line with square corners', xml: `${FLOOR}${paper(0.3, 0.5, 1.0, 0.75, '0.9 0.9 0.88 1')}${tape(COURSES.corners)}` },
+  ring: { title: 'Sumo ring', xml: `${FLOOR}<geom type="cylinder" pos="0 0 0.0003" size="${RING} 0.0003" rgba="0.93 0.93 0.92 1" contype="0" conaffinity="0"/><geom type="cylinder" pos="0 0 0.0007" size="${RING - 0.04} 0.0003" rgba="0.05 0.05 0.05 1" contype="0" conaffinity="0"/>${box('rival', 0.33, 0.12, 0.04, 0.05, 0.06, 0.04, '0.55 0.3 0.28 1')}` },
   ramp: { title: 'Ramp of 15 degrees', xml: `${FLOOR}<geom name="ramp" type="box" pos="1.18 0 0.0955" size="0.6 0.35 0.02" euler="0 -15 0" rgba="0.36 0.38 0.43 1" friction="1 0.01 0.001"/>` },
   table: { title: 'Table with cubes', xml: `${FLOOR}${goal(0.16, 0.18, 0.045)}
     ${[['red', 0.2, 0, '0.86 0.24 0.26 1'], ['blue', 0.22, -0.1, '0.2 0.52 0.9 1'], ['yellow', 0.15, -0.16, '0.92 0.7 0.08 1']].map(([name, x, y, c]) => `<body name="${name}" pos="${x} ${y} 0.0125"><freejoint/><geom name="${name}" type="box" size="0.0125 0.0125 0.0125" mass="0.015" rgba="${c}" friction="1.2 0.02 0.001" condim="4" solimp="0.95 0.99 0.001"/></body>`).join('')}` },

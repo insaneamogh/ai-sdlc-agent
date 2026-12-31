@@ -7,7 +7,7 @@ import Home from './Home';
 const page = (get) => lazy(get);
 const PAGES = {
   learn: page(() => import('./LearnPath')), robots: page(() => import('./robots/Robots')), own: page(() => import('./robots/OwnRobot')), bench: page(() => import('./bench/Bench')),
-  how: page(() => import('./how/How')), design: page(() => import('./design/Design')), connect: page(() => import('./connect/Connect')), repos: page(() => import('./Repos')),
+  how: page(() => import('./how/How')), design: page(() => import('./design/Design')), connect: page(() => import('./connect/Connect')), repos: page(() => import('./Repos')), run: page(() => import('./run/Run')),
 };
 
 /** The robotics half of the app. path is what follows #/lab. */

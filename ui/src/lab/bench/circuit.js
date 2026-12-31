@@ -127,7 +127,7 @@ export function createCircuit({ board = 'uno', parts = [], wires = [], burnt = [
       pins[n] = { mode: 'output', value: Math.min(1, Math.max(0, value)) };
     },
     read(n, analog = false) {
-      if (analog && model === boards.uno && n < 6) n += 14;
+      if (analog && model.avr && n < 6) n += 14;
       const issue = pinIssue(model, n, analog ? 'adc' : 'input');
       if (issue) { warn('Pin ' + n + '. ' + issue); return 0; }
       if (!pins[n]) cpu.mode(n, 'input');

@@ -15,6 +15,7 @@ from starlette.datastructures import Headers
 
 from app.accounts import Accounts
 from app.api.account import router as account_router
+from app.api.signin import router as signin_router
 from app.api.agents import router as agents_router
 from app.api.insights import router as insights_router
 from app.api.lab import router as lab_router
@@ -121,6 +122,7 @@ async def show_error(request: Request, exc: SDLCError):
 
 
 app.include_router(account_router, prefix="/api/v1")
+app.include_router(signin_router, prefix="/api/v1")
 app.include_router(router, prefix="/api/v1")
 app.include_router(sessions_router, prefix="/api/v1")
 app.include_router(insights_router, prefix="/api/v1")

@@ -116,8 +116,10 @@ def open_session(request: Request, response: Response, user: dict) -> dict:
 # Hashing a password takes a moment, so these are plain functions: FastAPI runs them in a thread.
 @router.get("/auth/options")
 def options(request: Request):
+    from app.api import signin
+
     store = accounts(request)
-    return {"signup": not store.settings.local_token and (store.settings.allow_signup or store.is_empty), "first_account": store.is_empty and not store.settings.local_token, "local": bool(store.settings.local_token), "github": bool(store.settings.github_client_id and store.settings.github_client_secret)}
+    return {"signup": not store.settings.local_token and (store.settings.allow_signup or store.is_empty), "first_account": store.is_empty and not store.settings.local_token, "local": bool(store.settings.local_token), "github": bool(store.settings.github_client_id and store.settings.github_client_secret), **signin.offered(store.settings)}
 
 
 def _home(problem: str = "") -> RedirectResponse:

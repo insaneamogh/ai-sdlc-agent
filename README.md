@@ -70,6 +70,14 @@ other files, which error is raised where and who catches it, where its imports c
 the way from a click or a request (middleware), and what stays in memory at the end. For a change it shows both versions, and
 the step at which they part. Inputs that reach every branch are found for you, or type your own. Nothing is executed.
 
+### Two sign-ins, for two different things
+
+Your account on the site keeps your work: an email address, or Claude, Google or GitHub if the owner has set them up. That says who
+you are and nothing more. It does not let the site use your plan, and Anthropic does not allow that to sites like this one.
+
+Your plan is used on your own computer. `sdlc web` and `sdlc connect` start the program you already have, Claude Code, Codex or
+Antigravity, with the sign-in it already has. We never see a password or a token.
+
 ### Inside Claude Code, Codex, Cursor, Antigravity, Kiro and others
 
 Keep the agent you like and the plan you pay for. In your project:
@@ -155,6 +163,10 @@ A change ends with a verdict you can rely on:
 Click the name of the app at the top left and it changes from software to robots. The same two kinds of reader: "I am learning"
 for people who have never built anything, "I know my way" for engineers.
 
+- **Run a real program.** Take an Arduino robot from GitHub, paste a sketch or upload your own. The app works out which pins are
+  the left motor, the distance sensor or the floor sensors, and tells in plain words what one round of the loop does. Then the
+  program, unchanged, drives a rover or an arm in 3D: edit it, stop at any line, press its buttons, send it Bluetooth commands,
+  swap two motor wires. What the code does not say, such as whether a floor sensor reads high or low on black, is found by trying.
 - **Program a robot.** A rover, a robot arm (SO-100), a drone (Crazyflie), a dog (Unitree Go1) and one that balances, in
   [MuJoCo](https://mujoco.org), the physics engine robotics research uses, inside the browser. 18 lessons, each checked by what
   the robot really does. Programs are written in a small part of Python that can use the robot and nothing else.
@@ -167,10 +179,21 @@ for people who have never built anything, "I know my way" for engineers.
   drive the result.
 - **Your own robot.** Open a URDF or MuJoCo model with its meshes. It stays in your browser.
 - **Hardware code.** Firmware, robot models, ROS packages and KiCad files are read like any other project, with checks of their
-  own: pins used twice or wrongly, variables shared with an interrupt, inertias that cannot exist, topics nobody sends.
+  own: pins used twice or wrongly, variables shared with an interrupt, inertias that cannot exist, topics nobody sends, a
+  `turnLeft()` that turns right, a robot that takes "no echo" for a wall.
 - **Real devices.** A serial monitor and plotter over USB (Chrome and Edge), a live view of an SO-101 that can only read, and
   files that run a program from the simulator on an ESP32 rover, an SO-101 (LeRobot) or a Crazyflie (cflib). These files were
   tested against stand-ins, not on real robots.
+
+How well does it do on code it has never seen? 123 sketches from about 90 small robot and Arduino projects on GitHub were split in two
+halves by chance, and only one was looked at while building this. Of the 45 programs in the other half, 42 ran for 20 simulated
+seconds without an error, 28 of them with nothing left out. Of about 17 robots among them, 10 were recognised at the first try,
+and 14 after their ways of wiring were added.
+
+Runs Arduino C++ with classes, pointers, macros and several files, and the libraries Servo, NewPing, AFMotor, LiquidCrystal,
+SoftwareSerial, PID, QTRSensors, DHT, EEPROM and Button. Not simulated: templates, timer registers and interrupts of the chip, FreeRTOS tasks,
+Wi-Fi and I2C devices such as an MPU6050. The page lists what it left out. A statement takes 16 µs on average, so very tight timing
+differs from a real board. MicroPython is explained, but not run.
 
 The robot models come from [MuJoCo Menagerie](https://github.com/google-deepmind/mujoco_menagerie), reduced for the web by
 `ui/scripts/robots.mjs`. Their licences are beside them in `ui/public/robots`.
@@ -353,6 +376,8 @@ People connect their own model, GitHub, Jira, ClickUp and MCP servers in **Setti
 |---|---|---|
 | `ALLOW_SIGNUP` | `true` | `false` closes sign-up after the first account |
 | `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET` | | "Continue with GitHub". Make an [OAuth app](https://github.com/settings/developers) with the callback `https://YOUR-SITE/api/v1/auth/github/callback` |
+| `CLAUDE_CLIENT_ID`, `CLAUDE_CLIENT_SECRET` | | "Continue with Claude". Make an [OAuth app](https://platform.claude.com/customers/oauth-apps) (Sign in with Claude for individuals, confidential client) with the callback `https://YOUR-SITE/api/v1/auth/with/claude/callback`. Ten test users can sign in at once; for everybody, Anthropic reviews the app and wants a domain of your own |
+| `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` | | "Continue with Google", callback `https://YOUR-SITE/api/v1/auth/with/google/callback` |
 | `ANTHROPIC_API_KEY` with `USE_ANTHROPIC_KEY=true` | | A Claude key for the owner's account. `ANTHROPIC_MODEL` chooses the model |
 | `COOKIE_SECURE` | `false` | Set to `true` behind HTTPS |
 | `APP_SECRET_KEY` | created in `DATA_DIR` | Encrypts stored keys. Losing or changing it means connecting again |

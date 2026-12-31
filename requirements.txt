@@ -8,6 +8,7 @@ pydantic==2.10.4
 pydantic-settings==2.7.1
 loguru==0.7.3
 cryptography==51.0.1
+PyJWT==2.15.1
 
 # Terminal app
 rich==14.2.0

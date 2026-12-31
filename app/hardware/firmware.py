@@ -29,7 +29,7 @@ FOR_BOARDS = re.compile("|".join(p.pattern for p in (_ARDUINO, _IDF, _SMALL_PYTH
 OBJECTS: Dict[str, Tuple[Tuple[int, ...], str]] = {
     "DHT": ((0,), "temperature and humidity sensor"), "OneWire": ((0,), "one-wire bus"), "NewPing": ((0, 1), "distance sensor"), "Ultrasonic": ((0, 1), "distance sensor"), "LiquidCrystal": (tuple(range(11)), "text display"),
     "SoftwareSerial": ((0, 1), "extra serial port"), "Stepper": ((1, 2, 3, 4), "stepper motor"), "AccelStepper": ((1, 2, 3, 4), "stepper motor"), "Adafruit_NeoPixel": ((1,), "light strip"), "RF24": ((0, 1), "radio"),
-    "MFRC522": ((0, 1), "card reader"), "Encoder": ((0, 1), "wheel encoder"), "ESP32Encoder": ((), ""), "IRrecv": ((0,), "infrared receiver"), "IRsend": ((0,), "infrared sender"), "Bounce": ((0,), "button"), "ezButton": ((0,), "button"), "OneButton": ((0,), "button"),
+    "MFRC522": ((0, 1), "card reader"), "Encoder": ((0, 1), "wheel encoder"), "ESP32Encoder": ((), ""), "IRrecv": ((0,), "infrared receiver"), "IRsend": ((0,), "infrared sender"), "Bounce": ((0,), "button"), "Button": ((0,), "button"), "ezButton": ((0,), "button"), "OneButton": ((0,), "button"),
 }  # fmt: skip
 SERVO = {"Servo", "ESP32Servo", "PWMServo", "VarSpeedServo", "ServoTimer2"}
 _FIELDS = re.compile(r"\.\s*(\w*(?:_io_num|gpio_num|_gpio))\s*=\s*([\w()]+)")

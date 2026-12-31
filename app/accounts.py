@@ -143,13 +143,13 @@ class Accounts:
             raise ConflictError("There is already an account with this email address.") from None
         return self._one("SELECT * FROM users WHERE id = ?", user_id)
 
-    def sign_in_with(self, subject: str, email: str) -> dict:
+    def sign_in_with(self, subject: str, email: str, service: str = "GitHub") -> dict:
         """For someone whom another service vouches for. `subject` names them there for good, `email` is one it has checked."""
         known = self._one("SELECT users.* FROM users JOIN identities ON user_id = users.id WHERE subject = ?", subject)
         if known:
             return known
         if not email:
-            raise SDLCError("Your GitHub account has no verified email address, and a new account here needs one.")
+            raise SDLCError(f"{service} did not confirm your email address, and a new account here needs one. Use an email address and a password.")
         if self._one("SELECT 1 FROM users WHERE email = ?", email.strip().lower()):  # addresses here are not checked, so it may be someone else's account
             raise ConflictError("There is already an account with your email address here. Sign in with its password.")
         user = self.sign_up(email, secrets.token_urlsafe(32))

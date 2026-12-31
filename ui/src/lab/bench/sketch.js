@@ -1,176 +1,27 @@
 import { boards, pinIssue } from './boards';
 import { createCircuit } from './circuit';
+import { fail, isAssign, LIBRARIES, NUMBERS, parse } from './cpp';
+import { CONSTANTS, libraries } from './libs';
 
-function fail(line, message) { throw new Error('Line ' + line + '. ' + message); }
-const types = new Set('void bool boolean byte char int short long unsigned signed float double String Servo uint8_t uint16_t uint32_t int8_t int16_t int32_t size_t word'.split(' '));
-const modifiers = new Set(['static', 'const', 'volatile']);
-const assignment = '= += -= *= /= %= &= |= ^= <<= >>='.split(' ');
-const priority = [[], [','], assignment, ['?'], ['||'], ['&&'], ['|'], ['^'], ['&'], ['==', '!='], ['<', '>', '<=', '>='], ['<<', '>>'], ['+', '-'], ['*', '/', '%']];
-const precedence = new Map(priority.flatMap((ops, i) => ops.map(op => [op, i])));
-
-function lex(code) {
-  const pattern = /\s+|\/\/[^\n]*|\/\*[\s\S]*?\*\/|"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])'|0[xX][\da-fA-F]+[uUlL]*|0[bB][01]+[uUlL]*|(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?[fFuUlL]*|[a-zA-Z_]\w*|>>=|<<=|\+\+|--|&&|\|\||<<|>>|[+*/%&|^!<>=-]=|./g;
-  const tokens = [];
-  let line = 1;
-  code = code.replace(/^\s*#\s*include\s*[<"]([^>"]+)[>"].*$/gm, (s, name, index) => {
-    if (!['Arduino.h', 'Servo.h', 'ESP32Servo.h', 'math.h', 'stdint.h'].includes(name))
-      fail(code.slice(0, index).split('\n').length, 'This bench does not include ' + name + '.');
-    return s.replace(/[^\n]/g, '');
-  }).replace(/^[ \t]*#\s*define\s+(\w+)\s+(.+)$/gm, (_, name, value) => 'const auto ' + name + ' = ' + value.split('//')[0] + ';');
-  for (const [s] of code.matchAll(pattern)) {
-    if (!/^\s|^\/[/\*]/.test(s)) tokens.push({ s, line });
-    line += s.split('\n').length - 1;
-  }
-  tokens.push({ s: '', line });
-  return tokens;
-}
-
-export function parse(code) {
-  const tokens = lex(code), globals = [], functions = new Map();
-  let pos = 0;
-  const peek = () => tokens[pos].s;
-  const take = () => tokens[pos++];
-  const eat = s => peek() === s && take();
-  function need(s) {
-    if (!eat(s)) {
-      if (s === ';') fail(tokens[pos - 1]?.line || 1, 'Add a semicolon (;) after this statement.');
-      fail(tokens[pos].line, 'Expected "' + s + '" here.');
-    }
-  }
-  function name() {
-    if (!/^[a-zA-Z_]\w*$/.test(peek())) fail(tokens[pos].line, 'Give this a name.');
-    return take().s;
-  }
-  function type() {
-    const mods = [];
-    while (modifiers.has(peek())) mods.push(take().s);
-    const words = [];
-    if (eat('unsigned')) words.push('unsigned');
-    else eat('signed');
-    if (types.has(peek()) || peek() === 'auto') words.push(take().s);
-    if (words.includes('long') || words.includes('short')) eat('int');
-    return { type: words.join(' ') || 'int', constant: mods.includes('const'), static: mods.includes('static') };
-  }
-  function list(read, end) {
-    const a = [];
-    while (peek() !== end) {
-      a.push(read());
-      if (!eat(',')) break;
-    }
-    need(end);
-    return a;
-  }
-  function expr(min = 1) {
-    const { s, line } = take();
-    let a;
-    if (s === 'sizeof' && peek() === '(' && types.has(tokens[pos + 1].s)) {
-      take(); a = { op: 'size', type: type().type, line }; need(')');
-    } else if (s === '(') {
-      if (types.has(peek()) && tokens[pos + 1]?.s !== '(') {
-        const cast = type(); need(')');
-        a = { op: 'cast', ...cast, a: expr(14), line };
-      } else { a = expr(); need(')'); }
-    } else if (['+', '-', '!', '~', '++', '--', 'not', 'sizeof'].includes(s)) {
-      a = { op: 'prefix', s, a: expr(14), line };
-    } else if (/^\d|^\.\d|^["']/.test(s)) a = { op: 'literal', s, line };
-    else if (/^\w/.test(s)) a = { op: 'name', s, line };
-    else fail(line, 'Expected a value or variable here.');
-    while (true) {
-      if (eat('[')) { a = { op: 'index', a, b: expr(), line }; need(']'); continue; }
-      if (eat('.')) { a = { op: 'member', a, s: name(), line }; continue; }
-      if (eat('(')) { a = { op: 'call', a, args: list(() => expr(2), ')'), line }; continue; }
-      if (peek() === '++' || peek() === '--') { a = { op: 'post', a, s: take().s, line }; continue; }
-      const op = peek() === 'and' ? '&&' : peek() === 'or' ? '||' : peek();
-      const rank = precedence.get(op);
-      if (!rank || rank < min) return a;
-      take();
-      if (op === '?') {
-        const b = expr(); need(':');
-        a = { op, a, b, c: expr(2), line };
-      } else a = { op, a, b: expr(rank === 2 ? rank : rank + 1), line };
-    }
-  }
-  function declaration(t, first, line) {
-    const vars = [];
-    let id = first;
-    do {
-      const array = !!eat('[');
-      const size = array && peek() !== ']' ? expr() : null;
-      if (array) need(']');
-      let init;
-      if (eat('=')) init = eat('{') ? list(() => expr(2), '}') : expr(2);
-      vars.push({ id, array, size, init });
-      if (!eat(',')) break;
-      id = name();
-    } while (true);
-    need(';');
-    return { op: 'declare', ...t, vars, line };
-  }
-  function condition() { need('('); const a = expr(); need(')'); return a; }
-  function statement() {
-    const { s: op, line } = tokens[pos];
-    if (eat('{')) {
-      const body = [];
-      while (peek() && peek() !== '}') body.push(statement());
-      need('}');
-      return { op: 'block', body, line };
-    }
-    if (eat('if')) return { op, test: condition(), yes: statement(), no: eat('else') && statement(), line };
-    if (eat('while') || eat('switch')) return { op, test: condition(), body: statement(), line };
-    if (eat('case') || eat('default')) {
-      const value = op === 'case' && expr(); need(':'); return { op, value, line };
-    }
-    if (eat('for')) {
-      need('(');
-      const init = statement(), test = peek() !== ';' && expr(); need(';');
-      const update = peek() !== ')' && expr(); need(')');
-      return { op, init, test, update, body: statement(), line };
-    }
-    if (eat('do')) {
-      const body = statement(); need('while'); const test = condition(); need(';');
-      return { op, body, test, line };
-    }
-    if (eat('return') || eat('break') || eat('continue')) {
-      const value = op === 'return' && peek() !== ';' && expr(); need(';');
-      return { op, value, line };
-    }
-    if ((types.has(op) && tokens[pos + 1].s !== '(') || modifiers.has(op)) return declaration(type(), name(), line);
-    const value = peek() !== ';' && expr(); need(';');
-    return { op: 'expression', value, line };
-  }
-  while (peek()) {
-    if (eat(';')) continue;
-    const line = tokens[pos].line;
-    if (!types.has(peek()) && !modifiers.has(peek())) fail(line, 'Start with a type such as int or void.');
-    const t = type(), id = name();
-    if (eat('(')) {
-      if (peek() === 'void' && tokens[pos + 1].s === ')') take();
-      const params = list(() => {
-        const param = type(), id = name(), array = !!eat('[');
-        if (array) need(']');
-        return { ...param, id, array };
-      }, ')');
-      if (!eat(';')) functions.set(id, { ...t, params, body: statement(), line });
-    } else globals.push(declaration(t, id, line));
-  }
-  return { globals, functions };
-}
+export { parse };
 
 const val = (v, t = 'int') => ({ v, t });
+const CHIP = /^(PORT|PIN|DDR)[A-L]$|^(TCCR|OCR|TIMSK|ICR|TCNT|TIFR|ADCSR|ADMUX|SREG|EIMSK|EICRA|PCMSK|PCICR|WGM|COM|CS|OCIE|TOIE)\d\w*$|^(SREG|ADMUX|ADCSRA|EIMSK|EICRA|PCICR|ADPS\d)$/;
+const numeric = t => NUMBERS.has(t) || /^unsigned /.test(t);
 const floating = t => t === 'float' || t === 'double';
-function arithmetic(board) {
-  const bits = t => /8_t|char|byte|bool/.test(t) ? 8 : /16_t|short|word/.test(t) ? 16 : /32_t|long/.test(t) ? 32 : board.bits;
+function arithmetic(board, loose) {
+  const bits = t => /64_t/.test(t) ? 64 : /8_t|char|byte|bool/.test(t) ? 8 : /16_t|short|word/.test(t) ? 16 : /32_t|long/.test(t) ? 32 : board.bits;
   const unsigned = t => /^(u|byte|word|size_t)/.test(t);
   function cast(v, t) {
-    if (t === 'String') return val(String(v), t);
-    if (t === 'Servo') return val(v || { angle: 90 }, t);
     if (floating(t)) return val(t === 'double' && board.bits === 32 ? +v : Math.fround(v), t);
     if (t === 'bool' || t === 'boolean') return val(+!!v, t);
+    if (/64_t/.test(t)) return val(Math.trunc(v), t); // exact up to 9 quadrillion
     const shift = 32 - bits(t);
     return val(unsigned(t) ? (v << shift) >>> shift : (v << shift) >> shift, t);
   }
   function promote(t) {
     if (bits(t) < board.bits || /^bool/.test(t)) return 'int';
+    if (/64_t/.test(t)) return t;
     return (unsigned(t) ? 'unsigned ' : '') + (bits(t) > board.bits || t.includes('long') ? 'long' : 'int');
   }
   function binary(op, a, b, line) {
@@ -181,11 +32,11 @@ function arithmetic(board) {
     if (floating(a.t) || floating(b.t)) t = a.t === 'double' || b.t === 'double' ? 'double' : 'float';
     if (op === '<<' || op === '>>') t = l;
     const x = str ? a.v : cast(a.v, t).v, y = str ? b.v : cast(b.v, t).v;
-    if ((op === '/' || op === '%') && !y && !floating(t)) fail(line, 'Cannot divide by zero.');
+    if ((op === '/' || op === '%') && !y && !floating(t)) return loose ? val(-1) : fail(line, 'Cannot divide by zero.');
     switch (op) {
-      case '+': return cast(x + y, str ? 'String' : t);
+      case '+': return str ? val(x + y, 'String') : cast(x + y, t);
       case '-': return cast(x - y, t);
-      case '*': return cast(floating(t) ? x * y : Math.imul(x, y), t);
+      case '*': return cast(floating(t) || /64_t/.test(t) ? x * y : Math.imul(x, y), t);
       case '/': return cast(x / y, t);
       case '%': return cast(x % y, t);
       case '<<': return cast(x << y, t);
@@ -204,9 +55,10 @@ function arithmetic(board) {
   }
   function literal(s) {
     if (/^['"]/.test(s)) {
-      const text = s.slice(1, -1).replace(/\\(.)/g, (_, c) => ({ n: '\n', t: '\t', r: '\r', 0: '\0' }[c] ?? c));
+      const text = s.slice(1, -1).replace(/\\(x[\da-fA-F]{1,2}|[0-7]{1,3}|.)/g, (_, c) => ({ n: '\n', t: '\t', r: '\r', a: '\x07', b: '\b' }[c] ?? (/^x./.test(c) ? String.fromCharCode(parseInt(c.slice(1), 16)) : /^[0-7]/.test(c) ? String.fromCharCode(parseInt(c, 8)) : c)));
       return s[0] === '"' ? val(text, 'String') : val(text.charCodeAt(0), 'char');
     }
+    s = s.replace(/'/g, '');
     const radix = /^0[xb]/i.test(s);
     if (!radix && /[.ef]/i.test(s)) return cast(parseFloat(s), 'float');
     const n = /^0[0-7]+[ul]*$/i.test(s) ? parseInt(s, 8) : Number(s.replace(/[ul]+$/i, ''));
@@ -216,90 +68,329 @@ function arithmetic(board) {
   return { cast, binary, literal, bits };
 }
 
-function scope(parent) {
+/** Names in one block. In a method, the fields of the object stand behind the local names. */
+function scope(parent, self) {
   const values = new Map();
-  return { get: id => values.get(id) ?? parent?.get(id), set: (id, x) => values.set(id, x) };
+  const it = { self: self || parent?.self, get: id => values.get(id) ?? self?.f[id] ?? parent?.get(id), own: id => values.get(id), set: (id, x) => values.set(id, x) };
+  return it;
 }
+const chars = cells => { const a = cells.map(c => c.v); const end = a.indexOf(0); return String.fromCharCode(...(end < 0 ? a : a.slice(0, end))); };
 
-function interpreter(program, runtime) {
+function interpreter(program, runtime, loose) {
   const { circuit } = runtime, board = circuit.model;
-  const { cast, binary, literal, bits } = arithmetic(board);
+  const math = arithmetic(board, loose), { literal, bits } = math;
   const global = scope(), statics = new Map();
+  const isClass = t => program.classes.has(t);
+  const isLibrary = t => t === 'Servo' || [...program.libraries].some(l => LIBRARIES[l].includes(t));
+  const stranger = t => !numeric(t) && !['auto', 'function', 'array', 'ptr'].includes(t) && !isClass(t) && !isLibrary(t);
+
+  /** What a value says when it is printed or joined to a text. */
+  function text(x, format) {
+    if (!x) return '';
+    if (Array.isArray(x.v)) return chars(x.v);
+    if (x.t === 'ptr') return x.v ? chars(x.v.a.slice(x.v.i)) : '';
+    if (x.t === 'char' && format == null) return String.fromCharCode(x.v);
+    if (floating(x.t)) return Number.isFinite(x.v) ? x.v.toFixed(Math.max(0, Math.min(10, format ?? 2))) : Number.isNaN(x.v) ? 'nan' : 'inf';
+    if (typeof x.v === 'number' && [2, 8, 16].includes(format)) return (x.v < 0 ? x.v >>> 0 : x.v).toString(format).toUpperCase();
+    return String(x.v);
+  }
+  const copy = v => v?.cls ? { cls: v.cls, f: Object.fromEntries(Object.entries(v.f).map(([k, c]) => [k, dup(c)])) } : v;
+  const dup = c => Array.isArray(c.v) ? { ...c, v: c.v.map(dup) } : { ...c, v: copy(c.v) };
+  /** A value in a variable of type t. */
+  function cast(v, t, ptr) {
+    if (ptr || t === 'ptr') return val(Array.isArray(v) ? { a: v, i: 0 } : v || 0, 'ptr');
+    if (t === 'function' || t === 'array') return val(v, t);
+    if (t === 'String') return val(Array.isArray(v) ? chars(v) : v?.a ? chars(v.a.slice(v.i)) : String(v), t);
+    if (v !== null && typeof v === 'object') return val(isClass(t) ? copy(v) : v, numeric(t) ? (Array.isArray(v) ? 'array' : v.a ? 'ptr' : v.cls || v.lib) : t);
+    if (!numeric(t)) return val(v, t);
+    if (typeof v === 'string') v = v.length === 1 ? v.charCodeAt(0) : 1;
+    return math.cast(v, t);
+  }
+  const { make, call: method } = libraries(runtime, { val, cast, text });
+
   const constants = { HIGH: 1, LOW: 0, INPUT: 0, OUTPUT: 1, INPUT_PULLUP: 2, CHANGE: 1, FALLING: 2, RISING: 3,
-    true: 1, false: 0, LED_BUILTIN: board === boards.uno ? 13 : 2, HEX: 16, DEC: 10, OCT: 8, BIN: 2 };
+    true: 1, false: 0, NULL: 0, nullptr: 0, LED_BUILTIN: board.avr ? 13 : 2, HEX: 16, DEC: 10, OCT: 8, BIN: 2,
+    ...(board.avr ? { SDA: board.analog[4], SCL: board.analog[5], SS: 10, MOSI: 11, MISO: 12, SCK: 13 } : { SDA: 21, SCL: 22, SS: 5, MOSI: 23, MISO: 19, SCK: 18 }), Serial: 1, Serial1: 1, Serial2: 1, Serial3: 1 };
   board.analog.forEach((n, i) => { constants['A' + i] = n; });
-  for (const [id, v] of Object.entries(constants)) global.set(id, { ...val(v), constant: true });
-  global.set('PI', { ...val(Math.PI, 'float'), constant: true });
+  if (loose) { constants.A6 ??= 20; constants.A7 ??= 21; if (!board.avr) [16, 5, 4, 0, 2, 14, 12, 13, 15].forEach((n, i) => { constants['D' + i] = n; }); }
+  for (const [id, v] of Object.entries({ ...(program.libraries.size ? CONSTANTS : {}), ...constants })) global.set(id, { ...val(v), constant: true });
+  for (const [id, v] of Object.entries({ PI: Math.PI, M_PI: Math.PI, TWO_PI: 2 * Math.PI, HALF_PI: Math.PI / 2, DEG_TO_RAD: Math.PI / 180, RAD_TO_DEG: 180 / Math.PI })) global.set(id, { ...val(v, 'float'), constant: true });
   runtime.get = id => global.get(id)?.v;
+  runtime.names = () => program.globals.filter(g => !g.hidden).flatMap(g => g.vars.map(v => [v.id, global.get(v.id)])).filter(([, x]) => x && !x.constant);
   let depth = 0;
-  function* call(name, args, line) {
-    const fn = program.functions.get(name);
-    if (!fn) fail(line, 'No function named ' + name + '. Check its spelling.');
-    if (++depth > 48) fail(line, 'Too many nested calls. Check your stopping condition.');
-    if (fn.params.length !== args.length) fail(line, name + ' expects ' + fn.params.length + ' arguments.');
-    const local = scope(global);
-    fn.params.forEach((p, i) => local.set(p.id, p.array ? args[i] : cast(args[i].v, p.type)));
+
+  /** The one of several functions with this name that fits what it is given. */
+  function choose(list, args) {
+    const fits = (list || []).filter(f => (args.length <= f.params.length || f.params.open) && f.params.slice(args.length).every(p => p.init));
+    if (fits.length < 2) return fits[0];
+    const kind = (t, ptr) => ptr ? 'ptr' : t === 'String' ? 's' : floating(t) ? 'f' : numeric(t) ? 'n' : t;
+    const score = f => f.params.reduce((s, p, i) => s + (args[i] ? (p.type === args[i].t) + 2 * (kind(p.type, p.ptr) === kind(args[i].t)) : -1), 0);
+    return fits.sort((a, b) => score(b) - score(a))[0];
+  }
+  const inherited = cls => { const all = []; for (let c = program.classes.get(cls); c && !all.includes(c); c = program.classes.get(c.base)) all.push(c); return all; };
+  const find = (cls, name) => inherited(cls).map(c => c.methods.get(name)).find(Boolean);
+
+  function* invoke(fn, args, line, self, name = 'This function') {
+    if (++depth > 120) fail(line, name + '() calls itself again and again. Each call takes some of the 2 kB of memory of an Uno, until the board crashes. Use a loop.');
+    const local = scope(global, self);
+    for (let i = 0; i < fn.params.length; i++) {
+      const p = fn.params[i];
+      const x = args[i] || (p.init && (yield* evaluate(p.init, local)));
+      if (!x) fail(line, name + ' expects ' + fn.params.length + ' arguments.');
+      const given = x.cell || x;
+      local.set(p.id || '#' + i, p.array ? cast(given.v, 'ptr') : p.ref ? given : cast(x.v, p.type === 'auto' ? x.t : p.type, p.ptr));
+    }
+    for (const { id, args: list } of fn.inits || []) yield* start(self, id, list, local, line);
     const result = yield* execute(fn.body, local);
     depth--;
-    return cast(result?.value?.v ?? 0, fn.type);
+    const out = result?.value;
+    if (fn.type === 'void' || !out) return val(0);
+    return fn.ref ? out : fn.type === 'auto' ? out : cast(out.v, fn.type, fn.ptr);
   }
+  /** One entry of `Motor(int p) : pin(p), speed(0)`. */
+  function* start(self, id, list, env, line) {
+    const args = [];
+    for (const a of list) args.push(yield* argument(a, env));
+    if (program.classes.has(id) && id !== self.cls) { const fn = choose(program.classes.get(id).makers, args); if (fn) yield* invoke(fn, args, line, self, id); return; }
+    const cell = self.f[id];
+    if (!cell) fail(line, 'This class has no field named ' + id + '.');
+    if (isClass(cell.t) && !args[0]?.v?.cls) cell.v = (yield* build(cell.t, args, line)).v;
+    else if (isLibrary(cell.t) && !args[0]?.v?.lib) cell.v = make(cell.t, args);
+    else if (args.length) cell.v = cast(args[0].v, cell.t).v;
+  }
+  /** A new object of a class or library. */
+  function* build(type, args, line, list) {
+    if (isLibrary(type)) return val(make(type, args), type);
+    if (!isClass(type)) { runtime.note(type + ' comes from a library this lab does not have. Its commands do nothing here.', line); return val({ lib: '?', type }, type); }
+    const self = { cls: type, f: {} };
+    const chain = inherited(type).reverse(), env = scope(global, self);
+    for (const c of chain) for (const field of c.fields) {
+      for (const v of field.vars) {
+        const key = c.name + '::' + v.id;
+        if (field.static) { if (!statics.has(key)) statics.set(key, yield* create(v, field, env)); self.f[v.id] = global.own(key) || statics.get(key); } else self.f[v.id] = yield* create(v, field, env);
+      }
+    }
+    const own = program.classes.get(type);
+    if (list && !own.makers.length) {
+      const names = chain.flatMap(c => c.fields.filter(f => !f.static).flatMap(f => f.vars));
+      for (let i = 0; i < list.length; i++) if (names[i]) self.f[names[i].id] = yield* create({ ...names[i], init: list[i] }, {}, env);
+      return val(self, type);
+    }
+    const makers = [...inherited(type)].find(c => c.makers.length)?.makers;
+    const fn = choose(makers, args);
+    if (fn) yield* invoke(fn, args, line, self, type);
+    else if (args.length && makers) fail(line, 'No constructor of ' + type + ' takes ' + args.length + ' values.');
+    return val(self, type);
+  }
+  /** The variable that a declaration makes. */
+  function* create(v, node, env, dims = v.dims) {
+    const { line } = node;
+    if (++runtime.made > 60000) fail(line, 'This needs more memory than the board has.');
+    const items = v.init?.op === 'list' ? v.init.items : null;
+    if (dims?.length) {
+      let list = items;
+      if (!list && v.init) { const x = yield* evaluate(v.init, env); if (Array.isArray(x.v)) return { v: x.v.map(dup), t: 'array' }; list = Array.from(text(x) + '\0', c => ({ op: 'value', x: val(c.charCodeAt(0), 'char') })); }
+      const n = dims[0] ? (yield* evaluate(dims[0], env)).v : list?.length ?? 0;
+      if (!Number.isInteger(n) || n < (list?.length ?? 0) || n > 4096 || (dims.length > 1 && n > 256)) fail(line, 'Choose an array size up to 4096 that fits all the values.');
+      const out = [];
+      for (let i = 0; i < n; i++) out.push(yield* create({ ...v, args: undefined, init: list?.[i] }, node, env, dims.slice(1)));
+      return { v: out, t: 'array', constant: node.constant };
+    }
+    let x;
+    if (!v.ptr && (isClass(v.type) || isLibrary(v.type) || stranger(v.type))) {
+      const args = [];
+      for (const a of v.args || (items && !(isClass(v.type) && !program.classes.get(v.type).makers.length) ? items : [])) args.push(yield* argument(a, env));
+      if (v.init && !items) { const from = yield* evaluate(v.init, env); x = from.v?.cls || from.v?.lib ? cast(from.v, v.type) : yield* build(v.type, [from], line); } else x = yield* build(v.type, args, line, items);
+    } else if (v.type === 'auto' && v.init) { const from = yield* evaluate(v.init, env); x = Array.isArray(from.v) ? cast(from.v, 'ptr') : val(copy(from.v), from.t); } else {
+      const init = items ? (items[0] ? yield* evaluate(items[0], env) : val(0)) : v.init ? yield* evaluate(v.init, env) : v.args?.length ? yield* evaluate(v.args[0], env) : val(v.type === 'String' && !v.ptr ? '' : 0);
+      if (v.ref) return init.cell || init;
+      x = cast(init.v, v.type, v.ptr);
+      if (v.type === 'String' && !v.ptr && init.t === 'char') x = val(text(init), 'String');
+      else if (v.type === 'String' && !v.ptr && floating(init.t)) x = val(text(init), 'String');
+    }
+    x.constant = node.constant && !v.ptr && !v.chars;
+    return x;
+  }
+  function* argument(node, env) { const x = yield* evaluate(node, env); return { ...x, cell: x }; }
+  const point = (x, line) => { const p = x.t === 'array' ? { a: x.v, i: 0 } : x.v; if (!p?.a) fail(line, 'This pointer points at nothing.'); const cell = p.a[p.i]; if (!cell) fail(line, 'This pointer is past the end of its array.'); return cell; };
+
   function* evaluate(node, env) {
     const { op, s, line } = node;
     const read = n => evaluate(n, env);
-    if (op === 'literal') return literal(s);
-    const bytes = t => floating(t) ? (t === 'double' && board.bits === 32 ? 8 : 4) : bits(t) / 8;
-    if (op === 'size') return val(bytes(node.type), 'size_t');
+    if (op === 'literal') return node.known ||= literal(s, line);
+    if (op === 'value') return node.x;
+    const bytes = t => t === 'ptr' ? 2 : floating(t) ? (t === 'double' && board.bits === 32 ? 8 : 4) : bits(t) / 8;
+    const size = x => Array.isArray(x.v) ? x.v.reduce((n, c) => n + size(c), 0) : x.v?.cls ? Object.values(x.v.f).reduce((n, c) => n + size(c), 0) : x.t === 'String' ? 6 : bytes(x.t);
+    if (op === 'size') return val(node.ptr ? 2 : isClass(node.type) ? size(yield* build(node.type, [], line)) : bytes(node.type), 'size_t');
+    if (op === 'lambda') return val({ ...node.fn, env }, 'function');
+    if (op === 'list' || op === 'array') { const from = op === 'list' ? node.items : node.a.items, out = []; for (const n of from) { const x = yield* read(n); out.push(op === 'array' ? cast(x.v, node.type) : { ...x }); } return val(out, 'array'); }
+    if (op === 'given') { yield* execute(node.declare, env); return env.get(node.declare.vars[0].id); }
+    if (op === 'new') {
+      if (node.size) { const n = (yield* read(node.size)).v, a = []; if (!(n >= 0 && n <= 4096)) fail(line, 'Choose an array size up to 4096 that fits all the values.'); for (let i = 0; i < n; i++) a.push(yield* create({ type: node.type, ptr: node.ptr, dims: [] }, node, env)); return val({ a, i: 0 }, 'ptr'); }
+      const args = []; for (const a of node.args) args.push(yield* argument(a, env));
+      return val({ a: [numeric(node.type) ? cast(args[0]?.v ?? 0, node.type) : yield* build(node.type, args, line)], i: 0 }, 'ptr');
+    }
     if (op === 'name') {
-      const x = env.get(s);
+      if (s === 'this' && env.self) return val({ a: [val(env.self, env.self.cls)], i: 0 }, 'ptr');
+      const x = (node.of && (global.own(node.of + '::' + s) || statics.get(node.of + '::' + s))) || env.get(s);
       if (x) return x;
       if (program.functions.has(s)) return val(s, 'function');
+      const bin = /^B([01]{1,8})$/.exec(s);
+      if (bin) return val(parseInt(bin[1], 2));
+      if (program.missing.size) { runtime.note('"' + s + '" belongs to a library this lab does not have. It counts as 0 here.', line); return val(0); }
+      if (loose && CHIP.test(s)) { runtime.note(s + ' is a switch inside the real chip. Setting it changes nothing here.', line); const cell = val(0, 'byte'); global.set(s, cell); return cell; }
+      if (CHIP.test(s)) fail(line, s + ' is a switch inside the real chip. This lab only knows commands such as digitalWrite() and analogWrite().');
       fail(line, 'Unknown name "' + s + '". Declare it first.');
     }
+    if (op === 'address') {
+      if (node.a.op === 'index') { const list = yield* read(node.a.a), i = (yield* read(node.a.b)).v; const p = list.t === 'ptr' ? list.v : { a: list.v, i: 0 }; return val({ a: p.a, i: p.i + i }, 'ptr'); }
+      const x = yield* read(node.a);
+      return x.t === 'function' ? x : val(x.t === 'array' ? { a: x.v, i: 0 } : { a: [x], i: 0 }, 'ptr');
+    }
+    if (op === 'deref') { const x = yield* read(node.a); return x.t === 'function' ? x : point(x, line); }
+    if (op === 'member') {
+      const x = yield* read(node.a), o = (node.arrow ? point(x, line) : x).v;
+      if (o?.lib === '?') return val(0);
+      if (!o?.cls) fail(line, node.s === 'length' || isLibrary(x.t) ? 'Call this method with parentheses.' : '"' + (node.a.s || 'This') + '" has no part named ' + s + '.');
+      return o.f[s] || fail(line, o.cls + ' has no part named ' + s + '.');
+    }
     if (op === 'call') {
-      const args = [];
-      for (const arg of node.args) args.push({ ...yield* read(arg) });
-      const { s: id, a: object } = node.a;
-      if (object) {
-        if (object.s === 'Serial') return yield* runtime.builtin('Serial.' + id, args, line);
-        const servo = yield* read(object);
-        if (servo.t === 'Servo') return yield* runtime.builtin('Servo.' + id, args, line, servo.v);
+      const { a: target } = node, id = target.s;
+      if (target.op === 'member') {
+        if (/^Serial\d?$/.test(target.a.s) && !env.own?.(target.a.s)) { const args = []; for (const a of node.args) args.push(yield* argument(a, env)); return yield* runtime.builtin('Serial.' + id, args, line); }
+        if (program.libraries.has('EEPROM.h') && target.a.s === 'EEPROM') { const args = []; for (const a of node.args) args.push(yield* argument(a, env)); return memory(id, args, line); }
+        if (loose && target.a.op === 'name' && !env.get(target.a.s)) { for (const a of node.args) yield* read(a); runtime.note(target.a.s + '.' + id + '() does nothing here: this lab does not have that library.', line); return val(0); }
+        const x = yield* read(target.a), args = [];
+        for (const a of node.args) args.push(yield* argument(a, env));
+        const held = target.arrow || (x.t === 'ptr' && x.v) ? point(x, line) : x, o = held.v;
+        if (o?.cls) {
+          const fn = choose(find(o.cls, id), args);
+          if (fn) return yield* invoke(fn, args, line, o, id);
+          if (o.f[id]?.t === 'function') return yield* apply(o.f[id].v, args, line);
+          fail(line, o.cls + ' has no function ' + id + '() that takes ' + args.length + ' values.');
+        }
+        if (o?.lib) return yield* method(o, id, args, line);
+        if (held.t === 'String') return string(held, id, args, line);
         fail(line, 'This object has no method named ' + id + '.');
       }
-      if (types.has(id)) return cast(args[0]?.v, id);
+      const args = [];
+      for (const a of node.args) args.push(yield* argument(a, env));
+      if (target.op !== 'name') return yield* apply((yield* read(target)).v, args, line);
+      const mine = !target.of && env.self && choose(find(env.self.cls, id), args);
+      if (mine) return yield* invoke(mine, args, line, env.self, id);
+      if (target.of && isClass(target.of)) { const fn = choose(find(target.of, id), args); if (fn) return yield* invoke(fn, args, line, env.self || { cls: target.of, f: {} }, id); }
+      const local = env.get(id);
+      if (local?.t === 'function' || local?.t === 'ptr') return yield* apply(local.t === 'ptr' ? point(local, line).v : local.v, args, line);
       if (program.functions.has(id)) return yield* call(id, args, line);
+      if (numeric(id)) return id === 'String' ? val(text(args[0], args[1]?.v), 'String') : cast(args[0]?.v ?? 0, id);
+      if (isClass(id) || isLibrary(id)) return yield* build(id, args, line);
       return yield* runtime.builtin(id, args, line);
     }
     const a = yield* read(node.a);
-    if (op === 'cast') return cast(a.v, node.type);
+    if (op === 'cast') return node.type === 'void' ? val(0) : cast(a.t === 'char' && node.type === 'String' ? text(a) : a.v, node.type, node.ptr && node.type !== 'String');
     if (op === 'index') {
       const i = (yield* read(node.b)).v;
-      if (!Array.isArray(a.v) || !Number.isInteger(i) || i < 0 || i >= a.v.length) fail(line, 'Array index ' + i + ' is out of range.');
-      return a.v[i];
+      if (a.t === 'String') return val(a.v.charCodeAt(i) || 0, 'char');
+      const p = a.t === 'ptr' ? a.v : { a: a.v, i: 0 };
+      if (!Array.isArray(p?.a) || !Number.isInteger(i) || p.i + i < 0 || p.i + i >= p.a.length) fail(line, 'Array index ' + i + ' is out of range.');
+      return p.a[p.i + i];
     }
     if (op === '?') return yield* read(a.v ? node.b : node.c);
     if (op === '&&') return val(+(!!a.v && !!(yield* read(node.b)).v));
     if (op === '||') return val(+(!!a.v || !!(yield* read(node.b)).v));
     const store = value => {
       if (a.constant) fail(line, 'This value is constant. Remove const to change it.');
-      if (!['index', 'name'].includes(node.a.op) || Array.isArray(a.v)) fail(line, 'Choose a variable to change.');
+      if (!['index', 'name', 'member', 'deref', 'call', 'prefix'].includes(node.a.op) || Array.isArray(a.v)) fail(line, 'Choose a variable to change.');
       if (typeof value.v === 'string' && value.v.length > 65536) fail(line, 'This string is too long.');
-      a.v = cast(value.v, a.t).v;
+      a.v = a.t === 'String' ? text(value) : a.t === 'ptr' ? cast(value.v, 'ptr').v : cast(value.v, a.t).v;
       return a;
     };
+    const combine = (o, x, y) => {
+      const p = x.t === 'array' ? cast(x.v, 'ptr') : x, q = y.t === 'array' ? cast(y.v, 'ptr') : y;
+      if ((p.t === 'ptr' || q.t === 'ptr') && p.t !== 'String' && q.t !== 'String') {
+        if (p.v && !q.v?.a && (o === '+' || o === '-')) return val({ a: p.v.a, i: p.v.i + (o === '+' ? q.v : -q.v) }, 'ptr');
+        if (o === '-' && p.v && q.v) return val(p.v.i - q.v.i);
+        const same = p.v?.a && q.v?.a ? p.v.a === q.v.a && p.v.i === q.v.i : !p.v === !q.v;
+        if (o === '==' || o === '!=') return val(+(same === (o === '==')));
+        if (p.v?.a && q.v?.a) return math.binary(o, val(p.v.i), val(q.v.i), line);
+      }
+      if (x.t === 'String' || y.t === 'String') { x = val(text(x), 'String'); y = val(text(y), 'String'); }
+      return math.binary(o, x, y, line);
+    };
     if (op === 'prefix' || op === 'post') {
-      if (s === 'sizeof') return val(Array.isArray(a.v) ? a.v.length * bytes(a.v[0]?.t || 'int') : bytes(a.t), 'size_t');
+      if (s === 'sizeof') return val(size(a), 'size_t');
       if (s === '!' || s === 'not') return val(+!a.v);
-      if (s === '~') return binary('^', a, val(-1), line);
-      if (s === '+' || s === '-') return binary(s, val(0), a, line);
+      if (s === '~') return combine('^', a, val(-1));
+      if (s === '+') return { ...a };
+      if (s === '-') return combine('-', val(0), a);
       const was = { ...a };
-      store(binary(s[0], a, val(1), line));
+      store(combine(s[0], a, val(1)));
       return op === 'post' ? was : a;
     }
-    if (op === 'member') fail(line, 'Call this method with parentheses.');
     const before = { ...a }, b = yield* read(node.b);
-    if (assignment.includes(op)) return store(op === '=' ? b : binary(op.slice(0, -1), before, b, line));
-    return binary(op, before, b, line);
+    if (isAssign(op)) {
+      if (op === '=' && b.t === 'array' && a.v?.cls) { a.v = (yield* build(a.t, [], line, node.b.items)).v; return a; }
+      return store(op === '=' ? b : combine(op.slice(0, -1), before, b));
+    }
+    return combine(op, before, b);
   }
+
+  /** What a variable that holds a function does when it is called. */
+  function* apply(f, args, line) {
+    if (typeof f === 'string') return yield* call(f, args, line);
+    if (!f?.body) fail(line, 'There is no function to call here.');
+    return yield* invoke({ ...f }, args, line, f.env?.self);
+  }
+  function* call(name, args, line) {
+    if (typeof name !== 'string') return yield* apply(name, args, line);
+    const list = program.functions.get(name);
+    if (!list) fail(line, 'No function named ' + name + '. Check its spelling.');
+    const fn = choose(list, args);
+    if (!fn) fail(line, name + ' expects ' + list[0].params.length + ' arguments.');
+    return yield* invoke(fn, args, line, null, name);
+  }
+
+  const cells = [];
+  function memory(id, args, line) {
+    const at = args[0]?.v ?? 0;
+    if (id === 'read') return val(cells[at] ?? 255, 'byte');
+    if (id === 'write' || id === 'update') { cells[at] = args[1].v & 255; return val(0); }
+    if (id === 'put') { cells[at] = dup(args[1]); return args[1]; }
+    if (id === 'get') { const kept = cells[at], into = args[1].cell || args[1]; if (kept?.t) into.v = dup(kept).v; return into; }
+    if (id === 'length') return val(1024);
+    if (id === 'begin' || id === 'commit') return val(1);
+    return fail(line, 'EEPROM has no method named ' + id + ' in this lab.');
+  }
+
+  function string(x, id, args, line) {
+    const a = args.map(b => b.v), t = args.map(b => text(b)), v = x.v, S = y => val(y, 'String');
+    switch (id) {
+      case 'length': return val(v.length);
+      case 'charAt': return val(v.charCodeAt(a[0]) || 0, 'char');
+      case 'indexOf': return val(v.indexOf(t[0], a[1] || 0));
+      case 'lastIndexOf': return val(v.lastIndexOf(t[0]));
+      case 'substring': return S(v.substring(a[0], a[1] ?? v.length));
+      case 'startsWith': return val(+v.startsWith(t[0]));
+      case 'endsWith': return val(+v.endsWith(t[0]));
+      case 'equals': return val(+(v === t[0]));
+      case 'equalsIgnoreCase': return val(+(v.toLowerCase() === t[0].toLowerCase()));
+      case 'compareTo': return val(v < t[0] ? -1 : +(v > t[0]));
+      case 'toInt': return val(parseInt(v, 10) || 0, 'long');
+      case 'toFloat': case 'toDouble': return val(parseFloat(v) || 0, 'float');
+      case 'c_str': return S(v);
+      case 'isEmpty': return val(+!v);
+      case 'concat': x.v = v + t[0]; return val(1);
+      case 'trim': x.v = v.trim(); return val(0);
+      case 'toLowerCase': x.v = v.toLowerCase(); return val(0);
+      case 'toUpperCase': x.v = v.toUpperCase(); return val(0);
+      case 'replace': x.v = v.split(t[0]).join(t[1]); return val(0);
+      case 'remove': x.v = v.slice(0, a[0]) + (a[1] === undefined ? '' : v.slice(a[0] + a[1])); return val(0);
+      case 'setCharAt': x.v = v.slice(0, a[0]) + t[1] + v.slice(a[0] + 1); return val(0);
+      case 'reserve': return val(1);
+      default: return fail(line, 'A String has no method named ' + id + ' in this lab.');
+    }
+  }
+
   function* execute(node, env) {
     const { op, line } = node;
     if (op === 'block') {
@@ -312,27 +403,30 @@ function interpreter(program, runtime) {
     }
     if (op === 'declare') {
       for (const v of node.vars) {
-        if (statics.has(v)) { env.set(v.id, statics.get(v)); continue; }
-        let x;
-        if (v.array) {
-          const items = [];
-          if (Array.isArray(v.init)) for (const item of v.init) items.push((yield* evaluate(item, env)).v);
-          else if (v.init) items.push(...Array.from(String((yield* evaluate(v.init, env)).v), c => c.charCodeAt(0)), 0);
-          const n = v.size ? (yield* evaluate(v.size, env)).v : items.length;
-          if (!Number.isInteger(n) || n < items.length || n > 4096) fail(line, 'Choose an array size up to 4096 that fits all the values.');
-          x = val(Array.from({ length: n }, (_, i) => ({ ...cast(items[i] ?? 0, node.type), constant: node.constant })), 'array');
-        } else {
-          const init = v.init ? yield* evaluate(v.init, env) : val(node.type === 'String' ? '' : 0);
-          x = cast(init.v, node.type === 'auto' ? init.t : node.type);
-        }
-        x.constant = node.constant;
+        if (node.static && env !== global && statics.has(v)) { env.set(v.id, statics.get(v)); continue; }
+        const x = yield* create(v, node, env);
         env.set(v.id, x);
-        if (node.static) statics.set(v, x);
+        if (node.static && env !== global) statics.set(v, x);
       }
+      if (node.hidden) return;
     } else if (op === 'if') {
-      const branch = (yield* evaluate(node.test, env)).v ? node.yes : node.no;
+      const inside = scope(env);
+      const branch = (yield* evaluate(node.test, inside)).v ? node.yes : node.no;
       yield { line };
-      if (branch) return yield* execute(branch, scope(env));
+      if (branch) return yield* execute(branch, scope(inside));
+      return;
+    } else if (op === 'each') {
+      const over = yield* evaluate(node.over, env);
+      const list = over.t === 'String' ? Array.from(over.v, c => val(c.charCodeAt(0), 'char')) : over.v;
+      if (!Array.isArray(list)) fail(line, 'This loop needs an array.');
+      for (const x of list) {
+        const loop = scope(env);
+        loop.set(node.id, node.ref ? x : node.type === 'auto' ? dup(x) : cast(x.v, node.type));
+        yield { line };
+        const out = yield* execute(node.body, loop);
+        if (out?.op === 'return') return out;
+        if (out?.op === 'break') return;
+      }
       return;
     } else if (['for', 'while', 'do'].includes(op)) {
       const loop = scope(env);
@@ -353,7 +447,9 @@ function interpreter(program, runtime) {
       const body = node.body.body || [];
       let start = body.findIndex(x => x.op === 'default');
       for (let i = 0; i < body.length; i++) {
-        if (body[i].op === 'case' && (yield* evaluate(body[i].value, env)).v === key) { start = i; break; }
+        if (body[i].op !== 'case') continue;
+        const from = (yield* evaluate(body[i].value, env)).v;
+        if (body[i].to ? key >= from && key <= (yield* evaluate(body[i].to, env)).v : from === key) { start = i; break; }
       }
       yield { line };
       const block = scope(env);
@@ -365,39 +461,45 @@ function interpreter(program, runtime) {
     } else {
       const value = node.value && (yield* evaluate(node.value, env));
       if (op === 'expression' && node.value?.op === 'call' && ['delay', 'delayMicroseconds'].includes(node.value.a.s)) return;
-      if (['return', 'break', 'continue'].includes(op)) { yield { line }; return { op, value }; }
+      if (['return', 'break', 'continue'].includes(op)) { yield { line }; return { op, value: value && (value.v?.cls ? { ...value } : value) }; }
     }
     yield { line };
   }
   function* main() {
     for (const node of program.globals) yield* execute(node, global);
+    if (program.interrupts) runtime.note('A timer interrupt of the real chip is defined here. It does not run in this lab.', program.interrupts);
     if (program.functions.has('setup')) yield* call('setup', [], 1);
-    const loop = program.functions.get('loop');
+    const loop = program.functions.get('loop')?.[0];
     if (!loop) fail(1, 'Add a void loop() function.');
     while (true) {
+      runtime.rounds = (runtime.rounds || 0) + 1;
       yield* call('loop', [], loop.line);
       yield { line: loop.line };
     }
   }
-  return { main: main(), call };
+  return { main: main(), call, text, cast, missing: program.missing.size, program };
 }
 
 const arity = new Map([
-  'digitalRead analogRead delay delayMicroseconds abs sqrt sin cos random noTone digitalPinToInterrupt Serial.begin Serial.print Servo.attach Servo.write',
+  'digitalRead analogRead delay delayMicroseconds abs sqrt sin cos noTone digitalPinToInterrupt Serial.begin Serial.print Servo.attach Servo.write',
   'pinMode digitalWrite analogWrite pulseIn min max pow tone', 'constrain attachInterrupt', '', 'map',
 ].flatMap((names, i) => names.split(' ').map(id => [id, i + 1])));
 
 // Times in the scheduler are integer microseconds. Physics receives seconds.
 export function createSketch(config) {
-  const circuit = createCircuit(config);
+  const circuit = config.circuit || createCircuit(config);
+  const cost = config.cost ?? 100; // microseconds one statement takes
   const { model, pins, parts, memory, connected } = circuit;
   const interrupts = new Map(), pending = new Set();
   const timed = parts.some(p => ['motor', 'servo', 'capacitor'].includes(p.type));
   const runtime = {
-    circuit, us: 0, line: 0, serial: '', input: '', plot: [], baud: 0, events: {},
+    circuit, us: 0, line: 0, serial: '', input: '', plot: [], baud: 0, events: {}, screens: [], made: 0, notes: new Map(),
+    note: (text, line) => { if (runtime.notes.size < 40 && !runtime.notes.has(text)) runtime.notes.set(text, line); },
     builtin, advance, step: () => advance(Infinity, 1), refresh,
   };
-  const machine = interpreter(parse(config.code), runtime);
+  const machine = interpreter(parse(config.code, { files: config.files, board: model.avr ? 'uno' : 'esp32', loose: config.loose }), runtime, config.loose);
+  const { text } = machine;
+  circuit.clock = () => runtime.us;
   const main = { gen: machine.main, until: 0 };
   let handler, dirty = false, nextEvent = Infinity;
   const pinOf = terminal => Object.keys(pins).find(n => connected('board.' + n, terminal));
@@ -422,6 +524,7 @@ export function createSketch(config) {
       if (s.start > runtime.us) nextEvent = Math.min(nextEvent, s.start);
       if (s.echo) nextEvent = Math.min(nextEvent, s.start + s.width);
     }
+    if (circuit.next) nextEvent = Math.min(nextEvent, circuit.next(runtime.us));
     circuit.step(dt);
     dirty = false;
     for (const [n, irq] of interrupts) {
@@ -449,18 +552,32 @@ export function createSketch(config) {
         if (++slices >= 4096) break;
         continue;
       }
+      runtime.made = 0;
       const { value, done } = task.gen.next();
+      if (done && task === main) throw new Error('The program has ended.');
       if (done) { handler = null; continue; }
       runtime.line = value.line;
       if (dirty) refresh();
-      task.until = runtime.us + (value.wait ?? 100);
+      task.until = runtime.us + (value.wait ?? cost);
       count++;
     }
     return runtime;
   }
+  /** printf */
+  function format(args) {
+    let i = 0;
+    return text(args[0]).replace(/%([-+0 #]*)(\d+)?(?:\.(\d+))?(?:hh|h|ll|l|z)?([diuxXcsfeg%])/g, (all, flags, wide, exact, kind) => {
+      if (kind === '%') return '%';
+      const x = args[++i];
+      if (!x) return '';
+      let out = kind === 'c' ? String.fromCharCode(x.v) : kind === 's' ? text(x) : 'feg'.includes(kind) ? Number(x.v).toFixed(exact ?? 6) : 'xX'.includes(kind) ? (x.v >>> 0).toString(16) : String(Math.trunc(x.v));
+      if (kind === 'X') out = out.toUpperCase();
+      return flags.includes('-') ? out.padEnd(wide || 0) : out.padStart(wide || 0, flags.includes('0') && kind !== 's' ? '0' : ' ');
+    });
+  }
   function* builtin(name, args, line, servo) {
     const values = args.map(x => x.v);
-    const [a, b, c, d, e] = values;
+    let [a, b, c, d, e] = values;
     const uint = x => val(x >>> 0, 'unsigned long');
     const wait = function* (us) {
       if (!Number.isFinite(us)) fail(line, 'Choose a finite wait time.');
@@ -476,11 +593,11 @@ export function createSketch(config) {
     if (required && args.length < required) fail(line, name + ' needs at least ' + required + ' arguments.');
     switch (name) {
       case 'pinMode': circuit.mode(a, ['input', 'output', 'pullup'][b] || 'input'); dirty = true; break;
-      case 'digitalWrite': circuit.write(a, +!!b); dirty = true; break;
-      case 'analogWrite': circuit.write(a, b / 255, true); dirty = true; break;
+      case 'digitalWrite': circuit.write(a, +!!b); dirty = true; if (circuit.next) refresh(); break;
+      case 'analogWrite': case 'ledcWrite': circuit.write(a, (b & 255) / 255, true); dirty = true; break;
       case 'analogRead': case 'digitalRead': {
         if (dirty) refresh();
-        const pin = name === 'analogRead' && model === boards.uno && a < 6 ? a + 14 : a;
+        const pin = name === 'analogRead' && model.avr && a < model.analog.length ? model.analog[0] + a : a;
         dirty = !pins[pin];
         const result = circuit.read(a, name === 'analogRead');
         runtime.events[name] = result;
@@ -497,7 +614,7 @@ export function createSketch(config) {
         const driver = pins[output];
         if (driver?.value > 0 && driver.value < 1) {
           const n = +output;
-          const hz = driver.tone || (driver.servo != null ? 50 : model === boards.uno && [5, 6].includes(n) ? 980 : 490);
+          const hz = driver.tone || (driver.servo != null ? 50 : model.avr && [5, 6].includes(n) ? 980 : 490);
           const period = 1e6 / hz;
           const width = period * (b ? driver.value : 1 - driver.value);
           const phase = b ? 0 : period * driver.value;
@@ -524,13 +641,53 @@ export function createSketch(config) {
       case 'constrain': return val(Math.min(c, Math.max(b, a)), args[0].t);
       case 'min': case 'max': case 'abs': case 'sqrt': case 'pow': case 'sin': case 'cos':
         return val(Math[name](...values), ['min', 'max', 'abs'].includes(name) ? args[0].t : 'float');
+      case 'floor': case 'ceil': case 'round': case 'tan': case 'atan': case 'asin': case 'acos': case 'atan2': case 'exp': case 'log': case 'log10': case 'hypot': case 'fabs': case 'fabsf': case 'sqrtf': case 'fmod': case 'fmin': case 'fmax': case 'fmap': {
+        const f = { fabs: Math.abs, fabsf: Math.abs, sqrtf: Math.sqrt, fmod: (x, y) => x % y, fmin: Math.min, fmax: Math.max }[name] || Math[name];
+        return val(f(...values), name === 'round' ? 'long' : 'double');
+      }
+      case 'sq': case 'square': return val(a * a, args[0].t === 'int' ? 'long' : args[0].t);
+      case 'isnan': return val(+Number.isNaN(a));
       case 'random': return val(b == null ? Math.floor(Math.random() * a) : a + Math.floor(Math.random() * Math.max(0, b - a)), 'long');
+      case 'randomSeed': case 'srand': case 'noInterrupts': case 'interrupts': case 'cli': case 'sei': case 'analogReference': case 'yield': case 'analogReadResolution': case 'analogWriteFreq': case 'analogWriteFrequency': case 'analogWriteRange': case 'analogWriteResolution': case '_BV': case 'sbi': case 'cbi': case 'analogSetAttenuation': case 'wdt_reset': break;
+      case 'rand': return val(Math.floor(Math.random() * 32768));
+      case 'bitRead': return val((a >> b) & 1);
+      case 'bit': return val(1 << a);
+      case 'bitSet': case 'bitClear': case 'bitWrite': { const into = args[0].cell || args[0]; const on = name === 'bitWrite' ? c : name === 'bitSet'; into.v = machine.cast(on ? into.v | (1 << b) : into.v & ~(1 << b), into.t).v; break; }
+      case 'lowByte': return val(a & 255, 'byte');
+      case 'highByte': return val((a >> 8) & 255, 'byte');
+      case 'F': case 'PSTR': case 'FPSTR': return args[0];
+      case 'atoi': case 'atol': return val(parseInt(text(args[0]), 10) || 0, name === 'atoi' ? 'int' : 'long');
+      case 'atof': return val(parseFloat(text(args[0])) || 0, 'double');
+      case 'strlen': return val(text(args[0]).length);
+      case 'strcmp': case 'strcasecmp': case 'strncmp': { let [x, y] = [text(args[0]), text(args[1])]; if (name === 'strcasecmp') [x, y] = [x.toLowerCase(), y.toLowerCase()]; if (name === 'strncmp') [x, y] = [x.slice(0, c), y.slice(0, c)]; return val(x < y ? -1 : +(x > y)); }
+      case 'strstr': return val(+text(args[0]).includes(text(args[1])));
+      case 'strcpy': case 'strcat': case 'sprintf': case 'snprintf': case 'memset': case 'itoa': case 'dtostrf': {
+        const [into, from] = name === 'itoa' ? [args[1], null] : name === 'dtostrf' ? [args[3], null] : [args[0], null];
+        const list = Array.isArray(into.v) ? into.v : into.v?.a?.slice(into.v.i);
+        if (!list) fail(line, name + '() needs an array of char to write into.');
+        if (name === 'memset') { list.forEach(x => { if (typeof x.v === 'number') x.v = b; }); break; }
+        const s = name === 'strcpy' ? text(args[1]) : name === 'strcat' ? text(args[0]) + text(args[1]) : name === 'itoa' ? a.toString(c || 10) : name === 'dtostrf' ? a.toFixed(c).padStart(b) : format(name === 'sprintf' ? args.slice(1) : args.slice(2));
+        if (s.length >= list.length) fail(line, 'The text "' + s.slice(0, 40) + '" does not fit into this array of ' + list.length + '.');
+        [...s, '\0'].forEach((ch, i) => { list[i].v = ch.charCodeAt(0); });
+        return val(s.length);
+      }
+      case 'isDigit': case 'isdigit': return val(+/\d/.test(String.fromCharCode(a)));
+      case 'isAlpha': case 'isalpha': return val(+/[a-z]/i.test(String.fromCharCode(a)));
+      case 'isSpace': case 'isspace': return val(+/\s/.test(String.fromCharCode(a)));
+      case 'toupper': case 'toUpperCase': return val(String.fromCharCode(a).toUpperCase().charCodeAt(0), 'char');
+      case 'tolower': case 'toLowerCase': return val(String.fromCharCode(a).toLowerCase().charCodeAt(0), 'char');
+      case 'ledcSetup': case 'ledcAttach': break;
+      case 'ledcAttachPin': break;
+      case 'detachInterrupt': interrupts.delete(a); break;
+      case 'pulseInLong': return yield* builtin('pulseIn', args, line);
+      case 'shiftOut': break;
       case 'tone': case 'noTone':
         circuit.mode(a, 'output');
         if (pins[a]?.mode === 'output' && name === 'tone') Object.assign(pins[a], { value: .5, tone: b, end: c && runtime.us + c * 1000 });
         dirty = true; break;
-      case 'digitalPinToInterrupt': return val(a);
+      case 'digitalPinToInterrupt': return val(model.avr && config.loose ? { 2: 0, 3: 1 }[a] ?? a : a);
       case 'attachInterrupt': {
+        if (model.avr && a < 2 && config.loose) a = a === 0 ? 2 : 3; // attachInterrupt(0, ...) means pin 2
         const issue = pinIssue(model, a, 'interrupt');
         if (issue) circuit.warn('Pin ' + a + '. ' + issue);
         else {
@@ -541,18 +698,34 @@ export function createSketch(config) {
       }
       case 'Serial.begin': runtime.baud = a; break;
       case 'Serial.available': return val(runtime.input.length);
-      case 'Serial.read': {
+      case 'Serial.end': case 'Serial.flush': case 'Serial.setDebugOutput': break;
+      case 'Serial.setTimeout': runtime.patience = a; break;
+      case 'Serial.availableForWrite': return val(63);
+      case 'Serial.peek': case 'Serial.read': {
         const code = runtime.input.charCodeAt(0);
-        runtime.input = runtime.input.slice(1);
-        return val(Number.isNaN(code) ? -1 : code);
+        if (name === 'Serial.read') runtime.input = runtime.input.slice(1);
+        return val(Number.isNaN(code) ? -1 : code & 255);
       }
-      case 'Serial.print': case 'Serial.println': {
-        let text = String(a ?? '');
-        if (args[0]?.t === 'char' && b == null) text = String.fromCharCode(a);
-        else if (floating(args[0]?.t)) text = a.toFixed(Math.max(0, Math.min(10, b ?? 2)));
-        else if (typeof a === 'number' && [2, 8, 16].includes(b)) text = a.toString(b).toUpperCase();
-        else if (Array.isArray(a)) text = a.map(x => String.fromCharCode(x.v)).join('').split('\0')[0];
-        runtime.serial = (runtime.serial + text).slice(-8192);
+      case 'Serial.readString': case 'Serial.readStringUntil': case 'Serial.parseInt': case 'Serial.parseFloat': case 'Serial.readBytes': case 'Serial.readBytesUntil': {
+        // Like the real ones, these wait up to a second for more, unless they find where to stop.
+        const number = name.startsWith('Serial.parse'), until = name === 'Serial.readStringUntil' ? String.fromCharCode(a) : name === 'Serial.readBytesUntil' ? String.fromCharCode(a) : null;
+        const most = name === 'Serial.readBytes' ? b : name === 'Serial.readBytesUntil' ? c : Infinity;
+        let got = '', last = runtime.us;
+        while (runtime.us - last < (runtime.patience ?? 1000) * 1000 && got.length < most) {
+          const next = runtime.input[0];
+          if (next === undefined) { yield { line, wait: 1000 }; continue; }
+          last = runtime.us;
+          if (number && !/[\d.-]/.test(next)) { if (/\d/.test(got)) break; got = ''; runtime.input = runtime.input.slice(1); continue; }
+          runtime.input = runtime.input.slice(1);
+          if (next === until) break;
+          got += next;
+        }
+        if (name.startsWith('Serial.readBytes')) { const into = args[name === 'Serial.readBytes' ? 0 : 1]; const list = Array.isArray(into.v) ? into.v : into.v?.a || []; [...got].forEach((ch, i) => { if (list[i]) list[i].v = ch.charCodeAt(0); }); return val(got.length); }
+        return number ? val(parseFloat(got) || 0, name === 'Serial.parseInt' ? 'long' : 'float') : val(got, 'String');
+      }
+      case 'Serial.printf': case 'Serial.print': case 'Serial.println': case 'Serial.write': {
+        const said = name === 'Serial.printf' ? format(args) : name === 'Serial.write' && typeof a === 'number' ? String.fromCharCode(a) : text(args[0], b);
+        runtime.serial = (runtime.serial + said).slice(-8192);
         if (name === 'Serial.println') {
           const last = runtime.serial.split('\n').at(-1).trim();
           if (last && Number.isFinite(+last)) {
@@ -561,7 +734,7 @@ export function createSketch(config) {
           }
           runtime.serial += '\n';
         }
-        return val(text.length + (name === 'Serial.println' ? 2 : 0));
+        return val(said.length + (name === 'Serial.println' ? 2 : 0));
       }
       case 'Servo.attach':
         circuit.mode(a, 'output');
@@ -575,9 +748,12 @@ export function createSketch(config) {
       case 'Servo.detach':
         if (pins[servo.pin]) circuit.mode(servo.pin, 'output');
         delete servo.pin; dirty = true; break;
-      default: fail(line, 'Unknown function "' + name + '". Check its spelling or library.');
+      default:
+        if (config.loose && machine.missing) { runtime.note(name + '() belongs to a library this lab does not have. It does nothing here.', line); return val(0); }
+        fail(line, 'Unknown function "' + name + '". Check its spelling or library.');
     }
     return val(0);
   }
+  runtime.program = machine.program;
   return runtime;
 }

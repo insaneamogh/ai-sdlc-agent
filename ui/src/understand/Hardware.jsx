@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import { AlertTriangle, ArrowRight, Box, Cable, CircuitBoard, Cpu, Radio, Timer, Zap } from 'lucide-react';
 import { cx } from '../coding/ui';
+import { canRun, Rounds, RunLink, Wiring } from './Machine';
 import { Level, Panel, Place, Severity } from './parts';
 
 const RIM = { output: '#d95926', input: '#3987e5', bus: '#9085e9', other: '#199e70' };
@@ -21,7 +22,7 @@ export default function Hardware({ id, data, onOpen, level }) {
   return (
     <div className="space-y-8">
       {ours.length > 0 && <Wrong {...{ id, ours, onOpen }} />}
-      {h.programs.length > 0 && <Firmware {...{ h, onOpen, isNew }} />}
+      {h.programs.length > 0 && <Firmware {...{ id, h, onOpen, isNew }} />}
       {(h.robots.length > 0 || h.unreadable.length > 0) && <Robots {...{ id, h, onOpen, isNew }} />}
       {h.ros && <Messages {...{ ros: h.ros, onOpen, isNew }} />}
       {h.circuits.length > 0 && <Circuits {...{ circuits: h.circuits, isNew }} />}
@@ -46,7 +47,7 @@ function Wrong({ id, ours, onOpen }) {
 
 // ---- boards ------------------------------------------------------------------------------------
 
-function Firmware({ h, onOpen, isNew }) {
+function Firmware({ id, h, onOpen, isNew }) {
   const [at, setAt] = useState(0);
   const [lit, setLit] = useState(null); // the pin that is pointed at
   const p = h.programs[Math.min(at, h.programs.length - 1)];
@@ -57,6 +58,7 @@ function Firmware({ h, onOpen, isNew }) {
   const buses = mine(h.buses);
   const interrupts = mine(h.interrupts);
   const rows = p.loop;
+  const machine = p.machine?.parts.length ? p.machine : null;
   return (
     <section aria-label="Firmware" className="space-y-6">
       <div className="flex flex-wrap items-end justify-between gap-3">
@@ -64,6 +66,13 @@ function Firmware({ h, onOpen, isNew }) {
           <p className="mt-1 max-w-3xl text-sm text-soft">{isNew ? 'Firmware is a program that runs alone on a small chip. It has no screen and no files: it feels and acts through pins, each one a wire that can be on, off or somewhere between.' : 'Pins, buses, interrupts and loop timing, read from the source. Constants are followed across files, values under different #if branches are not mixed.'}</p></div>
         {h.programs.length > 1 && <Pick label="Program" value={at} onChange={(i) => { setAt(i); setLit(null); }} options={h.programs.map((x) => x.root || 'the whole project')} />}
       </div>
+      {(machine || canRun(p)) && (
+        <Panel title={machine?.title || 'What is connected'} note={p.says && !board ? `The readme says ${p.says}. Nothing in the code says it.` : undefined} aside={canRun(p) && <RunLink id={id} program={p} />}>
+          <div className={cx('grid grid-cols-1 gap-x-8 gap-y-6', p.story.length > 0 && machine && 'xl:grid-cols-[minmax(0,1.15fr)_minmax(0,1fr)]')}>
+            {machine && <Wiring machine={machine} board={board?.name || p.says || 'Board'} onOpen={onOpen} isNew={isNew} />}
+            {p.story.length > 0 && <div className="min-w-0"><h3 className="mb-2 text-sm font-medium">What it does, round after round</h3><div className="max-h-[30rem] overflow-y-auto pr-1"><Rounds steps={p.story} onOpen={onOpen} /></div></div>}
+          </div>
+        </Panel>)}
       <div className="grid grid-cols-1 gap-6 xl:grid-cols-[23rem_minmax(0,1fr)]">
         <Panel title={board ? board.name : 'Board not written down'} note={board ? (board.stated ? board.id : 'Worked out from its libraries, so the exact model is open') : isNew ? 'The code runs on several boards, or the board is chosen in the editor.' : 'No platformio.ini, sketch.yaml or sdkconfig names one.'} aside={board?.file && <Place file={board.file} line={board.line} onOpen={onOpen} />}>
           {pins.length > 0 ? <Board pins={pins} sides={board?.sides} lit={lit} onLit={setLit} /> : <p className="text-sm text-soft">No pin with a fixed number was found.</p>}

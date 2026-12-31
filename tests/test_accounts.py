@@ -26,7 +26,7 @@ def test_everything_needs_a_session(client):
 
 def test_sign_up_sign_in_and_out(client):
     cookie = client.cookies["sdlc_session"]
-    assert client.get("/api/v1/auth/options").json() == {"signup": True, "first_account": False, "github": False, "local": False}
+    assert client.get("/api/v1/auth/options").json() == {"signup": True, "first_account": False, "github": False, "local": False, "claude": False, "google": False}
     assert client.post("/api/v1/auth/signup", json=LOGIN).status_code == 409
     assert client.post("/api/v1/auth/signup", json={**BOB, "password": "short"}).status_code == 400
     assert client.post("/api/v1/auth/logout").status_code == 204
@@ -215,3 +215,80 @@ def test_a_claude_key_of_the_server(monkeypatch, tmp_path):
     owner, other = store.sign_up("a@example.com", "long enough password"), store.sign_up("b@example.com", "long enough password")
     found = store.connection(owner)
     assert (found.kind, found.model, found.api_key) == ("anthropic", "claude-opus-5-6", "sk-ant-abc") and store.connections(other) == {}
+
+
+def test_signing_in_with_claude_and_google(monkeypatch):
+    """The whole way, with a key of our own in place of theirs."""
+    import time
+    from urllib.parse import parse_qs, urlsplit
+
+    import jwt
+    from cryptography.hazmat.primitives.asymmetric import ec, rsa
+    from fastapi.testclient import TestClient
+
+    from app.api import signin
+    from app.config import get_settings
+    from app.main import app
+
+    keys = {"claude": ec.generate_private_key(ec.SECP256R1()), "google": rsa.generate_private_key(65537, 2048)}
+    say, seen = {}, {}
+    monkeypatch.setattr(signin, "signing_key", lambda there, token: keys["claude" if there.name == "Claude" else "google"].public_key())
+
+    async def exchange(there, body):
+        who = "claude" if there.name == "Claude" else "google"
+        seen.update(body)
+        claims = {"iss": there.issuer, "aud": body["client_id"], "sub": f"{who}-1", "iat": time.time(), "exp": time.time() + 600, "nonce": seen["nonce"], "email": f"{who}@example.com", "email_verified": True, **say}
+        return jwt.encode({k: v for k, v in claims.items() if v is not None}, say.get("key") or keys[who], algorithm=there.algorithm)
+
+    monkeypatch.setattr(signin, "_exchange", exchange)
+    with TestClient(app, follow_redirects=False) as c:
+        assert c.get("/api/v1/auth/with/claude").status_code == 404 and c.get("/api/v1/auth/with/evil").status_code == 404
+    for name in ("CLAUDE", "GOOGLE"):
+        monkeypatch.setenv(f"{name}_CLIENT_ID", f"id-{name.lower()}")
+        monkeypatch.setenv(f"{name}_CLIENT_SECRET", "secret")
+    get_settings.cache_clear()
+    with TestClient(app, follow_redirects=False) as c:
+
+        def come_back(who="claude", iss="https://identity.anthropic.com/users", **change):
+            sent = {k: v[0] for k, v in parse_qs(urlsplit(c.get(f"/api/v1/auth/with/{who}").headers["location"]).query).items()}
+            seen.clear()
+            seen["nonce"] = sent["nonce"]
+            assert sent["code_challenge_method"] == "S256" and sent["redirect_uri"].endswith(f"/api/v1/auth/with/{who}/callback")
+            query = {"code": "x", "state": sent["state"], **({"iss": iss} if iss else {}), **change}
+            return c.get(f"/api/v1/auth/with/{who}/callback", params=query).headers["location"]
+
+        inside = lambda: c.get("/api/v1/me").status_code == 200  # noqa: E731
+        for wrong in ({"state": "forged"}, {"iss": "https://evil.example"}, {"iss": ""}, {"error": "access_denied"}, {"code": ""}):
+            assert "problem" in come_back(**wrong) and not inside(), wrong
+        for lie in ({"nonce": "other"}, {"aud": "someone-else"}, {"iss": "https://evil.example"}, {"exp": time.time() - 900}, {"sub": None}):
+            say.clear()
+            say.update(lie)
+            assert "problem" in come_back() and not inside(), lie
+        say.clear()
+        say["email_verified"] = None  # an address nobody checked opens nothing
+        assert "confirm" in come_back() and not inside()
+        say.clear()
+        assert come_back() == "/" and c.get("/api/v1/me").json()["email"] == "claude@example.com"
+        assert seen["code_verifier"] and seen["client_secret"] == "secret"
+        c.cookies.clear()
+        assert come_back("google", iss="") == "/" and c.get("/api/v1/me").json()["email"] == "google@example.com"
+        c.cookies.clear()
+        say["email"] = "claude@example.com"  # the same address at another company is not the same person here
+        say["sub"] = "google-2"
+        assert "already" in come_back("google", iss="") and not inside()
+        c.cookies.clear()
+        say.clear()
+        # An answer without the cookie of the browser that began it
+        location = c.get("/api/v1/auth/with/claude").headers["location"]
+        c.cookies.clear()
+        assert "problem" in c.get("/api/v1/auth/with/claude/callback", params={"code": "x", "state": parse_qs(urlsplit(location).query)["state"][0], "iss": "https://identity.anthropic.com/users"}).headers["location"]
+        for broken in ("W10=", "bnVsbA==", "%%%", "eyJ3aG8iOiJjbGF1ZGUiLCJzdGF0ZSI6InMifQ=="):  # a list, null, rubbish, half of it
+            c.cookies.set("sdlc_signin", broken)
+            assert "problem" in c.get("/api/v1/auth/with/claude/callback", params={"code": "x", "state": "s", "iss": "https://identity.anthropic.com/users"}).headers["location"]
+            c.cookies.clear()
+    monkeypatch.setenv("COOKIE_SECURE", "true")
+    get_settings.cache_clear()
+    with TestClient(app, follow_redirects=False, base_url="https://lab.example") as c:
+        sent = c.get("/api/v1/auth/with/claude")
+        assert sent.headers["set-cookie"].startswith("__Host-sdlc_signin=") and "Path=/;" in sent.headers["set-cookie"] and "Secure" in sent.headers["set-cookie"]
+        assert "redirect_uri=https%3A%2F%2Flab.example" in sent.headers["location"]

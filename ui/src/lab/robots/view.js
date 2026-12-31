@@ -86,6 +86,9 @@ export function draw(stage, runner, { follow, about = {} } = {}) {
   const mark = new THREE.Mesh(new THREE.SphereGeometry(1, 16, 12), new THREE.MeshBasicMaterial({ color: INK.accent, transparent: true, opacity: 0.7 }));
   root.add(mark);
 
+  // The floor sensors of a robot that runs a program from outside, lit when they see something dark.
+  const eyes = (runner.wires?.eyes || []).filter(() => runner.id === 'rover').map((eye) => { const dot = new THREE.Mesh(new THREE.SphereGeometry(0.0065, 12, 8), new THREE.MeshBasicMaterial({ color: INK.blue })); root.add(dot); return { eye, dot }; });
+
   const last = new THREE.Vector3();
   const now = new THREE.Vector3();
   const chase = follow && world.id('body', follow) >= 0;
@@ -116,14 +119,17 @@ export function draw(stage, runner, { follow, about = {} } = {}) {
       mark.visible = false;
       if (show.senses && runner.id === 'rover') {
         const from = world.site('front');
-        const to = world.turned('robot');
+        const m = world.turned('robot');
+        const turn = ((runner.machine.head || 0) * Math.PI) / 180;
+        const to = [0, 3, 6].flatMap((r) => [m[r] * Math.cos(turn) + m[r + 1] * Math.sin(turn), 0, 0]);
         const d = Math.min(4, world.ray(from, [to[0], to[3], to[6]], world.id('body', 'robot')));
         const end = [from[0] + to[0] * d, from[1] + to[3] * d, from[2] + to[6] * d];
         beam.geometry.attributes.position.array.set([...from, ...end]);
         beam.geometry.attributes.position.needsUpdate = true;
-        beam.visible = true;
-        if (d < 4) { mark.visible = true; mark.position.set(...end); mark.scale.setScalar(size * 0.007); }
+        beam.visible = !runner.wires || runner.wires.sonars.length > 0;
+        if (beam.visible && d < 4) { mark.visible = true; mark.position.set(...end); mark.scale.setScalar(size * 0.007); }
       }
+      eyes.forEach(({ eye, dot }) => { const [x, y] = runner.machine.under(0.1, runner.wires.wiring.mirror ? -eye.left : eye.left); dot.position.set(x, y, 0.009); dot.material.color.set(eye.seen > 0.5 ? INK.accent : '#7dd3fc'); });
       if (show.senses && runner.id === 'drone' && runner.machine.on) { mark.visible = true; mark.position.set(...runner.machine.aim); mark.scale.setScalar(size * 0.01); }
       if (chase) { spot(now); if (show.follow) { stage.camera.position.add(now).sub(last); stage.controls.target.add(now).sub(last); } last.copy(now); }
     },

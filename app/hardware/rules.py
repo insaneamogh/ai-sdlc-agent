@@ -95,6 +95,12 @@ RULES: Dict[str, Rule] = {
     "motor-no-limit": Rule("Number from outside goes straight to a motor", "risk", "low",
         "A typing mistake or a damaged message can ask for a position or speed that the mechanics do not survive.",
         "Limit it first: `constrain(value, lowest, highest)`."),
+    "turn-other-way": Rule("Function does not turn the way its name says", "bug", "medium",
+        "Everything that calls it expects the turn in its name. The robot then turns away from what it should turn to, for example away from the line it follows.",
+        "Swap the directions of the two wheels in this function. If the robot turns correctly in real life, two wires are crossed: swap them back, because the other functions trust the names too."),
+    "echo-zero": Rule("No echo is taken for something very close", "bug", "medium",
+        "When nothing is in reach, no echo comes back and the measurement is 0. The comparison reads that as a distance of 0 cm, so in an empty room the robot stops or turns away from nothing.",
+        "Treat 0 as free: `if (distance > 0 && distance < 30)`, or let the measuring function return a large number when it got 0."),
     # ---- robot models
     "robot-unreadable": Rule("Robot model that cannot be read", "bug", "high",
         "The file is not valid XML, so no tool can load the robot.",

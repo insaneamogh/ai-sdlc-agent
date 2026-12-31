@@ -41,6 +41,11 @@ class Settings(BaseSettings):
     # "Continue with GitHub", from an OAuth app of yours whose callback is <this site>/api/v1/auth/github/callback
     github_client_id: str = ""
     github_client_secret: str = ""
+    # "Continue with Claude" and "Continue with Google", callback <this site>/api/v1/auth/with/claude/callback or /google/callback
+    claude_client_id: str = ""
+    claude_client_secret: str = ""
+    google_client_id: str = ""
+    google_client_secret: str = ""
     # Signs the owner in once. `sdlc web` makes a new one each time and opens the browser with it.
     local_token: str = ""
     # Encrypts stored keys. When empty, one is created in DATA_DIR.

@@ -1,5 +1,5 @@
 import React from 'react';
-import { ArrowRight, Bot, CircuitBoard, FileSearch, Plug, Ruler, Settings2, Sparkles } from 'lucide-react';
+import { ArrowRight, Bot, CircuitBoard, FileSearch, Github, Plug, Ruler, Settings2, Sparkles } from 'lucide-react';
 import { cx } from '../coding/ui';
 import { useLevel } from './common';
 import { PATH, useNext } from './path';
@@ -26,11 +26,18 @@ export default function Home() {
         <h1 className="text-3xl font-bold tracking-tight sm:text-[2.6rem] sm:leading-tight">Learn robotics by doing it</h1>
         <p className="mt-3 max-w-3xl text-lg text-soft">{level === 'new' ? 'You need no robot, no tools and no experience. Start with one line of code that makes a rover move.' : 'Simulate, size, debug and check hardware and its code. The physics is MuJoCo, the numbers are in SI units, and nothing is faked.'}</p>
       </header>
-      <a href={next.to} className="panel group flex flex-wrap items-center gap-x-6 gap-y-3 p-5 hover:border-zinc-600">
+      <div className="grid gap-4 lg:grid-cols-2">
+      <a href={next.to} className="panel group flex items-center gap-x-5 p-5 hover:border-zinc-600">
         <span className="grid h-11 w-11 shrink-0 place-items-center rounded-lg bg-gradient-to-br from-orange-500 to-orange-700"><Sparkles size={20} aria-hidden /></span>
-        <span className="min-w-0 flex-1 basis-60"><span className="block text-sm text-faint">{n ? `${n} of ${all.length} steps done. Next` : 'Start here'}</span><span className="block text-lg font-semibold">{next.title}</span><span className="block text-sm text-soft">{next.text}</span></span>
+        <span className="min-w-0 flex-1"><span className="block text-sm text-faint">{n ? `${n} of ${all.length} steps done. Next` : 'Start here'}</span><span className="block text-lg font-semibold">{next.title}</span><span className="block text-sm text-soft">{next.text}</span></span>
         <span className="inline-flex items-center gap-2 text-sm font-medium text-brand-ink">{n ? 'Go on' : 'Begin'}<ArrowRight size={16} aria-hidden /></span>
       </a>
+      <a href="#/lab/run" className="panel flex items-center gap-x-5 p-5 hover:border-zinc-600">
+        <span className="grid h-11 w-11 shrink-0 place-items-center rounded-lg bg-zinc-800"><Github size={20} aria-hidden /></span>
+        <span className="min-w-0 flex-1"><span className="block text-sm text-faint">{level === 'new' ? 'Or start with somebody else\'s robot' : 'Unmodified Arduino C++ on simulated pins'}</span><span className="block text-lg font-semibold">Run a real program</span><span className="block text-sm text-soft">From GitHub, or your own. See what it does and let it drive in 3D.</span></span>
+        <span className="inline-flex items-center gap-2 text-sm font-medium text-brand-ink">Open<ArrowRight size={16} aria-hidden /></span>
+      </a>
+      </div>
       <ul className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
         {DOORS.map(([to, Icon, title, simple, deep]) => (
           <li key={to} className="flex"><a href={`#/lab/${to}`} className="panel flex w-full flex-col p-5 hover:border-zinc-600"><span className={cx('flex items-center gap-2.5 font-medium')}><Icon size={18} className="text-brand-ink" aria-hidden />{title}</span><span className="mt-2 text-sm leading-relaxed text-soft">{level === 'new' ? simple : deep}</span></a></li>))}

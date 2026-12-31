@@ -1,0 +1,141 @@
+/** One program from the outside world on one simulated robot. The board, the wires and the physics advance together. */
+import { createSketch } from '../bench/sketch';
+import { World } from '../robots/engine';
+import { MACHINES } from '../robots/machines';
+import { COURSES } from '../robots/models';
+import { along, boardOf, START, WiredArm, WiredRover, Wires } from './wired';
+
+export const placesOf = (machine) => (machine.form === 'arm' ? ['table', 'empty'] : machine.form !== 'rover' ? [] : machine.follows === 'line' ? ['bends', 'corners', 'room', 'empty'] : machine.follows === 'edge' ? ['ring', 'room', 'empty'] : ['room', 'maze', 'wall', 'bends', 'ring', 'empty']);
+
+let count = 0;
+export class Session {
+  /** program: { code, files, machine, chip }. source: the model files of the arm. */
+  constructor(mj, program, source, { place, wiring = START, cost = 16 } = {}) {
+    count += 1;
+    this.serial = count;
+    const { machine } = program;
+    this.id = machine.form;
+    this.place = place || placesOf(machine)[0];
+    if (this.id !== 'board') {
+      const spec = MACHINES[this.id];
+      const four = machine.parts.filter((p) => p.kind === 'motor').length >= 4;
+      this.world = new World(mj, spec.build(source?.xml || '', this.place, four ? { driven: 4 } : undefined), source?.meshes || {});
+      this.machine = new (this.id === 'arm' ? WiredArm : WiredRover)(this.world);
+    }
+    this.wires = new Wires(machine, this.machine || null, { place: this.place, wiring, board: boardOf(machine, program.chip, program.code) });
+    this.status = 'ready'; // ready, running, paused, failed
+    this.error = null;
+    this.left = 0;
+    this.trail = [];
+    try { this.sketch = createSketch({ code: program.code, files: program.files, circuit: this.wires, loose: true, cost }); } catch (e) { this.fail(e); }
+    this.time = 0;
+  }
+
+  free() { this.machine?.free?.(); this.world?.free(); }
+
+  fail(e) { this.status = 'failed'; this.error = { line: e.line || this.sketch?.line || 0, message: e.message }; Object.values(this.wires.pins).forEach((p) => { if (p.mode === 'output') p.value = 0; if (this.id !== 'arm') delete p.servo; }); this.wires.ports.clear(); }
+
+  start() { if (this.status !== 'failed') this.status = 'running'; }
+
+  /** 2 ms of everything. False when the board has not got that far yet. */
+  tick(until) {
+    const to = Math.round((this.time + 0.002) * 1e6);
+    if (this.status === 'running') {
+      try { while (this.sketch.us < to) { this.sketch.advance(to - this.sketch.us, 400); if (until && performance.now() > until) return false; } } catch (e) { this.fail(e); }
+    }
+    this.time += 0.002;
+    if (this.status === 'failed') this.sketch && (this.sketch.us = to);
+    if (!this.world) return true;
+    this.wires.apply();
+    this.machine.tick();
+    this.world.step();
+    return true;
+  }
+
+  /** One line of the program, with the time it takes. */
+  step() {
+    if (this.status !== 'paused') return;
+    const { line } = this.sketch;
+    this.status = 'running';
+    const until = performance.now() + 700;
+    // The robot catches up before the next command: while a delay() is carried out, it drives as it was told before it.
+    try { while (this.sketch.line === line && performance.now() < until) { this.sketch.advance(Math.max(1, Math.round((this.time + 0.002) * 1e6) - this.sketch.us), 1); while (this.time * 1e6 + 2000 <= this.sketch.us) this.move(); } } catch (e) { this.fail(e); return; }
+    this.status = 'paused';
+  }
+
+  move() { this.time += 0.002; if (this.world) { this.wires.apply(); this.machine.tick(); this.world.step(); } }
+
+  advance(dt, speed = 1) {
+    if (this.status !== 'running' && this.status !== 'failed') return;
+    this.left = Math.min(this.left + dt * speed, 0.1 * Math.max(1, speed));
+    const until = performance.now() + 22;
+    while (this.left >= 0.002) {
+      if (!this.tick(until)) { this.left = 0; return; }
+      this.left -= 0.002;
+      if (performance.now() > until) { this.left = 0; return; }
+    }
+  }
+
+  /** How far a line follower got along its line, and whether it is still there. */
+  progress() {
+    const line = COURSES[this.place];
+    if (!line || !this.machine?.under) return null;
+    const [off, at, whole] = along(line, ...this.machine.under(0.05, 0));
+    this.gone ??= { last: at, sum: 0 };
+    let d = at - this.gone.last;
+    if (d > whole / 2) d -= whole; else if (d < -whole / 2) d += whole;
+    if (off < 0.08) this.gone.sum += d;
+    this.gone.last = at;
+    return { off, gone: this.gone.sum, whole };
+  }
+}
+
+/** The ways the wires may be connected that the code does not tell, the most likely one first. */
+export function guesses(machine) {
+  const motors = machine.parts.filter((p) => p.kind === 'motor');
+  const unsure = motors.some((m) => /^assumed|^because/.test(m.why));
+  const flips = motors.length === 2 && !machine.moves.some((m) => m.left === m.right && m.left) ? [{}, { [motors[0].id]: true, [motors[1].id]: true }] : [{}];
+  const out = [];
+  for (const flip of flips) for (const cross of unsure ? [false, true] : [false]) for (const mirror of machine.parts.filter((p) => p.kind === 'eye').some((e) => e.side) ? [false] : [false, true]) for (const close of machine.parts.filter((p) => p.kind === 'eye').length === 2 ? [false, true] : [false]) for (const dark of [1, 0]) out.push({ ...START, dark, mirror, cross, flip, close });
+  return out;
+}
+
+/** Tries the possible wirings for a few seconds each, without drawing, and keeps the one that does the job. */
+export async function settle(mj, program, source, { onTry, gone = () => false, seconds = 9 } = {}) {
+  const { machine } = program;
+  if (!['line', 'edge'].includes(machine.follows) || machine.form !== 'rover') return { wiring: START, tried: 0 };
+  const all = guesses(machine);
+  let best = { wiring: all[0], score: -Infinity };
+  let moved = false; // a robot that waits for its button tells nothing about its wires
+  let tried = 0;
+  for (const wiring of all) {
+    if (gone()) break;
+    tried += 1;
+    onTry?.(tried, all.length);
+    await new Promise((r) => { setTimeout(r, 0); });
+    const s = new Session(mj, program, source, { wiring, cost: 40 });
+    let score = -1;
+    try {
+      s.start();
+      const until = performance.now() + 2500;
+      let from = null;
+      let inside = 0;
+      while (s.status === 'running' && s.time < 18 && performance.now() < until) {
+        s.tick();
+        from ??= s.sketch.rounds ? s.time : null;
+        const p = s.progress();
+        moved ||= Math.hypot(...s.machine.under(0, 0)) > 0.05;
+        if (machine.follows === 'edge') inside += Math.hypot(...s.machine.under(0, 0)) < 0.6 ? 0.002 : -0.02;
+        const ran = from === null ? 0 : s.time - from;
+        if (ran > (machine.follows === 'edge' ? 4 : seconds)) break;
+        if (p) score = p.gone < 0.05 ? -2 : p.off < 0.035 ? p.gone : p.gone - 1; // standing still is no way to follow a line
+        if (p && ((p.off > 0.12 && ran > 0.5) || (p.gone < 0.02 && ran > 3))) break; // lost, or not going anywhere
+      }
+      if (machine.follows === 'edge') score = inside;
+    } finally { s.free(); }
+    if (score > best.score) best = { wiring, score };
+    if (machine.follows === 'line' ? best.score > 0.8 : best.score > 3.9) break;
+  }
+  if (!moved) return { wiring: all[0], tried, still: true, works: false };
+  return { wiring: best.wiring, tried, score: best.score, works: machine.follows === 'line' ? best.score > 0.8 : best.score > 0 };
+}

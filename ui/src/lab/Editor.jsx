@@ -1,11 +1,16 @@
-import React, { useRef } from 'react';
+import React, { useEffect, useRef } from 'react';
 import { cx } from '../coding/ui';
 import { Code } from '../understand/parts';
 
 /** A small code editor: the coloured text lies under a transparent text box, so nothing has to be loaded. */
-export default function Editor({ value, onChange, file = 'robot.py', line, error, label = 'Program', className }) {
+export default function Editor({ value, onChange, file = 'robot.py', line, follow, error, label = 'Program', className }) {
   const box = useRef(null);
   const rows = value.split('\n').length;
+  useEffect(() => { // the text has 20 px per line
+    const n = error || (follow && line);
+    const el = box.current;
+    if (n && (n * 20 < el.scrollTop + 20 || n * 20 > el.scrollTop + el.clientHeight - 30)) el.scrollTop = n * 20 - el.clientHeight * 0.4;
+  }, [line, follow, error]);
   const edit = (el, from, to, text, at) => { el.setRangeText(text, from, to, 'end'); if (at !== undefined) el.setSelectionRange(at, at); onChange(el.value); };
   const press = (e) => {
     const el = e.currentTarget;

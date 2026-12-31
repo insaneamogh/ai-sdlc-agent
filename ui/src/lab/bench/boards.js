@@ -2,7 +2,7 @@ const range = (n, start = 0) => Array.from({ length: n }, (_, i) => i + start);
 
 export const boards = {
   uno: {
-    name: 'Arduino Uno', chip: 'ATmega328P', volts: 5, bits: 16, adc: 10,
+    name: 'Arduino Uno', chip: 'ATmega328P', avr: true, volts: 5, bits: 16, adc: 10,
     recommended: .02, limit: .04, pwm: [3, 5, 6, 9, 10, 11], interrupts: [2, 3],
     pins: range(20), analog: range(6, 14), inputOnly: [], flash: [], strap: [],
   },
@@ -13,6 +13,13 @@ export const boards = {
     analog: [36, 39, 34, 35, 32, 33, 25, 26, 27, 14, 12, 13, 4, 0, 2, 15],
     inputOnly: range(6, 34), flash: range(6, 6), strap: [0, 2, 5, 12, 15],
   },
+};
+
+/** Only for programs from outside: the bench cannot draw it. */
+export const mega = {
+  name: 'Arduino Mega', chip: 'ATmega2560', avr: true, volts: 5, bits: 16, adc: 10,
+  recommended: .02, limit: .04, pwm: [...range(12, 2), 44, 45, 46], interrupts: [2, 3, 18, 19, 20, 21],
+  pins: range(70), analog: range(16, 54), inputOnly: [], flash: [], strap: [],
 };
 
 export function pinName(board, n) {

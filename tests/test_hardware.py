@@ -89,6 +89,10 @@ ATTACH = "Serial.begin(115200); pinMode(4, INPUT); attachInterrupt(digitalPinToI
 MOTOR = "const int MOTOR_PWM = 25;\n"
 
 # rule -> (files in which it must be found, files in which it must not)
+TURN = "// a robot with two wheels\nvoid go() {{ digitalWrite(leftA, HIGH); digitalWrite(leftB, LOW); digitalWrite(rightA, HIGH); digitalWrite(rightB, LOW); }}\nvoid {0}() {{ digitalWrite(leftA, HIGH); digitalWrite(leftB, LOW); digitalWrite(rightA, LOW); digitalWrite(rightB, HIGH); }}"
+WHEELS = "#define leftA 4\n#define leftB 5\n#define rightA 7\n#define rightB 8\n"
+ECHO = "long far() { digitalWrite(12, HIGH); delayMicroseconds(10); digitalWrite(12, LOW); return pulseIn(13, HIGH, 30000) / 58; }\n"
+
 CASES = {
     "pin-conflict": [
         (sketch("pinMode(LAMP, OUTPUT); pinMode(BUTTON, INPUT);", "digitalWrite(LAMP, digitalRead(BUTTON));", "#define LAMP 18\n#define BUTTON 18"), sketch("pinMode(LAMP, OUTPUT); pinMode(BUTTON, INPUT);", "digitalWrite(LAMP, digitalRead(BUTTON));", "#define LAMP 18\n#define BUTTON 19")),
@@ -175,6 +179,8 @@ CASES = {
     "topic-unheard": [(node(hears="String, 'laser', self.on, 10"), node())],
     "callback-sleep": [(node(inside="time.sleep(2)"), node(main="time.sleep(2)"))],
     "velocity-no-stop": [(node(sends="Twist, 'cmd_vel', 10"), node(sends="Twist, 'cmd_vel', 10", main="def end(node):\n    node.stop()"))],
+    "turn-other-way": [(sketch(top=WHEELS + TURN.format("turnLeft"), loop="go(); turnLeft();", board=UNO), sketch(top=WHEELS + TURN.format("turnRight"), loop="go(); turnRight();", board=UNO))],
+    "echo-zero": [(sketch(top=WHEELS + TURN.format("turnRight") + ECHO, loop="if (far() < 20) turnRight(); else go();", board=UNO), sketch(top=WHEELS + TURN.format("turnRight") + ECHO, loop="long d = far(); if (d == 0 || d > 20) go(); else turnRight();", board=UNO))],
     "package-undeclared": [(node(needs="<depend>rclpy</depend><depend>std_msgs</depend>"), node())],
 }  # fmt: skip
 
