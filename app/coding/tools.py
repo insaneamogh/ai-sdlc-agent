@@ -116,10 +116,14 @@ _RUNS_CHECK = re.compile(
 
 _INFO = re.compile(
     r"(?:^|\s)(?:--(?:version|help|co|collect-?only|list[\w-]*|dry-?run|no-run|just-print|recon|showconfig|show-only|fixtures|setup-plan|trace-config|markers|collect|tasks|describe|print-data-base)"
-    r"|-(?-i:[hV])|-list|help|version|list|tasks|clean|distclean|cleanAll|--clean|--clean-only)(?:[=\s]|$)", re.I)
-_EMPTY = re.compile(
+    r"|-(?-i:[hV])|--clean-only)(?:[=\s]|$)", re.I)
+_ZERO_TESTS = re.compile(
     r"\b(?:ran 0 tests?|collected 0 items?|no tests? (?:ran|found|collected|to run|files found)|0 tests? (?:executed|collected)"
     r"|tests? run: 0\b|tests?:\s*0 total|running 0 tests?|no test files|0 passing\b|0 tests? passed|0 tests? total|tests?\s+0\b|0 examples?\b|0 tests? found)|^# tests 0\b", re.I | re.M)
+
+_RAN_TESTS = re.compile(
+    r"\b(?:(?:running|ran)\s+[1-9]\d* tests?\b|tests? run:\s*[1-9]\d*\b)"
+    r"|^ok[ \t]+\S+[ \t]+(?:[\d.]+s|\(cached\))[ \t]*$", re.I | re.M)
 
 
 def is_check(command: str) -> bool:
@@ -144,11 +148,21 @@ def is_check(command: str) -> bool:
     last = commands if any(commands) else last
 
     def runs(c):
-        if not _RUNS_CHECK.match(c) or _INFO.search(c):
+        match = _RUNS_CHECK.match(c)
+        if not match or _INFO.search(c):
             return False
-        if re.search(r"\s-v\b", c) and not re.search(r"\b(?:pytest|unittest)\b", c):
+        tool = match[1].split()[0]
+        args = c[match.end():].split()
+        if tool in {"make", "mvn", "gradle", "gradlew", "tsc", "eslint", "jest", "vitest", "mocha", "rspec"} and "-v" in args:
             return False
-        return not re.search(r"\b(?:make|gradlew?|go|cargo|ctest)\b.*\s-(?:[a-z]*n[a-z]*|N)\b", c)
+        dry = {"make": "-n", "go": "-n", "ctest": "-N", "gradle": "-m", "gradlew": "-m"}
+        if dry.get(tool) in args or (tool == "go" and any(a.split("=")[0] == "-list" for a in args)):
+            return False
+        if tool in {"make", "mvn", "gradle", "gradlew"}:
+            goals = {a.lower() for a in args if not a.startswith("-") and "=" not in a}
+            if goals and goals <= {"help", "version", "list", "tasks", "clean", "distclean", "cleanall"}:
+                return False
+        return True
 
     return not any(c.startswith(" !") for c in last) and any(runs(c) for c in last)
 
@@ -563,7 +577,7 @@ class Toolbox:
         if after:
             self.lsp.files_changed(sorted(after))
         text = re.sub(r"\x1b\[[0-9;?]*[A-Za-z]", "", out).strip()
-        check = is_check(command) and not _EMPTY.search(text)
+        check = is_check(command) and (not _ZERO_TESTS.search(text) or bool(_RAN_TESTS.search(text)))
         if check:
             self.checks.append({"command": command, "exit": code, "tree": await self.ws.tree()})
         head = f"timed out after {limit}s" if timed_out else f"exit code {code}"

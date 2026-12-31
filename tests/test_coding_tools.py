@@ -138,6 +138,11 @@ def test_container_command_lines(tmp_path):
     ("! pytest", False), ("pytest &", False), ("pytest; echo done", False), ("pytest # all\ngrep -q x y", False), ('python -c "x; pytest"', False),
     ("cd ui && npm test", True), ("CI=1 timeout 60 python3 -m pytest -q 2>&1 | tail -5", True), (".venv/bin/pytest -q;", True),
     ("uv run pytest && echo ok", True), ("npx --yes tsc --noEmit", True), ("npm run lint:fix", True), ("(cd a && make check)", True),
+    ("go test -v ./...", True), ("go test -run TestA ./...", True), ("go test -count=1 ./...", True),
+    ("cargo test -v", True), ("cargo test -- --nocapture", True), ("mvn clean install", True), ("mvn clean verify", True),
+    ("./gradlew clean build", True), ("make clean all", True), ("make clean test", True), ("pytest -k list", True), ("pytest -k help", True),
+    ("ctest -N", False), ("make -n test", False), ("make clean", False), ("mvn -v", False), ("npx tsc -v", False),
+    ("go test -n ./...", False), ("./gradlew -m build", False), ("mvn clean -q", False), ("./gradlew clean", False),
 ])  # fmt: skip
 def test_only_a_command_that_runs_the_check_counts(command, ok):
     assert is_check(command) is ok
@@ -223,11 +228,23 @@ async def test_verification_needs_a_real_check(tmp_path, monkeypatch):
         ("python -m pytest -h", "usage: pytest"), ("pytest --co", "1 test collected"), ("make clean", ""),
         ("npm test -- --listTests", "test.js"), ("cargo test --no-run", ""), ("make -n", ""),
         ("jest --version", "30"), ("python -m unittest", "Ran 0 tests in 0.001s\nOK"),
+        ("cargo test", "running 0 tests"), ("go test ./...", "?   a/c   [no test files]"),
+        ("go test ./...", "ok  a/b  0.1s [no tests to run]\n?   a/c   [no test files]"),
+        ("mvn test", "Tests run: 0, Failures: 0"), ("./gradlew test", "Tests run: 0"), ("pytest", "collected 0 items"),
         ("npm test", "No tests found, exiting with code 0"), ("pytest", "1 passed"),
     ]:
         await tools._run_command(command)
         outcome, _ = await agent._judge("Done", "", 2)
         assert outcome.status == ("verified" if output == "1 passed" else "unverified"), command
+
+    for command, output in [
+        ("cargo test", "running 5 tests\ntest result: ok. 5 passed\n   Doc-tests foo\nrunning 0 tests"),
+        ("go test ./...", "ok  \ta/b\t0.1s\n?   \ta/c\t[no test files]"),
+        ("mvn test", "[INFO] Tests run: 0, Failures: 0\n[INFO] Tests run: 9, Failures: 0"),
+        ("./gradlew test", "Tests run: 1\nTests run: 0"),
+    ]:
+        result = await tools._run_command(command)
+        assert result.meta["check"], command
 
 
 @pytest.mark.asyncio

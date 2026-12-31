@@ -205,7 +205,35 @@ def _python_params(source):
         tree = ast.parse(source)
     except (SyntaxError, ValueError, RecursionError):
         return {}
-    return {f.name: f.args for f in tree.body if isinstance(f, (ast.FunctionDef, ast.AsyncFunctionDef)) and not f.decorator_list}
+    params = {}
+    for node in tree.body:
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and not node.decorator_list:
+            params[node.name] = node.args
+        elif isinstance(node, ast.ClassDef) and _plain_class(node):
+            for method in node.body:
+                if _receiver(method):
+                    args = method.args
+                    (args.posonlyargs or args.args).pop(0)  # Python supplies the receiver
+                    params[f"{node.name}.{method.name}"] = args
+    return params
+
+
+def _plain_class(node):
+    return not node.decorator_list and not node.keywords and all(isinstance(b, ast.Name) and b.id == "object" for b in node.bases)
+
+
+def _receiver(node):
+    if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+        return None
+    args = node.args.posonlyargs + node.args.args
+    if not args or len(args) <= len(node.args.defaults):
+        return None
+    if args[0].arg == "self" and not node.decorator_list:
+        return "self"
+    if args[0].arg == "cls" and len(node.decorator_list) == 1:
+        decorator = node.decorator_list[0]
+        if isinstance(decorator, ast.Name) and decorator.id == "classmethod":
+            return "cls"
 
 
 def _mismatch(params, call):
@@ -234,8 +262,34 @@ def _mismatch(params, call):
     return ""
 
 
-def _global_calls(tree, scope):
-    """Only follow names that Python resolves at module scope."""
+def _imports(tree, scope, path, resolve):
+    imports = {}
+    for node in tree.body:
+        if not isinstance(node, (ast.Import, ast.ImportFrom)):
+            continue
+        for alias in node.names:
+            local = alias.asname or alias.name
+            root = local.split(".")[0]
+            if root not in scope.get_identifiers():
+                continue
+            symbol = scope.lookup(root)
+            if local in imports or symbol.is_assigned() or symbol.is_parameter():
+                imports[local] = (None, None, node.lineno)
+            elif isinstance(node, ast.Import):
+                imports[local] = (resolve(alias.name), None, node.lineno)
+            else:
+                module = node.module or ""
+                if node.level:
+                    parts = path.split("/")[:-node.level]
+                    module = ".".join(parts + [module])
+                imports[local] = (resolve(module, bool(node.level)), alias.name, node.lineno)
+    return imports
+
+
+def _bound_calls(tree, scope, path, resolve, globals_=None, owner=None):
+    imports = _imports(tree, scope, path, resolve)
+    if globals_ is None:
+        globals_ = imports
     children = {(s.get_name(), s.get_lineno()): s for s in scope.get_children()}
     todo = list(tree.body)
     while todo:
@@ -243,48 +297,55 @@ def _global_calls(tree, scope):
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
             child = children.get((node.name, node.lineno))
             if child:
-                yield from _global_calls(node, child)
+                cls = tree.name if isinstance(tree, ast.ClassDef) and _plain_class(tree) else None
+                yield from _bound_calls(node, child, path, resolve, globals_, cls)
         elif not isinstance(node, (ast.Lambda, ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)):
             todo.extend(ast.iter_child_nodes(node))
-        if isinstance(node, ast.Call):
-            target = node.func.value if isinstance(node.func, ast.Attribute) else node.func
-            if isinstance(target, ast.Name) and target.id in scope.get_identifiers() and scope.lookup(target.id).is_global():
-                yield node, target.id
+        if not isinstance(node, ast.Call):
+            continue
+        attr = isinstance(node.func, ast.Attribute)
+        target = node.func.value if attr else node.func
+        parts = []
+        while isinstance(target, ast.Attribute):
+            parts.append(target.attr)
+            target = target.value
+        if not isinstance(target, ast.Name) or target.id not in scope.get_identifiers():
+            continue
+        local = ".".join([target.id, *reversed(parts)])
+        symbol = scope.lookup(target.id)
+        if attr and owner and local == _receiver(tree) and not symbol.is_assigned() and not symbol.is_imported():
+            yield node, path, node.func.attr, owner
+        elif symbol.is_global() or symbol.is_imported():
+            bindings = globals_ if symbol.is_global() else imports
+            if local not in bindings:
+                if symbol.is_global() and not attr:
+                    yield node, path, local, None
+                continue
+            module, name, line = bindings[local]
+            if bindings is imports and node.lineno < line:
+                continue
+            if module and attr == (name is None):
+                yield node, module, node.func.attr if attr else name, None
 
 
-def _python_calls(path, source, names, defined, params):
+def _python_calls(path, source, names, defined, params, resolve, exports):
     try:
         tree = ast.parse(source)
         scope = symtable.symtable(source, path, "exec")
     except (SyntaxError, ValueError, RecursionError):
         return
-    imports = {}
-    for node in tree.body:
-        if isinstance(node, ast.Import):
-            for alias in node.names:
-                imports.setdefault(alias.asname or alias.name, []).append((alias.name.replace(".", "/"), None))
-        elif isinstance(node, ast.ImportFrom):
-            module = (node.module or "").replace(".", "/")
-            if node.level:
-                module = "/".join([*path.split("/")[:-node.level], module])
-            for alias in node.names:
-                imports.setdefault(alias.asname or alias.name, []).append((module, alias.name))
     lines = source.splitlines()
-    for call, local in _global_calls(tree, scope):
-        imported = imports.get(local, [])
-        attribute = isinstance(call.func, ast.Attribute)
-        name = call.func.attr if attribute else imported[0][1] if imported else local
+    for call, module, name, owner in _bound_calls(tree, scope, path, resolve):
+        if not owner:
+            module, name = exports.get((module, name), (module, name))
         if name not in names or defined.get(name, 0) > 1:
             continue
         home, old, new = names[name]
-        if old.language != "python" or old.owner:
+        if old.language != "python" or module != home or (old.owner or None) != owner:
             continue
-        module = home.removesuffix(".py").removesuffix("/__init__")
-        if path != home:
-            if imported != [(module, None if attribute else name)] or scope.lookup(local).is_assigned():
-                continue
-        elif attribute or imported or local != name:
+        if owner and call.func.value.id == "cls" and old.receiver != "cls":
             continue
+        name = old.title
         if any(isinstance(a, ast.Starred) for a in call.args) or any(k.arg is None for k in call.keywords):
             continue
         given = len(call.args) + len(call.keywords)
@@ -308,13 +369,38 @@ def _callers(signatures: list, everything: Callable, before, after) -> List[Call
     for name, (path, old, new) in list(names.items()):
         if old.language == "python" and new:
             previous, current = params[path]
-            if name not in previous or name not in current or ast.dump(previous[name]) == ast.dump(current[name]):
+            if old.title not in previous or old.title not in current or ast.dump(previous[old.title]) == ast.dump(current[old.title]):
                 del names[name]
     if not names:
         return []
     found, defined = [], {}
     word = re.compile(r"\b(" + "|".join(map(re.escape, names)) + r")\b")
-    pages = [(p, t) for p, t in everything() if word.search(t)]
+    pages, paths = [], set(homes)
+    for p, t in everything():
+        if p.endswith(".py"):
+            paths.add(p)
+        if word.search(t):
+            pages.append((p, t))
+    exact, suffix = {}, {}
+    for p in paths:
+        module = p[:-3].removesuffix("/__init__").replace("/", ".")
+        exact[module] = p if module not in exact else None
+        while module:
+            suffix[module] = p if module not in suffix else None
+            module = module.partition(".")[2]
+
+    def resolve(module, relative=False):
+        return (exact if relative else suffix).get(module)
+
+    exports = {}
+    for p, t in pages:
+        if p.endswith("/__init__.py"):
+            try:
+                imports = _imports(ast.parse(t), symtable.symtable(t, p, "exec"), p, resolve)
+            except (SyntaxError, ValueError, RecursionError):
+                continue
+            exports.update({(p, local): (module, name) for local, (module, name, _) in imports.items()})
+
     modules = {p: m for p, t in pages if (m := _lower(p, t))}
     for m in modules.values():
         for f in m.functions.values():
@@ -325,7 +411,7 @@ def _callers(signatures: list, everything: Callable, before, after) -> List[Call
         if not m:
             continue
         if m.language == "python":
-            found.extend(_python_calls(path, source, names, defined, params))
+            found.extend(_python_calls(path, source, names, defined, params, resolve, exports))
             continue
         text = source.split("\n")
         for f in m.functions.values():

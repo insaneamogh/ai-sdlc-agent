@@ -261,3 +261,40 @@ def unbound(lib): return lib.charge(1)
 """
     result = check.check({"lib.py": old}, {"lib.py": new}, lambda: [("lib.py", new), ("use.py", use)])
     assert [(c["file"], c["line"]) for c in result["callers"]] == [("use.py", 9), ("use.py", 11)]
+
+
+@pytest.mark.parametrize("home,use,extra,broken", [
+    ("src/lib.py", "from lib import charge\ncharge(1)", {}, True),
+    ("backend/app/x.py", "from app.x import charge\ncharge(1)", {}, True),
+    ("backend/app/x.py", "import app.x\napp.x.charge(1)", {}, True),
+    ("lib.py", "def run():\n    charge(1)\n    from lib import charge", {}, False),
+    ("src/lib.py", "from lib import charge\ncharge(1)", {"other/lib.py": "x = 1"}, False),
+    ("pkg/core.py", "from pkg import charge\ncharge(1)", {"pkg/__init__.py": "from .core import charge"}, True),
+    ("pkg/core.py", "from pkg import charge\ncharge(1)", {"pkg/__init__.py": "from .other import charge"}, False),
+    ("lib.py", "def run():\n    from lib import charge\n    return charge(1)", {}, True),
+    ("lib.py", "def run():\n    from lib import charge\n    charge = print\n    charge(1)", {}, False),
+])
+def test_python_imported_callers(home, use, extra, broken):
+    old, new = [f"def charge({args}): return x\n" for args in ("x", "x, y")]
+    result = check.check({home: old}, {home: new}, lambda: {home: new, "use.py": use, **extra}.items())
+    assert [(c["file"], c["takes"]) for c in result["callers"]] == ([("use.py", "takes 2")] if broken else [])
+
+
+@pytest.mark.parametrize("receiver,base,lines", [
+    ("self", "", [3]), ("cls", "", [5, 8]), ("self", "(Other)", []), ("cls", "(Other)", []),
+])
+def test_python_method_callers(receiver, base, lines):
+    decorator = "@classmethod\n    " if receiver == "cls" else ""
+    old = f"""class A{base}:
+    {decorator}def charge({receiver}, x): return x
+    {decorator}def run({receiver}): return {receiver}.charge(1)
+    def unrelated(self, other): return other.charge(1)
+    @classmethod
+    def via_class(cls): return cls.charge(1)
+    def rebound(self):
+        self = other
+        return self.charge(1)
+"""
+    new = old.replace(", x)", ", x, y)")
+    result = check.check({"lib.py": old}, {"lib.py": new}, lambda: [("lib.py", new)])
+    assert [(c["line"], c["given"], c["takes"]) for c in result["callers"]] == [(line, 1, "takes 2") for line in lines]
