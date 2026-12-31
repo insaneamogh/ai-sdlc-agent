@@ -9,9 +9,10 @@ export function motor(volts, load, R = 2, k = 0.02, drag = 0.003) {
   const stallCurrent = volts / R;
   const idle = Math.min(drag / k, stallCurrent);
   const stall = k * (stallCurrent - idle);
-  const current = idle + clamp(load, 0, stall) / k;
+  const stalled = load >= stall - Number.EPSILON * stall;
+  const current = stalled ? stallCurrent : idle + clamp(load, 0, stall) / k;
   const emf = Math.max(0, volts - current * R);
-  const omega = load >= stall ? 0 : emf / k;
+  const omega = stalled ? 0 : emf / k;
   const peakCurrent = Math.sqrt(idle * stallCurrent);
   return {
     stall,

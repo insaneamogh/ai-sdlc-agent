@@ -85,7 +85,14 @@ export class Runner {
     for (let i = 0; i < most && this.program;) {
       if (this.waiting && !this.waiting.done()) return;
       const next = this.program.next();
-      if (next.done) { this.program = null; this.waiting = null; this.status = 'done'; return; }
+      if (next.done) {
+        this.program = null;
+        this.waiting = null;
+        this.status = 'done';
+        if (this.id !== 'drone') this.machine.halt();
+        this.look();
+        return;
+      }
       i += next.value.cost ?? 1;
       this.waiting = next.value.wait || null;
       this.line = next.value.line;
@@ -99,6 +106,7 @@ export class Runner {
 
   tick() {
     try { if (this.program && this.status === 'running') this.proceed(120); } catch (e) { this.fail(e); }
+    if (this.id === 'balancer' && this.status === 'done') return;
     this.machine.tick();
     this.world.step();
     this.steps = (this.steps || 0) + 1;
@@ -109,6 +117,7 @@ export class Runner {
     const s = this.machine.state();
     this.seen.tilt = Math.max(this.seen.tilt, Math.abs(s.tilt ?? Math.max(Math.abs(s.roll || 0), Math.abs(s.pitch || 0))));
     this.seen.top = Math.max(this.seen.top, s.z ?? 0);
+    this.previous = this.now || this.first;
     this.now = s;
     if (this.program || this.status === 'done') this.tasks.forEach((t, i) => { if (!this.met.has(i) && (i === 0 || !t.after || this.met.has(i - 1)) && t.check(this.context(s))) this.met.add(i); });
   }

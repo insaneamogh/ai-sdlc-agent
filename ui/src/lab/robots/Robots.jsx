@@ -9,6 +9,7 @@ import { finish, keep, kept, useDone } from '../progress';
 import Stage from '../Stage';
 import { loadEngine } from './engine';
 import Export from './Export';
+import { nextStep, steps } from '../path';
 import { CASES, LESSONS } from './lessons';
 import { MACHINES } from './machines';
 import Manual from './Manual';
@@ -41,6 +42,18 @@ export default function Robots({ id = 'rover', query = {} }) {
   return <Lab key={`${robot}:${lesson?.id || test?.id || query.design || ''}`} id={robot} lesson={lesson} test={test} design={query.design ? JSON.parse(kept('lab.design') || 'null') : null} />;
 }
 
+export function startProgram(runner, source) {
+  runner.source = source;
+  runner.start(source);
+}
+
+export function programView(runner, code, snap) {
+  const edited = runner?.source !== undefined && runner.source !== code;
+  const status = edited ? 'edited' : snap?.status || 'ready';
+  const active = status === 'running' || status === 'paused';
+  return { edited, status, line: active ? snap.line : 0, error: edited ? null : snap?.error };
+}
+
 function Lab({ id, lesson, test, design }) {
   const level = useLevel();
   const expert = level === 'experienced';
@@ -56,7 +69,7 @@ function Lab({ id, lesson, test, design }) {
   const [snap, setSnap] = useState(null);
   const [error, setError] = useState('');
   const [speed, setSpeed] = useState(1);
-  const [show, setShow] = useState({ follow: true, senses: true, trail: true, forces: false, inside: false });
+  const [show, setShow] = useState({ follow: !lesson?.camera, senses: true, trail: true, forces: false, inside: false });
   const [part, setPart] = useState(null);
   const [below, setBelow] = useState('hand');
   const [help, setHelp] = useState('');
@@ -75,7 +88,7 @@ function Lab({ id, lesson, test, design }) {
         if (gone) return;
         mine = new Runner(mj, id, source, { place, fault: test?.fault, model: design || undefined, ...(design ? { wheel: design.wheel, volts: design.volts, topSpeed: design.motor.speed * design.wheel } : {}) });
         mine.tasks = lesson?.tasks || [];
-        if (queued.current) { mine.start(queued.current); queued.current = false; }
+        if (queued.current !== false) { startProgram(mine, queued.current); queued.current = false; }
         setRunner(mine);
         setError('');
       } catch (e) { if (!gone) setError(e.message); }
@@ -96,22 +109,22 @@ function Lab({ id, lesson, test, design }) {
         view.update(live.current.show);
         stage.light(live.current.part || null);
         since += dt;
-        if (since > 0.12) { since = 0; setSnap({ runner, state: runner.machine.state(), status: runner.status, line: runner.line, vars: runner.vars, error: runner.error, said: [...runner.said], curves: new Map(runner.curves), met: new Set(runner.met), log: [...runner.machine.log], time: runner.time - (runner.started || 0), force: runner.machine.parts?.map((p) => ({ name: p.name, from: p.from, to: p.to, now: runner.machine.angle(p), goal: runner.machine.goal[p.name], load: runner.world.force(p.joint) })) }); }
+        if (since > 0.12) { since = 0; setSnap({ runner, moving: runner.machine.on || runner.world.data.qvel.some((v) => Math.abs(v) > 0.05), state: runner.machine.state(), status: runner.status, line: runner.line, vars: runner.vars, error: runner.error, said: [...runner.said], curves: new Map(runner.curves), met: new Set(runner.met), log: [...runner.machine.log], time: runner.time - (runner.started || 0), force: runner.machine.parts?.map((p) => ({ name: p.name, from: p.from, to: p.to, now: runner.machine.angle(p), goal: runner.machine.goal[p.name], load: runner.world.force(p.joint) })) }); }
       },
     };
   }, [runner, spec, words]);
   live.current.part = part;
 
-  const status = snap?.runner === runner ? snap?.status : 'ready';
   const now = snap?.runner === runner ? snap : null;
-  const start = () => { setPart(null); if (runner.status === 'ready') { runner.start(code); } else { queued.current = code; setRound((r) => r + 1); } setBelow('numbers'); };
+  const { edited, status, line, error: programError } = programView(runner, code, now);
+  const start = () => { setPart(null); if (runner.status === 'ready') { startProgram(runner, code); } else { queued.current = code; setRound((r) => r + 1); } setBelow('numbers'); };
   const reset = () => { queued.current = false; setRound((r) => r + 1); };
   const met = now?.met || new Set();
   const complete = lesson && met.size === lesson.tasks.length;
   useEffect(() => { if (complete) finish(`robot:${lesson.id}`); }, [complete, lesson]);
 
-  const at = lesson && LESSONS.indexOf(lesson);
-  const next = lesson && LESSONS[at + 1];
+  const at = lesson && steps.findIndex((s) => s.id === `robot:${lesson.id}`);
+  const next = lesson && nextStep(`robot:${lesson.id}`);
   const seen = useMemo(() => (now ? numbers(id, now.state, expert) : []), [now, id, expert]);
   const about = part && words.parts[part];
   const toggle = (key, text) => <button key={key} type="button" aria-pressed={show[key]} onClick={() => setShow((s) => ({ ...s, [key]: !s[key] }))} className={cx('rounded-md px-2 py-1 text-xs', show[key] ? 'bg-zinc-700 text-ink' : 'bg-card/80 text-soft hover:text-ink')}>{text}</button>;
@@ -120,7 +133,7 @@ function Lab({ id, lesson, test, design }) {
     <div className="space-y-6">
       <header className="flex flex-wrap items-end justify-between gap-4">
         <div className="min-w-0 max-w-3xl">
-          <p className="text-sm text-faint">{lesson ? <a className="link" href="#/lab/learn">Lesson {at + 1} of {LESSONS.length}</a> : test ? <a className="link" href="#/lab/learn">Find the fault</a> : design ? <a className="link" href="#/lab/design">Your own design</a> : 'Robot simulator'}</p>
+          <p className="text-sm text-faint">{lesson ? <a className="link" href="#/lab/learn">Step {at + 1} of {steps.length}</a> : test ? <a className="link" href="#/lab/learn">Find the fault</a> : design ? <a className="link" href="#/lab/design">Your own design</a> : 'Robot simulator'}</p>
           <h1 className="mt-1 text-2xl font-bold tracking-tight">{lesson?.title || test?.title || (design ? 'Your rover' : spec.title)}</h1>
           <p className="mt-2 leading-relaxed text-soft">{lesson ? lesson.idea[level] : test ? `${test.report} Run the test program, change it if you like, and find out what is broken.` : words[level]}</p>
         </div>
@@ -130,7 +143,7 @@ function Lab({ id, lesson, test, design }) {
       <div className="grid gap-5 xl:grid-cols-[minmax(0,1.35fr)_minmax(22rem,1fr)]">
         <div className="min-w-0 space-y-4">
           <div className="relative">
-            <Stage key={runner ? 'on' : 'off'} build={build} again={runner} onPick={setPart} eye={spec.eye} target={spec.target} label={`${spec.title} in 3D`} className="h-[46vh] min-h-[20rem] xl:h-[34rem]">
+            <Stage key={runner ? 'on' : 'off'} build={build} again={runner} onPick={setPart} eye={lesson?.camera?.eye || spec.eye} target={lesson?.camera?.target || spec.target} label={`${spec.title} in 3D`} className="h-[46vh] min-h-[20rem] xl:h-[34rem]">
               {!runner && !error && <p className="absolute inset-0 grid place-items-center text-sm text-soft"><span className="inline-flex items-center gap-2"><Loader2 size={16} className="animate-spin" aria-hidden />Loading the robot and its physics</span></p>}
             </Stage>
             <div className="absolute left-3 top-3 flex flex-wrap gap-1.5 pr-3">{toggle('follow', 'Follow')}{toggle('trail', 'Trail')}{['rover', 'drone'].includes(id) && toggle('senses', id === 'rover' ? 'Sensor beam' : 'Target')}{toggle('forces', 'Contact forces')}{expert && toggle('inside', 'Physics shapes')}</div>
@@ -141,7 +154,7 @@ function Lab({ id, lesson, test, design }) {
           <div className="flex flex-wrap items-center gap-2">
             {status === 'running' ? <Button kind="primary" icon={Pause} onClick={() => { runner.status = 'paused'; }}>Pause</Button> : status === 'paused' ? <Button kind="primary" icon={Play} onClick={() => { runner.status = 'running'; }}>Go on</Button> : <Button kind="primary" icon={Play} disabled={!runner} onClick={start}>Run</Button>}
             {status === 'paused' && <Button icon={SkipForward} onClick={() => runner.step()}>Next line</Button>}
-            {['running', 'paused'].includes(status) && <Button icon={Square} onClick={() => runner.stop()}>Stop</Button>}
+            {runner && (['running', 'paused'].includes(now?.status) || now?.moving) && <Button icon={Square} onClick={() => runner.stop()}>Stop</Button>}
             <Button icon={RotateCcw} disabled={!runner} onClick={reset}>Start over</Button>
             <div className="ml-auto flex items-center gap-2">
               {!lesson && !test && spec.places.length > 1 && <Select aria-label="Place" className="!w-auto !py-1.5" value={place} onChange={(e) => setPlace(e.target.value)}>{spec.places.map((p) => <option key={p} value={p}>{PLACES[p].title}</option>)}</Select>}
@@ -150,7 +163,7 @@ function Lab({ id, lesson, test, design }) {
           </div>
           <Panel>
             <div className="mb-4 flex gap-1 overflow-x-auto border-b border-line text-sm" role="tablist">{[['hand', 'By hand'], ['numbers', 'Numbers'], ['parts', 'Commands'], ['real', 'On a real robot']].map(([k, t]) => <button key={k} type="button" role="tab" aria-selected={below === k} onClick={() => setBelow(k)} className={cx('-mb-px whitespace-nowrap border-b-2 px-3 pb-2.5', below === k ? 'border-brand-ink text-ink' : 'border-transparent text-soft hover:text-ink')}>{t}</button>)}</div>
-            {below === 'hand' && runner && (['running', 'paused'].includes(status) ? <p className="text-sm text-soft">The program is driving. Stop it to take over.</p> : <Manual key={runner.serial} runner={runner} onNote={(text) => runner.machine.note(text)} />)}
+            {below === 'hand' && runner && (['running', 'paused'].includes(now?.status) ? <p className="text-sm text-soft">The program is driving. Stop it to take over.</p> : <Manual key={runner.serial} runner={runner} onNote={(text) => runner.machine.note(text)} />)}
             {below === 'numbers' && <Numbers seen={seen} now={now} expert={expert} />}
             {below === 'parts' && <dl className="grid gap-x-8 gap-y-2.5 text-sm md:grid-cols-2">{[...words.commands.map(([c, t]) => [c.split('  ').map((x) => `robot.${x}`).join('  '), t]), ...COMMON].map(([c, t]) => <div key={c}><dt className="font-mono text-[13px] text-orange-200">{c}</dt><dd className="text-soft">{t}</dd></div>)}</dl>}
             {below === 'real' && <Export id={id} code={code} />}
@@ -161,17 +174,18 @@ function Lab({ id, lesson, test, design }) {
           {lesson && (
             <Panel title="Your task" aside={done[`robot:${lesson.id}`] && !complete && <span className="text-xs text-good">Done before</span>}>
               <ul className="space-y-2 text-sm">{lesson.tasks.map((t, i) => <li key={t.text} className="flex items-start gap-2.5">{met.has(i) ? <CheckCircle2 size={17} className="mt-0.5 shrink-0 text-good" aria-label="Done" /> : <Circle size={17} className="mt-0.5 shrink-0 text-faint" aria-label="Open" />}<span className={met.has(i) ? 'text-soft' : ''}>{t.text}</span></li>)}</ul>
-              {complete ? <div className="mt-4 flex flex-wrap items-center gap-3 border-t border-line pt-4"><p className="mr-auto inline-flex items-center gap-2 text-sm text-good"><Check size={16} aria-hidden />All done</p>{next && <a className="inline-flex items-center gap-2 rounded-lg bg-brand px-3 py-2 text-sm font-medium text-on-brand hover:opacity-90" href={`#/lab/robots?lesson=${next.id}`}>{next.title}<ArrowRight size={15} aria-hidden /></a>}</div>
+              {complete ? <div className="mt-4 flex flex-wrap items-center gap-3 border-t border-line pt-4"><p className="mr-auto inline-flex items-center gap-2 text-sm text-good"><Check size={16} aria-hidden />All done</p>{next && <a className="inline-flex items-center gap-2 rounded-lg bg-brand px-3 py-2 text-sm font-medium text-on-brand hover:opacity-90" href={next.to}>{next.title}<ArrowRight size={15} aria-hidden /></a>}</div>
                 : <div className="mt-3 flex flex-wrap gap-1"><Button kind="quiet" icon={Lightbulb} aria-expanded={help === 'hint'} onClick={() => setHelp(help === 'hint' ? '' : 'hint')}>Hint</Button><Button kind="quiet" icon={Eye} aria-expanded={help === 'solution'} onClick={() => setHelp(help === 'solution' ? '' : 'solution')}>Solution</Button></div>}
               {help === 'hint' && !complete && <p className="mt-1 text-sm leading-relaxed text-soft">{lesson.hint}</p>}
               {help === 'solution' && !complete && <div className="mt-1"><p className="text-sm text-soft">One of many ways. Your program is replaced.</p><Button className="mt-2" onClick={() => { setCode(lesson.solution); setHelp(''); }}>Put it into the editor</Button></div>}
             </Panel>)}
-          {test && <Diagnosis test={test} done={done[`case:${test.id}`]} />}
+          {test && <Diagnosis observed={Boolean(now?.said.length && runner.used.size)} test={test} done={done[`case:${test.id}`]} />}
           <div className="flex min-h-0 flex-1 flex-col">
             <div className="mb-2 flex items-center justify-between gap-2"><h2 className="text-sm font-medium">Program</h2>{code !== first && <button type="button" className="text-xs text-faint hover:text-ink" onClick={() => setCode(first)}>Back to the first version</button>}</div>
-            <Editor value={code} onChange={setCode} line={['running', 'paused'].includes(status) ? now?.line : 0} error={now?.error?.line} className="h-72 xl:h-auto xl:min-h-[18rem] xl:flex-1" />
+            <Editor value={code} onChange={setCode} line={line} error={programError?.line} className="h-72 xl:h-auto xl:min-h-[18rem] xl:flex-1" />
           </div>
-          {now?.error && <div role="alert" className="rounded-lg border border-bad/40 bg-bad/10 px-3 py-2 text-sm"><span className="font-medium">Line {now.error.line}: </span>{now.error.message}</div>}
+          {edited && <p className="text-sm text-warn">Edited since this run</p>}
+          {programError && <div role="alert" className="rounded-lg border border-bad/40 bg-bad/10 px-3 py-2 text-sm"><span className="font-medium">Line {programError.line}: </span>{programError.message}</div>}
           {now?.log.length > 0 && <ul className="space-y-1.5 text-sm">{now.log.slice(-3).map((l) => <li key={`${l.time}${l.text}`} className="flex items-start gap-2 text-warn"><AlertTriangle size={15} className="mt-0.5 shrink-0" aria-hidden /><span>{l.text}</span></li>)}</ul>}
           {now?.said.length > 0 && <div><h2 className="mb-1.5 text-sm font-medium">What it printed</h2><pre className="max-h-44 overflow-auto rounded-lg bg-sunk p-3 font-mono text-xs leading-5" ref={(el) => { if (el && el.scrollHeight - el.scrollTop - el.clientHeight < 80) el.scrollTop = el.scrollHeight; }}>{now.said.map((s) => s.text).join('\n')}</pre></div>}
           {now?.curves.size > 0 && <Plot curves={now.curves} />}
@@ -202,19 +216,19 @@ function Numbers({ seen, now, expert }) {
     </div>);
 }
 
-function Diagnosis({ test, done }) {
+export function Diagnosis({ test, done, observed }) {
   const level = useLevel();
   const [guess, setGuess] = useState('');
-  const right = guess === test.fault.kind;
-  const at = CASES.indexOf(test);
-  const next = CASES[at + 1];
+  const right = observed && guess === test.fault.kind;
+  const next = nextStep(`case:${test.id}`);
   useEffect(() => { if (right) finish(`case:${test.id}`); }, [right, test]);
   return (
     <Panel title="What is broken?" aside={done && !right && <span className="text-xs text-good">Solved before</span>}>
-      <div className="space-y-1.5">{Object.entries(test.choices).map(([key, text]) => <button key={key} type="button" aria-pressed={guess === key} disabled={right} onClick={() => setGuess(key)} className={cx('flex w-full items-center gap-2.5 rounded-lg border px-3 py-2 text-left text-sm', guess !== key ? 'border-line hover:bg-sunk' : right ? 'border-emerald-500/50 bg-emerald-500/10' : 'border-bad/40 bg-bad/10')}>{text}</button>)}</div>
+      {!observed && <p className="mb-2 text-sm text-soft">Run the program and print a reading first.</p>}
+      <div className="space-y-1.5">{Object.entries(test.choices).map(([key, text]) => <button key={key} type="button" aria-pressed={guess === key} disabled={!observed || right} onClick={() => setGuess(key)} className={cx('flex w-full items-center gap-2.5 rounded-lg border px-3 py-2 text-left text-sm', guess !== key ? 'border-line hover:bg-sunk' : right ? 'border-emerald-500/50 bg-emerald-500/10' : 'border-bad/40 bg-bad/10')}>{text}</button>)}</div>
       <div aria-live="polite" className="text-sm leading-relaxed">
         {guess && !right && <p className="mt-3 text-soft">The numbers do not fit that. {level === 'new' ? 'Compare what two different sensors say about the same movement.' : 'What would that fault do to the redundant signals: encoder against gyro, command against effort?'}</p>}
-        {right && <div className="mt-4 space-y-3 border-t border-line pt-4"><p><span className="font-medium text-good">Right. </span>{test.answer}</p><p className="text-soft"><span className="font-medium text-ink">In the workshop: </span>{test.real}</p>{next && <a className="link inline-block" href={`#/lab/robots?case=${next.id}`}>Next case: {next.title}</a>}</div>}
+        {right && <div className="mt-4 space-y-3 border-t border-line pt-4"><p><span className="font-medium text-good">Right. </span>{test.answer}</p><p className="text-soft"><span className="font-medium text-ink">In the workshop: </span>{test.real}</p>{next && <a className="link inline-block" href={next.to}>Next · {next.title}</a>}</div>}
       </div>
     </Panel>);
 }

@@ -5,6 +5,34 @@
 import { TRACK } from './models';
 
 const near = (s, x, y, r) => Math.hypot(s.x - x, s.y - y) < r;
+function held(c, key, condition, seconds) {
+  if (!condition) delete c.seen[key];
+  else c.seen[key] ??= c.time;
+  return condition && c.time - c.seen[key] >= seconds;
+}
+
+function standing(c, x, y, radius) {
+  if (!c.over || !near(c.s, x, y, radius)) { delete c.seen.rest; return false; }
+  const rest = c.seen.rest;
+  if (!rest || !near(c.s, rest.x, rest.y, 0.01)) c.seen.rest = { x: c.s.x, y: c.s.y, time: c.time };
+  return c.time - c.seen.rest.time >= 0.2;
+}
+
+function tracking(c, seconds) {
+  const moving = Math.hypot(...c.world.data.qvel.slice(0, 2)) > 0.02;
+  return held(c, 'tracking', c.used.has('line') && moving && c.machine.line() !== null, seconds);
+}
+
+function crossing(c, x, y, z, axis) {
+  const a = c.runner.previous;
+  const b = c.s;
+  const plane = axis === 'x' ? x : y;
+  const t = (plane - a[axis]) / (b[axis] - a[axis]);
+  if (!b.on || !(t > 0 && t <= 1)) return false;
+  const at = (k) => a[k] + t * (b[k] - a[k]);
+  return Math.hypot(at('x') - x, at('y') - y, at('z') - z) < 0.16;
+}
+
 const lines = (t) => t.replace(/^\n/, '').replace(/\n\s*$/, '\n');
 /** How many of the 96 pieces of the track were driven in order. Starts again when the line is lost. */
 function along(c) {
@@ -19,16 +47,38 @@ function along(c) {
 }
 const upTo = (c, name, x, y, r) => { const p = c.world.body(name); return Math.hypot(-p[1] - x, p[0] - y) < r; };
 
+const wallProgram = (distance) => lines(`
+# Drive to the wall and stop 20 to 30 cm in front of it.
+d = None
+while time() < 8:
+    d = robot.distance()
+    if d is None:
+        robot.stop()
+        wait(0.1)
+        continue
+    if d <= ${distance}:
+        break
+    robot.drive(0.3, 0.3)
+    wait(0.02)
+robot.stop()
+if d is None:
+    print("No echo. Check the sensor.")
+elif time() >= 8:
+    print("Time limit reached. Check the path.")
+else:
+    print("Distance:", d)
+`);
+
 export const LESSONS = [
   {
-    id: 'first-drive', robot: 'rover', place: 'room', level: 1, minutes: 5, title: 'Your first drive', how: ['dc'],
-    idea: { new: 'A program is a list of instructions. The robot does them one after another, from top to bottom. forward(1) drives one metre. turn(90) turns a quarter circle to the left, turn(-90) to the right.', experienced: 'forward() is a trapezoidal speed profile on encoder distance with heading hold from the gyro. The wheel speed loop below it is PI with feed-forward, at 100 Hz. Watch the voltages while it accelerates.' },
+    id: 'first-drive', camera: { eye: [1, 2.9, 2.7], target: [1, 0, 0] }, robot: 'rover', place: 'room', level: 1, minutes: 5, title: 'Your first drive', how: ['dc'],
+    idea: { new: 'A program is a list of instructions. The robot does them one after another, from top to bottom. robot.forward(1) drives one metre. robot.turn(90) turns left by a quarter turn. robot.turn(-90) turns right.', experienced: 'robot.forward(1) uses a trapezoidal speed profile on encoder distance with heading hold from the gyro. The wheel speed loop below it is PI with feed-forward, at 100 Hz. Watch the voltages while it accelerates.' },
     code: lines(`
 # Bring the rover onto the green disc. A box is in the way.
 robot.forward(0.6)
 robot.turn(-90)
 `),
-    tasks: [{ text: 'Turn at least once', check: (c) => c.used.has('turn') && Math.abs(c.s.heading) > 30 }, { text: 'Stand on the green disc', check: (c) => near(c.s, 2.05, 0, 0.13) }],
+    tasks: [{ text: 'Turn at least once', check: (c) => c.used.has('turn') && Math.abs(c.s.heading) > 30 }, { text: 'Stand on the green disc', check: (c) => standing(c, 2.05, 0, 0.13) }],
     hint: 'Go around the box: right, forward, left, forward. The disc is 2.05 m ahead of the start and not to the side.',
     solution: lines(`
 robot.forward(0.6)
@@ -58,24 +108,11 @@ for i in range(4):
   },
   {
     id: 'stop-in-time', robot: 'rover', place: 'wall', level: 1, minutes: 8, title: 'See the wall and stop', how: ['ultrasonic'],
-    idea: { new: 'distance() tells how far away the next thing is, in metres. If nothing is near it answers None. "while" repeats as long as something is true: drive, look, decide, again and again. That loop is the heart of every robot.', experienced: 'Sense, decide, act at 50 Hz. Stopping distance is v·t_latency + v²/2a: raise the speed and see how the threshold has to grow. The HC-SR04 model has a 20° cone, 2 mm noise and a range of 2 cm to 4 m.' },
-    code: lines(`
-# Drive to the wall and stop 20 to 30 cm in front of it.
-while robot.distance() is None or robot.distance() > 1.0:
-    robot.drive(0.3, 0.3)
-    wait(0.02)
-robot.stop()
-print("Distance:", robot.distance())
-`),
+    idea: { new: 'robot.distance() gives the distance in metres. None means no echo. Stop and try again. The while loop gives up after eight seconds.', experienced: 'Sense, decide, act at 50 Hz. Stopping distance is v·t_latency + v²/2a: raise the speed and see how the threshold has to grow. The HC-SR04 model has a 20° cone, 2 mm noise and a range of 2 cm to 4 m.' },
+    code: wallProgram('1.0'),
     tasks: [{ text: 'Use the distance sensor', check: (c) => c.used.has('distance') }, { text: 'Stop 20 to 30 cm before the wall', check: (c) => c.over && Math.abs(c.s.left) < 0.02 && 1.28 - (c.s.x + 0.1) > 0.19 && 1.28 - (c.s.x + 0.1) < 0.31 }],
     hint: 'The number 1.0 is the distance at which the rover stops. The rover needs a few centimetres to come to rest.',
-    solution: lines(`
-while robot.distance() is None or robot.distance() > 0.28:
-    robot.drive(0.3, 0.3)
-    wait(0.02)
-robot.stop()
-print("Distance:", robot.distance())
-`),
+    solution: wallProgram('0.28'),
   },
   {
     id: 'maze', robot: 'rover', place: 'maze', level: 2, minutes: 15, title: 'Out of the maze', how: ['lidar'],
@@ -94,8 +131,8 @@ while True:
         robot.turn(90)
     wait(0.02)
 `),
-    tasks: [{ text: 'Look to the left or right', check: (c) => c.used.has('distance') }, { text: 'Get past the first wall', check: (c) => c.s.x > 0.55 }, { text: 'Reach the green disc', check: (c) => near(c.s, 2.08, -0.6, 0.16) }],
-    hint: 'Compare room("left") with room("right") and turn 90 or -90.',
+    tasks: [{ text: 'Look to the left or right', check: (c) => c.used.has('distance') }, { text: 'Get past the first wall', check: (c) => c.s.x > 0.55 }, { text: 'Stop on the green disc', check: (c) => standing(c, 2.08, -0.6, 0.14) }],
+    hint: 'Turn towards the side with more room. At the end both sides are closed in. Stop near the back wall.',
     solution: lines(`
 def room(side):
     d = robot.distance(side)
@@ -106,7 +143,11 @@ while time() < 60:
         robot.drive(0.3, 0.3)
     else:
         robot.stop()
-        if room("left") > room("right"):
+        left, right = room("left"), room("right")
+        if left < 0.6 and right < 0.6:
+            robot.forward(0.08)
+            break
+        if left > right:
             robot.turn(90)
         else:
             robot.turn(-90)
@@ -115,7 +156,7 @@ while time() < 60:
   },
   {
     id: 'line-p', robot: 'rover', place: 'line', level: 2, minutes: 10, title: 'Follow a line', how: ['pid'],
-    idea: { new: 'line() tells where the white line is: -1 far left, 0 in the middle, 1 far right, None when it is lost. The further away it is, the more the rover should steer. "More error, more correction" is called proportional control.', experienced: 'P control on lateral error. Loop gain grows with speed, so the gain that works at 0.15 m/s oscillates at 0.35. Plot the error and look for the ringing before the line is lost.' },
+    idea: { new: 'robot.line() tells where the white line is: -1 far left, 0 in the middle, 1 far right, None when it is lost. The further away it is, the more the rover should steer. "More error, more correction" is called proportional control.', experienced: 'P control on lateral error. Loop gain grows with speed, so the gain that works at 0.15 m/s oscillates at 0.35. Plot the error and look for the ringing before the line is lost.' },
     code: lines(`
 gain = 0.02      # how strongly to steer
 speed = 0.2
@@ -129,7 +170,7 @@ while time() < 25:
     wait(0.02)
 robot.stop()
 `),
-    tasks: [{ text: 'Stay on the line for 10 seconds', check: (c) => c.time > 10 && c.s.left > 0.02 && c.machine.line() !== null }, { text: 'Finish 25 seconds without losing it', after: true, check: (c) => c.time > 24.5 && !c.said.includes('Line lost') }],
+    tasks: [{ text: 'Stay on the line for 10 seconds', check: (c) => tracking(c, 10) }, { text: 'Finish 25 seconds without losing it', after: true, check: (c) => tracking(c, 24.9) }],
     hint: 'The gain is far too small, so the rover steers too late. Try 0.05, 0.1, 0.2.',
     solution: lines(`
 gain = 0.12
@@ -230,7 +271,7 @@ robot.open()
   },
   {
     id: 'pick', robot: 'arm', place: 'table', level: 2, minutes: 12, title: 'Pick up a cube', how: ['arm'],
-    idea: { new: 'Thinking in angles is hard. move_to(x, y, z) lets you say where the fingertips should go: x forward, y left, z up, in metres. The arm works out the angles. To pick something up: open, go above it, go down, close, lift.', experienced: 'move_to() solves inverse kinematics with damped least squares on the Jacobian and prefers a vertical hand. The grasp is friction only: normal force times μ has to carry the cube, so watch the gripper torque.' },
+    idea: { new: 'Thinking in angles is hard. robot.move_to(0.2, 0, 0.15) lets you say where the fingertips should go: x forward, y left, z up, in metres. The arm works out the angles. To pick something up: open, go above it, go down, close, lift.', experienced: 'move_to() solves inverse kinematics with damped least squares on the Jacobian and prefers a vertical hand. The grasp is friction only: normal force times μ has to carry the cube, so watch the gripper torque.' },
     code: lines(`
 x, y, z = robot.see("red")     # where the red cube is
 print("The cube is at", x, y, z)
@@ -299,7 +340,7 @@ robot.move(shoulder=90, elbow=0, wrist=0)
 wait(1)
 print("Pointing up:", robot.load("shoulder"), "Nm")
 `),
-    tasks: [{ text: 'Measure the shoulder with the arm pointing up (below 0.15 Nm)', check: (c) => { const r = c.runner; r.up ||= c.time > 0.5 && c.s.angles.shoulder > 80 && Math.abs(c.s.load.shoulder) < 0.15; return r.up && c.used.has('load'); } }, { text: 'Find a pose that needs more than 0.75 Nm', check: (c) => c.used.has('load') && Math.abs(c.s.load.shoulder) > 0.75 }],
+    tasks: [{ text: 'Measure the shoulder with the arm pointing up (below 0.15 Nm)', check: (c) => c.machine.shoulderReading?.angle > 80 && c.machine.shoulderReading.reading < 0.15 }, { text: 'Measure more than 0.75 Nm at the shoulder', check: (c) => c.machine.shoulderReading?.reading > 0.75 }],
     hint: 'Stretch it out forward: shoulder=10, elbow=0, wrist=0.',
     solution: lines(`
 robot.move(shoulder=90, elbow=0, wrist=0)
@@ -312,15 +353,15 @@ print("Stretched:", robot.load("shoulder"), "Nm")
   },
   {
     id: 'balance', robot: 'balancer', place: 'empty', level: 2, minutes: 15, title: 'Keep your balance', how: ['imu', 'pid'],
-    idea: { new: 'Balance a broom on your hand: when it leans forward, you move your hand forward. This robot does the same with its wheels, 200 times per second. tilt() is how far it leans, tilt_speed() how fast it is falling.', experienced: 'An inverted pendulum is unstable: P alone gives an undamped or slowly diverging swing. D on the gyro rate adds the damping. The pole near 7 rad/s sets how fast the loop has to be: try wait(0.05).' },
+    idea: { new: 'Balance a broom on your hand: when it leans forward, you move your hand forward. This robot does the same with its wheels, 250 times per second. robot.tilt() is how far it leans, robot.tilt_speed() how fast it is falling.', experienced: 'An inverted pendulum is unstable: P alone gives an undamped or slowly diverging swing. D on the gyro rate adds the damping. The pole near 7 rad/s sets how fast the loop has to be: try wait(0.05).' },
     code: lines(`
-kp = 0.01     # push per degree of tilt
+kp = 0.002    # push per degree of tilt
 kd = 0.0      # push per degree per second
 while not robot.fallen() and time() < 6:
     push = kp * robot.tilt() + kd * robot.tilt_speed()
     robot.torque(push)
     plot("tilt", robot.tilt())
-    wait(0.005)
+    wait(0.004)
 print("Stood for", time(), "seconds")
 `),
     tasks: [{ text: 'Stay up for 2 seconds', check: (c) => !c.s.fell && c.time > 2 }, { text: 'Stay up for 6 seconds', check: (c) => !c.s.fell && c.time > 5.9 }],
@@ -332,13 +373,13 @@ while not robot.fallen() and time() < 6.2:
     push = kp * robot.tilt() + kd * robot.tilt_speed()
     robot.torque(push)
     plot("tilt", robot.tilt())
-    wait(0.005)
+    wait(0.004)
 print("Stood for", time(), "seconds")
 `),
   },
   {
     id: 'balance-push', robot: 'balancer', place: 'empty', level: 3, minutes: 20, title: 'Take a push and come back', how: ['pid'],
-    idea: { new: 'Now the robot stays up but rolls away. It must also care about where it is: position() and speed() tell. To go back it has to lean back a little first, just like you do.', experienced: 'Full state feedback: tilt, tilt rate, position, speed. The place loop must be slower than the balance loop by a factor of 3 to 5, and its sign surprises everyone: it is a non-minimum-phase system.' },
+    idea: { new: 'Now the robot stays up but rolls away. It must also care about where it is: robot.position() and robot.speed() tell. To go back it has to lean back a little first, just like you do.', experienced: 'Full state feedback: tilt, tilt rate, position, speed. The place loop must be slower than the balance loop by a factor of 3 to 5, and its sign surprises everyone: it is a non-minimum-phase system.' },
     code: lines(`
 kp, kd = 0.035, 0.0035
 kx, kv = 0.0, 0.0      # for position and speed
@@ -349,7 +390,7 @@ while not robot.fallen() and time() < 12:
         pushed = True
     robot.torque(kp * robot.tilt() + kd * robot.tilt_speed() + kx * robot.position() + kv * robot.speed())
     plot("position", robot.position())
-    wait(0.005)
+    wait(0.004)
 `),
     tasks: [{ text: 'Survive the push', check: (c) => c.used.has('push') && !c.s.fell && c.time > 6 }, { text: 'Be back within 5 cm of the start after 12 seconds', check: (c) => c.used.has('push') && !c.s.fell && c.time > 11.8 && Math.abs(c.s.position) < 0.05 }],
     hint: 'Both have the same sign as kp. Start with kx=0.12 and kv=0.12.',
@@ -363,7 +404,7 @@ while not robot.fallen() and time() < 12:
         pushed = True
     robot.torque(kp * robot.tilt() + kd * robot.tilt_speed() + kx * robot.position() + kv * robot.speed())
     plot("position", robot.position())
-    wait(0.005)
+    wait(0.004)
 `),
   },
   {
@@ -395,7 +436,7 @@ for x, y, z in points:
     robot.go_to(x, y, z)
 robot.land()
 `),
-    tasks: [[0.8, 0, 0.6], [1.5, 0.5, 0.9], [0.8, 1.1, 0.7]].map(([x, y, z], i) => ({ text: `Fly through hoop ${i + 1}`, check: (c) => Math.hypot(c.s.x - x, c.s.y - y, c.s.z - z) < 0.1 })).concat([{ text: 'Land on the green disc', check: (c) => !c.s.on && c.s.z < 0.04 && near(c.s, 0, 1.1, 0.16) }]),
+    tasks: [[0.8, 0, 0.6], [1.5, 0.5, 0.9], [0.8, 1.1, 0.7]].map(([x, y, z], i) => ({ text: `Fly through hoop ${i + 1}`, check: (c) => crossing(c, x, y, z, i === 1 ? 'y' : 'x') })).concat([{ text: 'Land on the green disc', check: (c) => !c.s.on && c.s.z < 0.04 && near(c.s, 0, 1.1, 0.16) }]),
     hint: 'The first and third hoop are flown through along x, the second along y. Go to (1.5, 0, 0.9) before the second hoop and (1.5, 1.1, 0.9) after it.',
     solution: lines(`
 points = [(0.8, 0, 0.6), (1.5, 0, 0.9), (1.5, 0.5, 0.9), (1.5, 1.1, 0.9), (1.2, 1.1, 0.7), (0.8, 1.1, 0.7), (0, 1.1, 0.6)]
@@ -419,7 +460,8 @@ while time() - start < 5:
     wait(0.02)
 robot.land()
 `),
-    tasks: [{ text: 'Use tune()', check: (c) => c.used.has('tune') }, { text: 'Reach x = 0.6 m with less than 4 cm overshoot, and settle there', check: (c) => { const p = c.curves.get('x'); if (!p || p.length < 230) return false; const v = p.map((q) => q[1]); return Math.max(...v) < 0.64 && v.slice(-60).every((q) => Math.abs(q - 0.6) < 0.025); } }],
+    tasks: [{ text: 'Fly with your settings from robot.tune()', check: (c) => c.used.has('tune') && c.s.on && c.s.z > 0.1 }, { text: 'Reach x = 0.6 m with less than 4 cm overshoot, and settle there', check: (c) => { c.seen.peak = Math.max(c.seen.peak || 0, c.s.x);
+      return held(c, 'settled', c.s.on && c.s.z > 0.1 && c.seen.peak < 0.64 && Math.abs(c.s.x - 0.6) < 0.025, 1.2); } }],
     hint: 'Damping is kd divided by twice the root of kp. For kp=6 that asks for kd between 3.4 and 5.',
     solution: lines(`
 robot.tune(kp=6, ki=1, kd=4.5)
@@ -435,7 +477,7 @@ robot.land()
   },
   {
     id: 'walk', robot: 'dog', place: 'empty', level: 1, minutes: 6, title: 'Teach a dog to walk', how: ['bldc', 'revolute'],
-    idea: { new: 'This robot has 12 motors, three in each leg. When it trots, two diagonal legs carry it while the other two swing forward. walk() sets the speed, and it keeps going until you say something else.', experienced: 'A Unitree Go1 with an open-loop trot (0.42 s period, 50 % duty), foot placement by the Raibert rule, body levelling through leg length, and leg inverse kinematics. Commercial controllers use model predictive control or a learned policy.' },
+    idea: { new: 'This robot has 12 motors, three in each leg. When it trots, two diagonal legs carry it while the other two swing forward. robot.walk(0.2) sets the speed. The dog walks until you stop it or the program ends.', experienced: 'A Unitree Go1 with an open-loop trot (0.42 s period, 50 % duty), foot placement by the Raibert rule, body levelling through leg length, and leg inverse kinematics. Commercial controllers use model predictive control or a learned policy.' },
     code: lines(`
 robot.walk(forward=0.3)
 wait(2)
@@ -458,8 +500,8 @@ robot.height(0.2)
 robot.forward(1, speed=0.6)
 print("Tilt:", robot.tilt())
 `),
-    tasks: [{ text: 'Stand on the first step', check: (c) => c.s.x > 1.15 && !c.s.fell }, { text: 'Reach the green disc on top without falling', check: (c) => near(c.s, 2.9, 0, 0.45) && !c.s.fell && c.s.z > 0.28 }],
-    hint: 'Stand tall with height(0.3), go slower (0.3) and further: the disc is 2.9 m away.',
+    tasks: [{ text: 'Stand on the first step', check: (c) => c.s.x > 1.15 && !c.s.fell }, { text: 'Reach the green disc on top without falling', check: (c) => standing(c, 2.9, 0, 0.45) && !c.s.fell && c.s.z > 0.28 }],
+    hint: 'Stand tall with robot.height(0.3), go slower (0.3) and further: the disc is 2.9 m away.',
     solution: lines(`
 robot.height(0.3)
 robot.forward(2.9, speed=0.3)
@@ -476,11 +518,11 @@ export const CASES = [
   { id: 'crooked', robot: 'rover', place: 'empty', fault: { kind: 'gyro' }, choices: ROVER, title: 'It never drives straight', report: 'The rover says it drove straight, but it ends up far to the side.', code: 'robot.forward(1.5)\nprint("heading", robot.heading())\nprint("wheels", robot.wheels())\nwait(3)\nprint("heading after standing still", robot.heading())\n',
     answer: 'Standing still, the heading keeps changing by about 3.5 degrees per second. Only the gyro can do that: the wheels do not turn.', real: 'On a real robot: keep it still for a second at power-on, average the gyro and subtract it (bias calibration). Let it warm up first, the bias moves with temperature. Fuse with wheel odometry or a magnetometer for the long run.' },
   { id: 'circles', robot: 'rover', place: 'empty', fault: { kind: 'encoder' }, choices: ROVER, title: 'Same command, different wheels', report: 'With drive(0.3, 0.3) the rover drives in a wide curve to the right.', code: 'robot.drive(0.3, 0.3)\nwait(3)\nrobot.stop()\nprint("wheels", robot.wheels())\nprint("heading", robot.heading())\nprint("volts", robot.volts())\n',
-    answer: 'Both wheels report the same distance, but the gyro says the rover turned. The left wheel really went further than it reports: it misses counts, so its control loop speeds it up.', real: 'Turn the wheel by hand exactly ten times and compare the counts. Look at channels A and B on an oscilloscope: weak edges, a missing pull-up, a sensor too far from the magnet, or interrupts that come faster than the program handles them.' },
-  { id: 'weak', robot: 'rover', place: 'ramp', fault: { kind: 'motor' }, choices: ROVER, title: 'Fine on the floor, crooked uphill', report: 'On flat ground all is well. On the ramp it turns to the right and slows down.', code: 'robot.drive(0.3, 0.3)\nfor i in range(12):\n    wait(0.4)\n    print(robot.wheels(), robot.volts(), robot.heading())\nrobot.stop()\n',
-    answer: 'The right side asks for far more volts than the left for the same speed, and on the ramp it reaches the limit of 7.4 V. The controller hides a weak motor until there is no reserve left.', real: 'Swap the two motors: if the fault moves along, it is the motor (worn brushes, partly shorted winding), otherwise the driver or cable. Measure the winding resistance and the voltage directly at the motor under load.' },
+    answer: 'The wheels report similar distances, but the gyro says the rover turned. The left wheel really went further than it reports: it misses counts, so its control loop speeds it up.', real: 'Turn the wheel by hand exactly ten times and compare the counts. Look at channels A and B on an oscilloscope: weak edges, a missing pull-up, a sensor too far from the magnet, or interrupts that come faster than the program handles them.' },
+  { id: 'weak', robot: 'rover', place: 'ramp', fault: { kind: 'motor' }, choices: ROVER, title: 'It pulls to the right', report: 'The rover turns right even before it reaches the ramp.', code: 'robot.drive(0.3, 0.3)\nfor i in range(12):\n    wait(0.4)\n    print(robot.wheels(), robot.volts(), robot.heading())\nrobot.stop()\n',
+    answer: 'robot.volts() shows the voltage the controller asks for. It asks for more on the right, yet that wheel falls behind. In this fault the right motor gets only 55% of the requested voltage.', real: 'Swap the two motors: if the fault moves along, it is the motor (worn brushes, partly shorted winding), otherwise the driver or cable. Measure the winding resistance and the voltage directly at the motor under load.' },
   { id: 'ghosts', robot: 'rover', place: 'wall', fault: { kind: 'eyes' }, choices: ROVER, title: 'It stops for nothing', report: 'The rover stops in the middle of the room as if there were a wall.', code: 'for i in range(20):\n    print(robot.distance())\n    wait(0.1)\n',
-    answer: 'About one reading in three jumps to 0.02 m while the others stay near the true distance. A real obstacle does not come and go within 0.1 s.', real: 'Wiggle the plug while watching the values. Check the 5 V at the sensor under load. In software, take the median of five readings: it removes single wrong values without the delay of an average.' },
+    answer: 'About one reading in three jumps to 0.02 m while the others stay near the true distance. A real obstacle does not come and go within 0.1 s.', real: 'Wiggle the plug while watching the values. Check the 5 V at the sensor under load. In software, take the median of five readings: it rejects isolated spikes. After a sudden change, three new readings must arrive, a delay of two sample intervals.' },
   { id: 'misses', robot: 'arm', place: 'table', fault: { kind: 'horn' }, choices: ARMS, title: 'The arm always misses', report: 'The arm grabs beside the cube, always on the same side.', code: 'robot.move(shoulder=90, elbow=90, wrist=90)\nprint(robot.angles())\nrobot.move(elbow=40)\nprint(robot.angles())\nfor i in range(3):\n    print(robot.see("red"))\n',
     answer: 'The elbow stands about 14 degrees away from the angle it was told, always by the same amount and in every pose, while the camera values repeat well.', real: 'A servo spline has 25 teeth, so one tooth is 14.4 degrees. Centre the servo by software first, then mount the horn. Smaller errors are removed with a calibration offset per joint, which is what lerobot-calibrate does.' },
   { id: 'shaky', robot: 'arm', place: 'table', fault: { kind: 'camera' }, choices: ARMS, title: 'Sometimes it works', report: 'The arm picks up the cube in one of three tries. Nothing was changed in between.', code: 'for i in range(6):\n    print(robot.see("red"))\nrobot.move(shoulder=90, elbow=60, wrist=60)\nprint(robot.angles())\n',

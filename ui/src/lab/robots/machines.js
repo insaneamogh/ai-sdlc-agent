@@ -48,6 +48,7 @@ class Machine {
 export class Rover extends Machine {
   constructor(world, options = {}) {
     super(world, options);
+    this.hasLine = options.place === 'line';
     this.radius = options.wheel || 0.033;
     this.volts = options.volts || 7.4;
     this.sides = [['left', 'left_back'], ['right', 'right_back']].map((s) => s.filter((x) => world.id('actuator', x) >= 0));
@@ -113,6 +114,7 @@ export class Rover extends Machine {
 
   /** How far the line is to the left (-1) or right (+1) of the nose, null when it is lost. */
   line() {
+    if (!this.hasLine) return null;
     const m = this.w.turned('robot');
     const c = this.w.body('robot');
     const nose = [c[0] + m[0] * 0.075, c[1] + m[3] * 0.075];
@@ -125,7 +127,7 @@ export class Rover extends Machine {
       const far = Math.hypot(...off);
       if (far < best[0]) best = [far, off[0] * m[1] + off[1] * m[4]];
     }
-    return best[0] > 0.05 ? null : round(clamp(-best[1] / 0.035, -1, 1) + this.noise.normal() * 0.01, 2);
+    return best[0] > 0.05 ? null : round(clamp(-best[1] / 0.035 + this.noise.normal() * 0.01, -1, 1), 2);
   }
 
   members() {
@@ -296,7 +298,14 @@ export class Arm extends Machine {
       open: () => grip(70), close: () => grip(-9), home: () => m.move({ ...HOME, gripper: m.goal.gripper }),
       speed: (...a) => { m.rate = m.limit(inputs(a, ['degrees_per_second']).degrees_per_second, 5, 220, 'speed', '°/s'); },
       position: () => tuple(...m.tip().map((x) => round(x))), angles: () => new Map(m.parts.map((p) => [p.name, round(m.angle(p), 1)])),
-      load: (...a) => { const { joint } = inputs(a, ['joint']); const p = m.parts.find((x) => x.name === joint); if (!p) throw new Error(`There is no joint "${joint}". Joints: ${names.join(', ')}.`); return round(Math.abs(m.w.force(p.joint)), 2); },
+      load: (...a) => {
+        const { joint } = inputs(a, ['joint']);
+        const p = m.parts.find((x) => x.name === joint);
+        if (!p) throw new Error(`There is no joint "${joint}". Joints: ${names.join(', ')}.`);
+        const reading = round(Math.abs(m.w.force(p.joint)), 2);
+        if (joint === 'shoulder' && m.arrived(names)) m.shoulderReading = { angle: m.angle(p), reading };
+        return reading;
+      },
       holding: () => m.holding(),
       see: (...a) => { const { thing } = inputs(a, ['thing']); if (!['red', 'blue', 'yellow'].includes(thing) || m.w.id('body', thing) < 0) return null; const p = m.w.body(thing); return tuple(...[-p[1], p[0], p[2]].map((x) => round(x + m.noise.normal() * (m.fault?.kind === 'camera' ? 0.012 : 0.0004)))); },
     };
@@ -343,6 +352,7 @@ export class Drone extends Machine {
     const p = w.body('cf2');
     const v = w.data.qvel;
     const R = w.turned('cf2');
+    if (this.landing && p[2] <= 0.022) this.on = false;
     if (this.on && R[8] < 0.2) { this.on = false; this.note('The drone tipped over, so the motors were switched off.', 'bad'); }
     if (!this.on) { this.thrust = [0, 0, 0, 0]; for (let i = 0; i < 4; i += 1) w.control(`m${i + 1}`, 0); return; }
     const g = this.goal.map((x, i) => x - this.aim[i]);
@@ -388,7 +398,20 @@ export class Drone extends Machine {
       take_off: (...a) => { const h = m.limit(inputs(a, ['height'], { height: 0.5 }).height, 0.15, 2, 'height', ' m'); const p = m.w.body('cf2'); m.on = true; m.landing = false; m.sum = [0, 0, 0]; m.aim = [...p]; return fly([p[0], p[1], h]); },
       go_to: (...a) => { ready(); const i = inputs(a, ['x', 'y', 'z']); return fly([m.limit(i.x, -4, 4, 'x', ' m'), m.limit(i.y, -4, 4, 'y', ' m'), m.limit(i.z, 0.15, 2.5, 'z', ' m')]); },
       move: (...a) => { ready(); const i = inputs(a, ['x', 'y', 'z'], { x: 0, y: 0, z: 0 }); return fly([m.limit(m.goal[0] + asNumber(i.x, 'x'), -4, 4, 'x', ' m'), m.limit(m.goal[1] + asNumber(i.y, 'y'), -4, 4, 'y', ' m'), m.limit(m.goal[2] + asNumber(i.z, 'z'), 0.15, 2.5, 'z', ' m')]); },
-      turn: (...a) => { ready(); m.turn += m.limit(inputs(a, ['angle']).angle, -360, 360, 'angle', '°'); const from = m.w.time; return m.until(() => m.w.time - from > 1.2, 1.3); },
+      turn: (...a) => {
+        ready();
+        const angle = m.limit(inputs(a, ['angle']).angle, -360, 360, 'angle', '°');
+        const yaw = () => { const r = m.w.turned('cf2'); return Math.atan2(r[3], r[0]) * DEG; };
+        let last = yaw();
+        let remaining = angle;
+        return m.until(() => {
+          const now = yaw();
+          remaining -= wrap(now - last);
+          last = now;
+          m.turn = now + clamp(remaining, -35, 35);
+          return Math.abs(remaining) < 1 && Math.abs(m.w.sensor('body_gyro')[2]) < 0.08;
+        }, Math.abs(angle) / 60 + 3, 'The drone did not finish its turn.');
+      },
       land: () => { ready(); const p = m.w.body('cf2'); m.landing = true; m.goal = [m.goal[0], m.goal[1], 0.0]; return m.until(() => { if (m.w.body('cf2')[2] > 0.022) return false; m.on = false; return true; }, p[2] / 0.25 + 4, null, () => { m.on = false; return null; }); },
       tune: (...a) => { const i = inputs(a, ['kp', 'ki', 'kd'], m.pid); m.pid = { kp: m.limit(i.kp, 0, 60, 'kp'), ki: m.limit(i.ki, 0, 30, 'ki'), kd: m.limit(i.kd, 0, 30, 'kd') }; },
       position: () => tuple(...Array.from(m.w.body('cf2')).map((x) => round(x + m.noise.normal() * 0.001))), height: () => round(m.w.body('cf2')[2]), tilt: () => round(Math.acos(clamp(m.w.turned('cf2')[8], -1, 1)) * DEG, 1), motors: () => tuple(...m.thrust.map((x) => round((x / 0.15) * 100, 0))), flying: () => m.on,

@@ -1,3 +1,5 @@
+import { parse } from './lang';
+
 /**
  * Files that give a real robot the same commands as the simulated one, so a program runs on both. Each is one readable file:
  * people should be able to see everything that moves their hardware.
@@ -101,6 +103,8 @@ class Robot:
 
     def stop(self):
         self.drive(0, 0)
+        self.left.power(0)
+        self.right.power(0)
         wait(0.2)
 
     def forward(self, distance, speed=0.3):
@@ -170,6 +174,8 @@ _start = clock.ticks_ms()
 robot = Robot()
 `;
 
+const limits = { base: [-105, 105], shoulder: [0, 180], elbow: [0, 170], wrist: [-90, 90], roll: [-150, 150] };
+
 const ARM = `# robot.py: the arm commands for a real SO-100 or SO-101 with LeRobot 0.7.
 #   pip install "lerobot[feetech]"
 #   lerobot-find-port
@@ -183,7 +189,7 @@ ARM_ID = "my_arm"
 
 # joint here: (joint in LeRobot, direction, our angle where LeRobot shows 0).
 # LeRobot counts from the middle of the calibrated range. Run "python robot.py" first: it only reads.
-# Move the arm by hand and compare. If a joint counts the wrong way, change 1 to -1 before you let it move.
+# Keep the arm still and compare. If a joint counts the wrong way, change 1 to -1 before you let it move.
 JOINTS = {
     "base": ("shoulder_pan", 1, 0),
     "shoulder": ("shoulder_lift", -1, 90),
@@ -191,7 +197,7 @@ JOINTS = {
     "wrist": ("wrist_flex", 1, 0),
     "roll": ("wrist_roll", 1, 0),
 }
-LIMITS = {"base": (-105, 105), "shoulder": (0, 180), "elbow": (0, 170), "wrist": (-90, 90), "roll": (-150, 150)}
+LIMITS = ${JSON.stringify(limits)}
 
 
 class Robot:
@@ -207,7 +213,10 @@ class Robot:
         seen = self.arm.get_observation()
         return {n: round(seen[f"{j}.pos"] * way + zero, 1) for n, (j, way, zero) in JOINTS.items()}
 
-    def move(self, **targets):
+    def move(self, ${Object.keys(limits).map((n) => n + '=None').join(', ')}):
+        targets = {n: v for n, v in zip(LIMITS, (${Object.keys(limits).join(', ')})) if v is not None}
+        if not targets:
+            raise ValueError("Choose a joint to move")
         for name, goal in targets.items():
             low, high = LIMITS[name]
             if not low <= goal <= high:
@@ -264,9 +273,8 @@ def plot(name, value):
 
 _start = clock.monotonic()
 robot = Robot()
-if __name__ == "__main__":   # reads only, with the motors switched off
+if __name__ == "__main__":   # reads only, leaves torque unchanged
     robot.arm.bus.connect()
-    robot.arm.bus.disable_torque()
     while True:
         print(robot.angles())
         clock.sleep(0.3)
@@ -345,17 +353,45 @@ export const ADAPTERS = {
   rover: { code: ROVER, on: 'an ESP32 with MicroPython', missing: ['line', 'volts'], parts: 'ESP32 DevKit, TB6612FNG motor driver, two gear motors with encoders, HC-SR04 with a voltage divider, MPU-6050, 2S battery with a 5 V regulator',
     steps: ['Put MicroPython on the ESP32 (micropython.org/download).', 'Set your pins and sizes at the top of robot.py.', 'Wheels in the air: copy the commands with "mpremote cp robot.py :" and start your program with "mpremote run main.py". Do not copy main.py to the board: it would drive off by itself at every power-on.', 'Turn a wheel forward by hand. If its count goes down, swap the two encoder wires.'] },
   arm: { code: ARM, on: 'an SO-100 or SO-101 with LeRobot', missing: ['move_to', 'see', 'holding', 'load', 'position'], parts: 'SO-101 follower arm (6 STS3215 servos), serial bus board, 7.4 V or 12 V supply to match the servos',
-    steps: ['Install LeRobot and calibrate the arm.', 'Run "python robot.py". It only reads: move the arm by hand and compare the angles with the simulator.', 'Clear the table, keep a hand on the power switch, and run main.py.'] },
+    steps: ['Install LeRobot and calibrate the arm.', 'Run "python robot.py". It only reads: leave the arm still and compare the angles with the simulator.', 'Clear the table, keep a hand on the power switch, and run main.py.'] },
   drone: { code: DRONE, on: 'a Crazyflie with cflib', missing: ['turn', 'tilt', 'motors', 'tune', 'height', 'flying'], parts: 'Crazyflie 2.1 or later, Crazyradio, a positioning deck',
     steps: ['Test in the simulator first, with the same numbers.', 'Set the address of your drone in robot.py.', 'Start on the floor in the middle of a free space, nose pointing away from you.'] },
 };
 
 /** Commands in a program that the adapter does not have. */
 export function lacking(id, code) {
-  const text = code.replace(/#.*$/gm, '');
-  const found = (ADAPTERS[id]?.missing || []).filter((c) => new RegExp(`robot\\.${c}\\s*\\(`).test(text)).map((c) => `${c}()`);
-  // The simulated rover has eyes on all sides, the real one only in front. The side may also stand in a variable.
-  if (id === 'rover' && /robot\.distance\s*\(\s*(?!\)|(side\s*=\s*)?["']front["']\s*\))/.test(text)) found.push('distance() to the sides');
-  return found;
+  const found = new Set();
+  function visit(node, parent) {
+    if (!node || typeof node !== 'object') return;
+    if (node.is === 'dot' && node.of.name === 'robot' && parent?.is !== 'call') found.add(`Use robot.${node.name}() directly`);
+    if (node.is === 'call' && node.of.is === 'dot' && node.of.of.name === 'robot') {
+      const name = node.of.name;
+      const adapter = ADAPTERS[id];
+      if (adapter?.missing.includes(name) || !adapter?.code.includes(`    def ${name}(`)) found.add(`${name}()`);
+      if (id === 'arm' && ['angles', 'home', 'open', 'close'].includes(name) && (node.args.length || node.named.length)) found.add(`${name}() takes no values`);
+      if (id === 'rover' && name === 'distance') {
+        const side = node.args[0] || node.named[0]?.[1];
+        if (side && side.value !== 'front') found.add('distance() to the sides');
+      }
+      if (id === 'arm' && name === 'move') {
+        const joints = Object.keys(limits);
+        const pairs = [...node.args.map((v, i) => [joints[i] || 'gripper', v]), ...node.named];
+        const seen = new Set();
+        for (const [joint, arg] of pairs) {
+          if (!Object.hasOwn(limits, joint) || seen.has(joint)) found.add(`move(${joint}=…)`);
+          else {
+            const [low, high] = limits[joint];
+            const value = arg.is === 'minus' ? -arg.value.value : arg.value;
+            if (value !== null && !(typeof value === 'number' && value >= low && value <= high)) found.add(`${joint} must be between ${low} and ${high} degrees`);
+          }
+          seen.add(joint);
+        }
+        if (!pairs.some(([, v]) => v.value !== null)) found.add('move() needs a joint');
+      }
+    }
+    Object.values(node).forEach((child) => visit(child, node));
+  }
+  try { visit(parse(code)); } catch (e) { found.add(e.message); }
+  return [...found];
 }
 export const mainFile = (code) => `from robot import robot, wait, time, plot\n\ntry:\n${code.replace(/\s+$/, '').split('\n').map((l) => (l ? `    ${l}` : '')).join('\n')}\nfinally:\n    robot.off()   # whatever happens above, also after Ctrl+C or an error\n`;

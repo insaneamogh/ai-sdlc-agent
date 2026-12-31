@@ -2,6 +2,9 @@
 
 const n = (x) => Number(x.toFixed(5));
 
+export const tyreMass = 0.03;
+export const casterMass = 0.02;
+
 export const DEFAULT_ROVER = { length: 0.2, width: 0.13, wheel: 0.033, wheelWidth: 0.026, driven: 2, bodyMass: 0.42, batteryMass: 0.15, load: 0, volts: 7.4, motor: { stall: 0.12, speed: 26 }, grip: 0.9 };
 
 /**
@@ -19,12 +22,12 @@ export function rover(given = {}) {
   const wheel = (name, x, side) => `
       <body name="${name}" pos="${n(x)} ${n((side * track) / 2)} 0">
         <joint name="${name}" type="hinge" axis="0 1 0" damping="0.0004" armature="0.00004" frictionloss="0.004"/>
-        <geom name="${name}_tyre" type="cylinder" size="${n(o.wheel)} ${n(o.wheelWidth / 2)}" quat="0.7071 0.7071 0 0" mass="0.03" rgba="0.09 0.09 0.1 1" friction="${o.grip} 0.01 0.001" condim="4"/>
+        <geom name="${name}_tyre" type="cylinder" size="${n(o.wheel)} ${n(o.wheelWidth / 2)}" quat="0.7071 0.7071 0 0" mass="${tyreMass}" priority="1" rgba="0.09 0.09 0.1 1" friction="${o.grip} 0.01 0.001" condim="4"/>
         <geom type="cylinder" size="${n(o.wheel * 0.62)} ${n(o.wheelWidth / 2 + 0.0008)}" quat="0.7071 0.7071 0 0" class="look" rgba="0.93 0.68 0.12 1"/>
         ${[0, 60, 120].map((a) => `<geom type="box" size="${n(o.wheel * 0.6)} ${n(o.wheelWidth / 2 + 0.0014)} 0.0022" euler="0 ${a} 0" class="look" rgba="0.25 0.2 0.08 1"/>`).join('')}
       </body>`;
   const names = o.driven === 4 ? [['left', front, 1], ['right', front, -1], ['left_back', -front, 1], ['right_back', -front, -1]] : [['left', front, 1], ['right', front, -1]];
-  const caster = o.driven === 4 ? '' : `<geom name="caster" type="sphere" size="0.012" pos="${n(-l * 0.78)} 0 ${n(0.012 - z)}" mass="0.02" friction="0.02 0.001 0.0001" rgba="0.75 0.75 0.78 1" priority="1"/><geom type="cylinder" size="0.008 ${n(Math.max(0.002, (z - 0.012) / 2))}" pos="${n(-l * 0.78)} 0 ${n((0.012 - z) / 2 + 0.008)}" class="look" rgba="0.3 0.3 0.33 1"/>`;
+  const caster = o.driven === 4 ? '' : `<geom name="caster" type="sphere" size="0.012" pos="${n(-l * 0.78)} 0 ${n(0.012 - z)}" mass="${casterMass}" friction="0.02 0.001 0.0001" rgba="0.75 0.75 0.78 1" priority="1"/><geom type="cylinder" size="0.008 ${n(Math.max(0.002, (z - 0.012) / 2))}" pos="${n(-l * 0.78)} 0 ${n((0.012 - z) / 2 + 0.008)}" class="look" rgba="0.3 0.3 0.33 1"/>`;
   const deck = 0.018;
   return `<mujoco model="rover">
   <compiler angle="degree"/><option timestep="0.002" integrator="implicitfast"/>
