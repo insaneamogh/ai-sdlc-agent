@@ -4,6 +4,7 @@ import asyncio
 import json
 import re
 from contextlib import asynccontextmanager
+from pathlib import Path
 
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
@@ -90,6 +91,16 @@ async def security_headers(request: Request, call_next):
     return response
 
 
+class Pages(StaticFiles):
+    """The web UI. Without these headers browsers guess how long to keep the page, and show an old one after an update."""
+
+    def file_response(self, full_path, *args, **kwargs):
+        response = super().file_response(full_path, *args, **kwargs)
+        named_by_content = Path(full_path).parent.name == "assets"  # the build puts a hash in these names
+        response.headers["Cache-Control"] = "public, max-age=31536000, immutable" if named_by_content else "no-cache"
+        return response
+
+
 @app.exception_handler(SDLCError)
 async def show_error(request: Request, exc: SDLCError):
     return JSONResponse({"detail": str(exc)}, status_code=exc.status_code)
@@ -116,7 +127,7 @@ async def health():
 
 
 if UI_DIR.is_dir():
-    app.mount("/", StaticFiles(directory=UI_DIR, html=True), name="ui")
+    app.mount("/", Pages(directory=UI_DIR, html=True), name="ui")
 else:
 
     @app.get("/")
