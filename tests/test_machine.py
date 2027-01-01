@@ -125,9 +125,9 @@ def test_a_turn_that_drives_straight(tmp_path):
 
 @pytest.mark.parametrize("measure, test, found", [
     (SONAR, "long d = distance(); if (d < 20) halt(); else moveForward();", True),
-    (SONAR, "long d = distance(); if (d > 0 && d < 20) halt(); else moveForward();", False),
-    (SONAR.replace("return t", "if (t == 0) return 400; return t"), "if (distance() < 20) halt(); else moveForward();", False),
-    (SONAR.replace(", 30000", ""), "if (distance() < 20) halt(); else moveForward();", False),  # the sensor then answers with a long pulse
+    (SONAR, "long d = distance(); if (d > 0 && d < 20) halt(); else moveForward();", True),
+    (SONAR.replace("return t", "if (t == 0) return 400; return t"), "if (distance() < 20) halt(); else moveForward();", True),
+    (SONAR.replace(", 30000", ""), "if (distance() < 20) halt(); else moveForward();", True),
     ("#include <NewPing.h>\nNewPing eye(10, 11, 200);\nint look() { return eye.ping_cm(); }\n", "if (look() < 30) halt(); else moveForward();", True),
 ])  # fmt: skip
 def test_no_echo_is_not_a_wall(tmp_path, measure, test, found):
@@ -135,10 +135,10 @@ def test_no_echo_is_not_a_wall(tmp_path, measure, test, found):
     assert ("echo-zero" in rules(project)) is found
 
 
-def test_a_guard_in_the_same_condition_is_enough(tmp_path):
+def test_zero_must_not_allow_motion(tmp_path):
     for i, test in enumerate(("d && d < 20", "d < 20 && d")):
         _, project = machine(tmp_path / str(i), BRIDGE + SETUP + SONAR + f"void loop() {{ long d = distance(); if ({test}) halt(); else moveForward(); }}")
-        assert "echo-zero" not in rules(project)
+        assert "echo-zero" in rules(project)
 
 
 BOARD = "#include <AFMotor.h>\nAF_DCMotor leftMotor(1);\nAF_DCMotor rightMotor(2);\nvoid forward() { leftMotor.run(FORWARD); rightMotor.run(FORWARD); }\nvoid turnLeft() { leftMotor.setSpeed(%s); rightMotor.setSpeed(180); leftMotor.run(FORWARD); rightMotor.run(FORWARD); }\nvoid setup() {}\nvoid loop() { forward(); turnLeft(); }"
@@ -170,3 +170,16 @@ def test_the_page_gets_all_of_it(tmp_path):
     _, project = machine(tmp_path, BRIDGE + SETUP + SONAR + "void loop() { if (distance() > 20) moveForward(); else turnLeft(); }", "# Robot\nBuilt with an Arduino Uno and an L298N.")
     program = hardware.look(project)[0]["programs"][0]
     assert program["says"] == "Arduino Uno" and program["main"] == "robot.ino" and program["machine"]["form"] == "rover" and program["story"]
+
+
+def test_short_echo_window_even_with_a_zero_check(tmp_path):
+    for timeout, found in [(600, True), (30000, False)]:
+        _, project = machine(tmp_path / str(timeout), BRIDGE + SETUP + SONAR.replace("30000", str(timeout)) +
+                             "void loop() { long d = distance(); if (!d || d < 30) halt(); else moveForward(); }")
+        assert ("echo-timeout" in rules(project)) is found
+        assert "echo-zero" not in rules(project)
+
+
+def test_no_echo_must_stop_before_return(tmp_path):
+    _, project = machine(tmp_path, BRIDGE + SETUP + SONAR + "void loop() { long d = distance(); if (!d) return; if (d < 30) halt(); else moveForward(); }")
+    assert "echo-zero" in rules(project)

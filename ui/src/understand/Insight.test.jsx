@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, expect, it, vi } from 'vitest';
+import Hardware from './Hardware';
 import Insight from './Insight';
 
 vi.mock('react', async (original) => ({
@@ -45,4 +46,14 @@ it.each([
   await remove();
   expect(window.location.hash).toBe('/');
   expect(window.dispatchEvent.mock.calls[0][0].type).toBe('work-changed');
+});
+
+it.each(['new', 'experienced'])('shows loop wait time without inferring sensor reads for %s', (level) => {
+  useState.mockImplementation((initial) => [initial, vi.fn()]);
+  const loop = { file: 'car.ino', line: 5, pause: 250, delays: [] };
+  const programs = [{ root: '', kind: 'arduino', loop, serial: [], libraries: [] }];
+  const hardware = { programs, findings: [], boards: [], pins: [], buses: [], interrupts: [], robots: [], unreadable: [], circuits: [] };
+  const html = renderToStaticMarkup(<Hardware data={{ hardware, findings: [] }} level={level} />);
+  expect(html).toContain('time spent waiting in each loop');
+  expect(html).not.toMatch(/standing still|looks at its sensors|does nothing in between/);
 });

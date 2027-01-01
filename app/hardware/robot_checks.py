@@ -29,6 +29,8 @@ def tree(robot: Robot) -> Iterator[Found]:
     parents: Dict[str, List[Joint]] = defaultdict(list)
     for joint in robot.joints:
         for side, name in (("parent", joint.parent), ("child", joint.child)):
+            if not name and robot.format == "URDF":
+                yield Found("joint-incomplete", joint.file, joint.line, f"Joint `{joint.name}` has no {side} link.", f"{joint.name} {side}")
             if name and name not in names and not (robot.format == "SDF" and (name in ("world", "__model__") or "::" in name)):
                 yield Found("link-unknown", joint.file, joint.line, f"The {side} of `{joint.name}` is `{name}`, and there is no such part.", f"{joint.name} {side} {name}")
         if joint.child in names:
@@ -39,7 +41,7 @@ def tree(robot: Robot) -> Iterator[Found]:
         if len(joints) > 1:
             yield Found("robot-two-parents", joints[1].file, joints[1].line, f"`{name}` hangs on `{joints[0].name}` and on `{joints[1].name}`.", name)
     roots = [x for x in robot.links if x.name not in parents]
-    if len(roots) > 1:
+    if len(roots) > 1 and all(j.parent and j.child for j in robot.joints):
         children = Counter(j.parent for j in robot.joints)
         roots.sort(key=lambda x: -children[x.name])
         extra = roots[1]
@@ -132,6 +134,11 @@ def masses(robot: Robot) -> Iterator[Found]:
     for x in robot.links:
         moves = group[x.name] in moving
         spot = _line(x, "inertial")
+        if robot.format == "URDF" and x.inertial:
+            inertial = x.node.one("inertial")
+            missing = [tag for tag in ("mass", "inertia") if not inertial.one(tag)]
+            if missing:
+                yield Found("inertial-incomplete", x.file, spot, f"The inertial data for `{x.name}` lacks {' and '.join(missing)}.", x.name)
         if x.mass is not None and (x.mass < 0 or x.mass == 0 and moves and not _weighs(robot, group, x)):
             yield Found("mass-not-positive", x.file, spot, f"The mass of `{x.name}` is {x.mass:g} kg.", x.name)
         if x.inertia is None or x.mass is not None and x.mass <= 0:

@@ -166,6 +166,9 @@ CASES = {
         (urdf(joint(), '<ros2_control name="c" type="system"><joint name="elbow"><command_interface name="position"/></joint></ros2_control>'), urdf(joint(), '<ros2_control name="c" type="system"><joint name="j"><command_interface name="position"/></joint></ros2_control>')),
         ({"r.xml": '<mujoco><worldbody><body name="a"><joint name="j"/><geom size="1"/></body></worldbody><actuator><motor joint="k"/></actuator></mujoco>'}, {"r.xml": '<mujoco><worldbody><body name="a"><joint name="j"/><geom size="1"/></body></worldbody><actuator><motor joint="j"/></actuator></mujoco>'}),
     ],
+    "inertial-incomplete": [(urdf(f'<link name="b"><inertial>{fields}</inertial></link>', joint(), links="a"), urdf(joint()))
+                            for fields in ("", '<mass value="1"/>', '<inertia ixx="1" iyy="1" izz="1"/>')],
+    "joint-incomplete": [(urdf(joint().replace(end, "")), urdf(joint())) for end in ('<parent link="a"/>', '<child link="b"/>')],
     "inertia-missing": [(urdf('<link name="b"/>', joint(), links="a"), urdf('<link name="b"/>', joint(kind="fixed"), links="a"))],
     "mass-not-positive": [(body(mass="-1"), body())],
     "inertia-invalid": [(body(inertia='ixx="0.01" iyy="0.01" izz="0.05"'), body(inertia='ixx="0.01" iyy="0.01" izz="0.02"')), (body(inertia='ixx="-0.01" iyy="0.01" izz="0.01"'), body())],
@@ -180,7 +183,16 @@ CASES = {
     "callback-sleep": [(node(inside="time.sleep(2)"), node(main="time.sleep(2)"))],
     "velocity-no-stop": [(node(sends="Twist, 'cmd_vel', 10"), node(sends="Twist, 'cmd_vel', 10", main="def end(node):\n    node.stop()"))],
     "turn-other-way": [(sketch(top=WHEELS + TURN.format("turnLeft"), loop="go(); turnLeft();", board=UNO), sketch(top=WHEELS + TURN.format("turnRight"), loop="go(); turnRight();", board=UNO))],
-    "echo-zero": [(sketch(top=WHEELS + TURN.format("turnRight") + ECHO, loop="if (far() < 20) turnRight(); else go();", board=UNO), sketch(top=WHEELS + TURN.format("turnRight") + ECHO, loop="long d = far(); if (d == 0 || d > 20) go(); else turnRight();", board=UNO))],
+    "echo-voltage": [(sketch(top="// 5 V HC-SR04\n" + ECHO), sketch(top="// HC-SR04 echo through a voltage divider\n" + ECHO)),
+                     (sketch(top=ECHO), sketch(top=ECHO, board=UNO))],
+    "motor-driver": [(sketch("", "analogWrite(MOTOR_PWM, 150);", MOTOR), sketch("", "analogWrite(MOTOR_PWM, 150);", MOTOR + "// L298N driver"))],
+    "i2c-address": [(sketch("left.begin(0x29); right.begin(0x29);", top="#include <Wire.h>\nSensor left, right;"),
+                     sketch(good, top="#include <Wire.h>\nSensor left, right;")) for good in (
+                         "left.begin(0x29); left.begin(0x29);", "left.begin(0x29); right.begin(0x29, &Wire1);",
+                         "tcaSelect(1); left.begin(0x29); tcaSelect(2); right.begin(0x29);",
+                         "Wire.beginTransmission(0x29); Wire.requestFrom(0x29, 2);")],
+    "echo-timeout": [(sketch(top=ECHO.replace("30000", "600"), loop="if (far() < 30) return;"), sketch(top=ECHO, loop="if (far() < 30) return;"))],
+    "echo-zero": [(sketch(top=WHEELS + TURN.format("turnRight") + ECHO, loop="if (far() < 20) turnRight(); else go();", board=UNO), sketch(top=WHEELS + TURN.format("turnRight") + ECHO, loop="long d = far(); if (d == 0) { digitalWrite(leftA, LOW); digitalWrite(leftB, LOW); digitalWrite(rightA, LOW); digitalWrite(rightB, LOW); return; } if (d > 20) go(); else turnRight();", board=UNO))],
     "package-undeclared": [(node(needs="<depend>rclpy</depend><depend>std_msgs</depend>"), node())],
 }  # fmt: skip
 
@@ -194,11 +206,14 @@ def test_a_check_finds_its_fault_and_nothing_else(tmp_path, rule, bad, good):
     found = {f["rule"]: f for f in hardware.look(build(tmp_path / "bad", bad))[1]}
     assert rule in found
     assert found[rule]["level"] in ("proven", "likely", "opinion") and found[rule]["why"] and found[rule]["instead"] and found[rule]["note"]
+    if rule in ("echo-voltage", "motor-driver", "i2c-address"):
+        assert found[rule]["level"] == "opinion"
     assert rule not in {f["rule"] for f in hardware.look(build(tmp_path / "good", good))[1]}
 
 
-# The faults that were put into data/robot_project on purpose, one of each kind.
+# Findings in data/robot_project, including wiring advice.
 PLANTED = {
+    ("echo-voltage", "firmware/src/main.cpp", 36),  # check the sensor voltage on the ESP32
     ("adc2-wifi", "firmware/src/main.cpp", 40),  # the battery is measured on pin 27, which WiFi takes
     ("pin-input-only", "firmware/src/main.cpp", 50),  # the stop button relies on a pull-up that pin 35 does not have
     ("isr-not-volatile", "firmware/src/main.cpp", 14),  # the left wheel counter, while the right one is correct
@@ -358,3 +373,135 @@ def test_searching_github_as_well(client, monkeypatch):
         assert ask("  ")["note"]
     finally:
         server.stop()
+
+
+@pytest.mark.parametrize("body, warn", [
+    ("Serial.println(millis());", True),
+    ("if (millis() > 500) Serial.println(1);", True),
+    ("delay(10); analogWrite(MOTOR_PWM, 0);", False),
+    ("if (Serial.available()) analogWrite(MOTOR_PWM, 0);", True),
+    ("if (millis() - last > 500) stopMotor();", False),
+])
+def test_motor_stop_path(tmp_path, body, warn):
+    top = MOTOR + "unsigned long last; void stopMotor() { analogWrite(MOTOR_PWM, 0); }"
+    files = sketch("", "if (Serial.available()) { analogWrite(MOTOR_PWM, 180); } " + body, top)
+    assert ("motor-no-stop" in {f["rule"] for f in hardware.look(build(tmp_path, files))[1]}) is warn
+
+
+@pytest.mark.parametrize("setup, warn", [
+    ("analogRead(27); WiFi.begin();", False),
+    ("WiFi.begin(); WiFi.mode(WIFI_OFF); analogRead(27);", False),
+    ("WiFi.begin(); WiFi.mode(WIFI_OFF); WiFi.begin(); analogRead(27);", True),
+])
+def test_adc_order(tmp_path, setup, warn):
+    assert ("adc2-wifi" in {f["rule"] for f in hardware.look(build(tmp_path, sketch(setup)))[1]}) is warn
+
+
+def test_feeding_watchdog_does_not_end_wait(tmp_path):
+    files = sketch("wdt_enable(WDTO_2S); while (!Serial.available()) { wdt_reset(); }")
+    assert "endless-wait" in {f["rule"] for f in hardware.look(build(tmp_path, files))[1]}
+
+
+def test_destroy_does_not_stop_motion(tmp_path):
+    files = node(sends="Twist, 'cmd_vel', 10", main="def end(node):\n    node.destroy_node()")
+    assert "velocity-no-stop" in {f["rule"] for f in hardware.look(build(tmp_path, files))[1]}
+
+
+@pytest.mark.parametrize("kind, torn", [
+    ("unsigned char", False), ("uint8_t", False), ("byte", False), ("bool", False),
+    ("uint16_t", True), ("uint32_t", True), ("int", True), ("long", True),
+])
+def test_interrupt_width(tmp_path, kind, torn):
+    files = sketch(ATTACH, "long n = count;", f"volatile {kind} count; void tick() {{ count = 1; }}", UNO)
+    assert ("isr-torn-read" in {f["rule"] for f in hardware.look(build(tmp_path, files))[1]}) is torn
+
+
+@pytest.mark.parametrize("body, torn", [
+    ("cli(); long n = count; sei();", False),
+    ("ATOMIC_BLOCK(ATOMIC_RESTORESTATE) { long n = count; }", False),
+    ("noInterrupts(); digitalWrite(5, HIGH); interrupts(); long n = count;", True),
+    ("cli(); long n = count; sei(); n = count;", True),
+])
+def test_interrupt_read_location(tmp_path, body, torn):
+    files = sketch(ATTACH, body, "volatile long count; void tick() { count++; }", UNO)
+    assert ("isr-torn-read" in {f["rule"] for f in hardware.look(build(tmp_path, files))[1]}) is torn
+
+
+@pytest.mark.parametrize("wait", ["delay(2)", "pulseIn(7, HIGH)", "pulseInLong(7, HIGH)"])
+def test_interrupt_helpers(tmp_path, wait):
+    top = f"int count; volatile long ticks; void step() {{ count++; ticks++; {wait}; again(); }} void again() {{ step(); }} void tick() {{ again(); }}"
+    files = sketch(ATTACH, "long n = count + ticks;", top, UNO)
+    assert {"isr-slow", "isr-not-volatile", "isr-torn-read"} <= {f["rule"] for f in hardware.look(build(tmp_path, files))[1]}
+
+
+@pytest.mark.parametrize("sent, heard, names", [
+    ("words", "words", {"/left/words", "/right/words"}),
+    ("/words", "/words", {"/words"}),
+    ("~/words", "~/words", {"/left/talker/words", "/right/listener/words"}),
+])
+def test_ros_namespaces(tmp_path, sent, heard, names):
+    files = node(sends=f"String, '{sent}', 10", hears=f"Int32, '{heard}', self.on, 10")
+    path = "kit/kit/talk.py"
+    files[path] = files[path].replace("'talker'", "'talker', namespace='/left'").replace("'listener'", "'listener', namespace='/right'")
+    view, marks = hardware.look(build(tmp_path, files))
+    assert {t["name"] for t in view["ros"]["topics"]} == names
+    assert ("topic-type" in {m["rule"] for m in marks}) is (len(names) == 1)
+
+
+@pytest.mark.parametrize("space, resolved", [("'/left'", True), ("LaunchConfiguration('ns')", False)])
+def test_ros_launch_remap(tmp_path, space, resolved):
+    files = node(hears="Int32, '/left/other', self.on, 10")
+    files["kit/launch/run.launch.py"] = f"from launch_ros.actions import Node\nNode(package='kit', executable='talker', namespace={space}, remappings=[('words', 'other')])"
+    view, marks = hardware.look(build(tmp_path, files))
+    assert ("topic-type" in {m["rule"] for m in marks}) is resolved
+    if not resolved:
+        assert not [m for m in marks if m["rule"].startswith("topic-") and m["level"] == "proven"]
+
+
+def test_ros_two_instances_and_private_remap(tmp_path):
+    files = {"talk.py": "import rclpy\nn = rclpy.create_node('speaker')\nn.create_publisher(String, '~/words', 10)",
+             "run.launch.xml": """<launch>
+               <node pkg="kit" exec="talk" namespace="left" name="one"><remap from="~/words" to="sound"/></node>
+               <node pkg="kit" exec="talk" namespace="right" name="two"/>
+             </launch>"""}
+    view, _ = hardware.look(build(tmp_path, files))
+    assert {t["name"] for t in view["ros"]["topics"]} == {"/left/sound", "/right/two/words"}
+
+
+def test_vector_write_is_not_a_main_read(tmp_path):
+    files = sketch("", "int now = count;", "volatile int count;\nISR(TIMER1_OVF_vect) { count++; }", UNO)
+    marks = hardware.look(build(tmp_path, files))[1]
+    assert [m["line"] for m in marks if m["rule"] == "isr-torn-read"] == [8]
+
+
+def test_timeout_inside_command_cannot_stop_a_silent_motor(tmp_path):
+    files = sketch("", "if (Serial.available()) { analogWrite(MOTOR_PWM, 180); if (millis() - last > 500) analogWrite(MOTOR_PWM, 0); }", MOTOR + "unsigned long last;")
+    assert "motor-no-stop" in {m["rule"] for m in hardware.look(build(tmp_path, files))[1]}
+
+
+def test_separate_wire_instances(tmp_path):
+    files = sketch("left.begin(0x29, &front); right.begin(0x29, &back);", top="#include <Wire.h>\nTwoWire front(0), back(1); Sensor left, right;")
+    assert "i2c-address" not in {m["rule"] for m in hardware.look(build(tmp_path, files))[1]}
+
+
+def test_timeout_with_elapsed_time_in_a_variable(tmp_path):
+    files = sketch("", "unsigned long now = millis(); if (Serial.available()) { last = now; analogWrite(MOTOR_PWM, 180); } if (now - last >= 500) analogWrite(MOTOR_PWM, 0);", MOTOR + "unsigned long last;")
+    assert "motor-no-stop" not in {m["rule"] for m in hardware.look(build(tmp_path, files))[1]}
+
+
+def test_unresolved_ros_namespace(tmp_path):
+    files = node(hears="Int32, 'words', self.on, 10")
+    path = "kit/kit/talk.py"
+    files[path] = files[path].replace("'talker'", "'talker', namespace=get_namespace()")
+    view, marks = hardware.look(build(tmp_path, files))
+    assert {t["name"] for t in view["ros"]["topics"]} == {"", "/words"}
+    assert not [m for m in marks if m["rule"].startswith("topic-")]
+
+
+def test_ros_launch_group(tmp_path):
+    files = node()
+    files["kit/launch/run.launch.py"] = """from launch_ros.actions import Node, PushRosNamespace
+GroupAction([PushRosNamespace('fleet'), Node(package='kit', executable='talker', namespace='left')])
+"""
+    view, _ = hardware.look(build(tmp_path, files))
+    assert {t["name"] for t in view["ros"]["topics"]} == {"/fleet/left/words", "/words"}

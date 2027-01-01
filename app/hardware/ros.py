@@ -138,7 +138,66 @@ def _callback(text: str) -> str:
     return bound[1] if bound else plain[1] if plain else ""
 
 
-def ends(code: Code) -> List[End]:
+def _expand(name, space, node):
+    if not name or not re.fullmatch(r"(?:~?/)?[\w/]+", name):
+        return None
+    if name.startswith("/"):
+        return name
+    if space is None or not re.fullmatch(r"[\w/]*", space):
+        return None
+    if name.startswith("~/"):
+        if not node:
+            return None
+        name = node + name[1:]
+    return "/" + "/".join(filter(None, (space.strip("/"), name)))
+
+
+def _resolve(code, call, name, node, texts, launch):
+    def literal(value):
+        match = _TEXT.match(value.strip())
+        return match[2] if match else texts.get(value.strip())
+
+    classes = [m.start() for m in re.finditer(r"(?m)^(?:class|struct)\s+\w+", code.bare)]
+    first = max((c for c in classes if c <= call.at), default=0)
+    last = min((c for c in classes if c > call.at), default=len(code.bare))
+    constructors = [x for x in code.calls if first <= x.at < last and x.args and
+                    (x.name in ("Node", "LifecycleNode", "create_node") or x.name == "__init__" and code.bare[:x.at].rstrip().endswith(").") or x.generic == "rclcpp::Node")]
+    if call.owner and call.owner not in ("self", "this"):
+        bound = [x for x in constructors if re.search(rf"\b{re.escape(call.owner)}\s*=\s*(?:\w+[.:]+)*$", code.bare[:x.at])]
+        if bound:
+            constructors = bound
+    space, private = None, None
+    if len(constructors) == 1:
+        ctor = constructors[0]
+        space = ""
+        named = {m[1]: m[2] for arg in ctor.args if (m := re.match(r"(\w+)\s*=\s*(.+)", arg, re.S))}
+        private = literal(named.get("node_name", ctor.args[0]))
+        node = private or node
+        if "cli_args" in named or any(x.startswith("**") for x in ctor.args):
+            yield node, None
+            return
+        if "namespace" in named:
+            space = literal(named["namespace"])
+        elif not code.python and len(ctor.args) > 1:
+            space = literal(ctor.args[1])
+    stem = posixpath.basename(code.path).split(".")[0]
+    matches = [x for x in launch if x["program"].removesuffix(".py") in (node, stem) or x["name"] == node]
+    if not matches:
+        yield node, _expand(name, space, private)
+    for config in matches:
+        instance = config["name"] or node
+        namespace = config["namespace"] if config["space"] else space
+        owner = config["name"] or private
+        full = None if config.get("unknown") else _expand(name, namespace, owner)
+        for old, new in config["changes"]:
+            key = _expand(old, namespace, owner)
+            if not key or key == full:
+                full = _expand(new, namespace, owner) if key and full else None
+                break
+        yield instance, full
+
+
+def ends(code: Code, launch=()) -> List[End]:
     known, texts, found = _imports(code), _texts(code), []
     table = _PYTHON if code.python else _CPP
     spaces = {}
@@ -166,10 +225,14 @@ def ends(code: Code) -> List[End]:
             kind_of = _type(call.generic.split(",")[0] if type_at is None else get(type_at, "msg_type", "srv_type", "action_type", "data_class", "service_class"), code, known)
         quality, keeps = _quality(get(quality_at, "qos_profile", "qos"), code) if quality_at is not None and re.search(r"\brclpy\b|\brclcpp\b", code.text) else ("", "")
         node = _node_of(code, call.at)
-        if name is not None:
+        resolved = None
+        if name is not None and re.search(r"\b(?:rclpy|rclcpp)\b", code.text):
+            resolved = _resolve(code, call, name, node, texts, launch)
+        elif name is not None:
             space = spaces.get(call.owner, "")
             name = f"/{node}/{name[1:].lstrip('/')}" if name.startswith("~") else f"/{node}/{name}" if space == "~" and not name.startswith("/") else f"/{space.strip('/')}/{name}" if space.strip("~/") and not name.startswith("/") else "/" + name.lstrip("/")
-        found.append(End(kind, role, name, kind_of, quality, keeps, node, _callback(get(back_at, "callback", "handler", "execute_callback")), code.path, call.line, code, code.where(call.line) if not code.python else ()))
+        for instance, topic in resolved or [(node, name)]:
+            found.append(End(kind, role, topic, kind_of, quality, keeps, instance, _callback(get(back_at, "callback", "handler", "execute_callback")), code.path, call.line, code, code.where(call.line) if not code.python else ()))
     return found
 
 
@@ -197,22 +260,53 @@ def _launch(project: Project) -> List[dict]:
     """What the launch files start, and which names they change."""
     found = []
     for path, source in project.sources.items():
-        if re.search(r"\.launch\.py$|_launch\.py$|(^|/)launch/[^/]+\.py$", path) and "launch" in source.text:
+        if re.search(r"\.launch\.py$|_launch\.py$|(^|/)launch/[^/]+\.py$", path):
             code = code_of(source)
             nodes = []
+            groups = [x for x in code.calls if x.name == "GroupAction"]
+            pushes = [x for x in code.calls if x.name in ("PushRosNamespace", "PushROSNamespace")]
             for call in code.calls:
-                if call.name in ("Node", "ComposableNode", "LifecycleNode") and not call.owner:
+                if call.name in ("Node", "ComposableNode", "LifecycleNode"):
                     named = {m[1]: m[2].strip() for x in call.args if (m := re.match(r"(\w+)\s*=\s*(.+)", x, re.S))}
                     word = lambda k: (t[2] if (t := _TEXT.match(named.get(k, ""))) else "")  # noqa: E731
-                    changed = re.findall(r"\(\s*[\"']([^\"']+)[\"']\s*,\s*[\"']([^\"']+)[\"']\s*\)", named.get("remappings", ""))
-                    nodes.append({"package": word("package"), "program": word("executable") or word("node_executable") or word("plugin"), "name": word("name"), "line": call.line, "changes": [list(c) for c in changed], "space": bool(named.get("namespace"))})
+                    pair = re.compile(r"\(\s*[\"']([^\"']+)[\"']\s*,\s*[\"']([^\"']+)[\"']\s*\)")
+                    remaps = named.get("remappings", "")
+                    changed = pair.findall(remaps)
+                    unknown = bool(re.sub(r"[\s,\[\]]", "", pair.sub("", remaps)))
+                    space = word("namespace") if "namespace" in named else ""
+                    if "namespace" in named and not space:
+                        space = None
+                    for push in reversed(pushes):
+                        if push.at >= call.at or any(group.at < push.at < group.end < call.at for group in groups):
+                            continue
+                        prefix = _TEXT.match(push.args[0].split("=", 1)[-1].strip()) if push.args else None
+                        if space is not None and not space.startswith("/"):
+                            space = posixpath.join(prefix[2], space) if prefix else None
+                    nodes.append({"package": word("package"), "program": word("executable") or word("node_executable") or word("plugin"),
+                                  "name": word("name"), "line": call.line, "changes": [list(c) for c in changed],
+                                  "space": space != "", "namespace": space, "unknown": unknown})
             found.append({"file": path, "nodes": nodes})
         elif path.endswith((".launch", ".launch.xml")) and "<launch" in source.text:
             try:
                 root = parse(source.text)
             except BadXml:
                 continue
-            nodes = [{"package": n.get("pkg"), "program": n.get("type") or n.get("exec"), "name": n.get("name"), "line": n.line, "changes": [[r.get("from"), r.get("to")] for r in [*n.all("remap"), *(n.parent.all("remap") if n.parent else [])]], "space": bool(n.get("ns") or n.get("namespace")) or bool(n.parent and n.parent.tag == "group" and (n.parent.get("ns") or n.parent.one("push-ros-namespace") or n.parent.one("push_ros_namespace")))} for n in root.walk() if n.tag == "node"]
+            nodes = []
+            for n in root.walk():
+                if n.tag != "node":
+                    continue
+                space = n.get("ns") or n.get("namespace")
+                changes = []
+                parent = n
+                while parent:
+                    changes.extend([r.get("from"), r.get("to")] for r in parent.all("remap"))
+                    if parent.tag == "group":
+                        push = parent.one("push-ros-namespace") or parent.one("push_ros_namespace")
+                        prefix = push.get("namespace") if push else parent.get("ns") or parent.get("namespace")
+                        if prefix and not space.startswith("/"):
+                            space = posixpath.join(prefix, space)
+                    parent = parent.parent
+                nodes.append({"package": n.get("pkg"), "program": n.get("type") or n.get("exec"), "name": n.get("name"), "line": n.line, "changes": changes, "space": bool(space), "namespace": space})
             found.append({"file": path, "nodes": nodes})
     return found
 
@@ -232,7 +326,12 @@ def read(project: Project) -> Optional[Graph]:
     kits = packages(project)
     if not codes and not kits:
         return None
-    return Graph(codes, [e for c in codes for e in ends(c)], kits, _launch(project))
+    graph = Graph(codes, [], kits, _launch(project))
+    for code in codes:
+        package = graph.package_of(code.path)
+        launch = [n for f in graph.launch for n in f["nodes"] if not package or n["package"] == package.name]
+        graph.ends.extend(ends(code, launch))
+    return graph
 
 
 def view(graph: Graph) -> Optional[dict]:
@@ -292,13 +391,9 @@ def _apart(a: str, b: str) -> int:
     return rows[-1][-1]
 
 
-def _same(name: str, renamed: Set[str]) -> bool:
-    return name in renamed or name.rsplit("/", 1)[-1] in {r.rsplit("/", 1)[-1] for r in renamed}
-
-
 def topics(graph: Graph) -> Iterator[Found]:
     ordinary = [e for e in graph.ends if e.kind == "topic" and not in_tests(e.file) and not e.where]
-    renamed = {"/" + n.lstrip("/~") for f in graph.launch for node in f["nodes"] for pair in node["changes"] for n in pair}
+    level = "likely" if graph.launch or any(not e.name for e in ordinary) else "proven"
     sent, heard = defaultdict(list), defaultdict(list)
     for e in ordinary:
         if e.name:
@@ -310,26 +405,26 @@ def topics(graph: Graph) -> Iterator[Found]:
         for e in listeners:
             if not senders:
                 # A letter apart from a topic that nobody listens to, in the same package: that is a slip, not another topic.
-                near = [n for n in sent if n not in heard and min(len(n), len(name)) >= 6 and _apart(n, name) == 1 and not _only_count(n, name) and any(package(s) == package(e) and (not s.type or not e.type or s.type == e.type) for s in sent[n])]
-                if len(near) == 1 and not _same(name, renamed) and not _same(near[0], renamed):
+                near = [n for n in sent if posixpath.dirname(n) == posixpath.dirname(name) and n not in heard and min(len(n), len(name)) >= 6 and _apart(n, name) == 1 and not _only_count(n, name) and any(package(s) == package(e) and (not s.type or not e.type or s.type == e.type) for s in sent[n])]
+                if len(near) == 1:
                     s = sent[near[0]][0]
                     yield Found("topic-typo", e.file, e.line, f"This listens to `{name}`. `{s.node}` sends to `{near[0]}` in {s.file.rsplit('/', 1)[-1]}:{s.line}.", f"{name} {near[0]}", "likely", also=(f"{s.file}:{s.line}",))
-                elif package(e) not in open_senders and not _same(name, renamed):
-                    yield Found("topic-unheard", e.file, e.line, f"`{e.node}` listens to `{name}`.", name)
+                elif package(e) not in open_senders:
+                    yield Found("topic-unheard", e.file, e.line, f"`{e.node}` listens to `{name}`.", name, level)
                 continue
             mine = [s for s in senders if package(s) == package(e)]
-            if len(mine) != len(senders) or _same(name, renamed):
+            if len(mine) != len(senders):
                 continue  # programs of different packages may never run together
             types = {s.type for s in mine}
             if e.type and "" not in types and e.type not in types:
                 s = mine[0]
-                yield Found("topic-type", e.file, e.line, f"`{name}` is read as `{e.type}` here and sent as `{s.type}` in {s.file.rsplit('/', 1)[-1]}:{s.line}.", name, "proven" if len(mine) == 1 else "likely", also=(f"{s.file}:{s.line}",))
+                yield Found("topic-type", e.file, e.line, f"`{name}` is read as `{e.type}` here and sent as `{s.type}` in {s.file.rsplit('/', 1)[-1]}:{s.line}.", name, level if len(mine) == 1 else "likely", also=(f"{s.file}:{s.line}",))
             elif e.quality == "reliable" and all(s.quality == "best effort" for s in mine):
                 s = mine[0]
-                yield Found("topic-qos", e.file, e.line, f"This side of `{name}` wants every message (reliable). `{s.node}` sends without a guarantee (best effort) in {s.file.rsplit('/', 1)[-1]}:{s.line}.", name, also=(f"{s.file}:{s.line}",))
+                yield Found("topic-qos", e.file, e.line, f"This side of `{name}` wants every message (reliable). `{s.node}` sends without a guarantee (best effort) in {s.file.rsplit('/', 1)[-1]}:{s.line}.", name, level, also=(f"{s.file}:{s.line}",))
             elif e.keeps == "transient_local" and all(s.keeps == "volatile" for s in mine):
                 s = mine[0]
-                yield Found("topic-qos", e.file, e.line, f"This side of `{name}` asks for messages from before it started (transient local). `{s.node}` does not keep any (volatile) in {s.file.rsplit('/', 1)[-1]}:{s.line}.", name, also=(f"{s.file}:{s.line}",))
+                yield Found("topic-qos", e.file, e.line, f"This side of `{name}` asks for messages from before it started (transient local). `{s.node}` does not keep any (volatile) in {s.file.rsplit('/', 1)[-1]}:{s.line}.", name, level, also=(f"{s.file}:{s.line}",))
 
 
 def _only_count(a: str, b: str) -> bool:
@@ -360,7 +455,7 @@ def stops(graph: Graph) -> Iterator[Found]:
     """Programs that send a speed and never say stop. Advice only: the robot may stop by itself."""
     for e in graph.ends:
         if e.kind == "topic" and e.role == "sends" and e.type in ("geometry_msgs/Twist", "geometry_msgs/TwistStamped") and e.name and re.search(r"cmd_vel", e.name) and not in_tests(e.file):
-            if not re.search(r"(?i)on_shutdown|\bfinally\b|stop|brake|halt|zero|destroy_node|KeyboardInterrupt|SIGINT|publish\s*\(\s*Twist(Stamped)?\s*\(\s*\)\s*\)", e.code.bare):
+            if not re.search(r"(?i)\b(?:stop|brake|halt|zero)\w*\s*\(|publish\s*\(\s*Twist(Stamped)?\s*\(\s*\)\s*\)", e.code.bare):
                 yield Found("velocity-no-stop", e.file, e.line, f"`{e.node}` sends to `{e.name}`.", e.name, "opinion")
 
 
