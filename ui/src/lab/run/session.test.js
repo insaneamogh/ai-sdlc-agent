@@ -1,4 +1,4 @@
-import { beforeAll, describe, expect, it } from 'vitest';
+import { beforeAll, describe, expect, it, vi } from 'vitest';
 import load from '@mujoco/mujoco';
 import React from 'react';
 import { renderToString } from 'react-dom/server';
@@ -76,6 +76,34 @@ describe('a program from outside on the simulated robot', () => {
     expect(header).toContain('wheel.h');
     expect(header).toMatch(/data-line="2"[^>]*bg-brand/);
   });
+  it('keeps the longest clean run even if both wirings crash', async () => {
+    const code = follow.replace('bool l', 'if(millis()>6000){int a[1]; a[2]=1;} bool l');
+    const best = await settle(mj, { code, machine: line }, none);
+    expect(best.works).toBe(false);
+    expect(best.wiring.dark).toBe(0);
+    expect(best.score).toBeGreaterThan(.8);
+  });
+  it('credits a clean run with skipped commands', async () => {
+    const code = '#include <Panel.h>\n' + follow.replace('Serial.begin(9600);', 'TCCR0B=1;');
+    const best = await settle(mj, { code, machine: line }, none, { wiring: { ...START, dark: 0 } });
+    expect(best.works).toBe(true);
+  });
+  it('finishes a full lap before the time limit', async () => {
+    const code = follow.replaceAll('130', '180').replaceAll('120', '160').replaceAll('90', '110');
+    const best = await settle(mj, { code, machine: line }, none, { seconds: 20, wiring: { ...START, dark: 0 } });
+    expect(best.score).toBeGreaterThan(3.84);
+    expect(best.works).toBe(true);
+  });
+  it('reports an unfinished timed trial as unknown', async () => {
+    let now = 0;
+    const clock = vi.spyOn(performance, 'now').mockImplementation(() => now += 3000);
+    try {
+      const best = await settle(mj, { code: follow, machine: line }, none, { wiring: START });
+      expect(best.works).toBeUndefined();
+      const html = renderToString(React.createElement(Loose, { machine: line, wiring: START, code: follow, found: { ...best, code: follow } }));
+      expect(html).toContain('ran out of time');
+    } finally { clock.mockRestore(); }
+  });
   it('withdraws a good line score if the sketch crashes before the trial ends', async () => {
     const code = follow.replace('bool l', 'if(millis()>8000){int a[1]; a[2]=1;} bool l');
     const wiring = { ...START, dark: 0 };
@@ -97,6 +125,7 @@ describe('a program from outside on the simulated robot', () => {
   it('says when a robot did not move, instead of praising its wires', async () => {
     const best = await settle(mj, { code: `${DRIVE}void loop() { delay(10); }`, files: {}, machine: { ...line, follows: 'edge' } }, none);
     expect(best.still).toBe(true);
+    expect(best.tried).toBe(1);
   });
   it('tells about a pin that was never set up, and about the timer that Servo takes', () => {
     const s = play({ code: '#include <Servo.h>\nServo head;\nvoid setup() { head.attach(12); head.write(20); digitalWrite(2, HIGH); analogWrite(9, 60); }\nvoid loop() {}', machine: { ...base, parts: [...BOTH, { kind: 'servo', name: 'head', pins: { signal: 12 }, file: 'r.ino', line: 1 }] } }, { place: 'empty' }, 0.1);
@@ -205,4 +234,30 @@ it('lists the skipped library and command with their lines on Run', () => {
   expect(html).toContain('Line 1. Wire');
   expect(html).toContain('Line 3. Wire.begin()');
   s.free();
+});
+
+it('reads A6 and A7 on the Nano by name and channel', () => {
+  const machine = { form: 'board', parts: ['A6', 21].map(signal => ({ kind: 'analog', pins: { signal } })) };
+  const s = play({ machine, chip: 'atmega328p', code: 'void setup(){ Serial.println(A6); Serial.println(A7); Serial.println(analogRead(A6)); Serial.println(analogRead(7)); } void loop(){}' }, {}, .01);
+  expect(s.sketch.serial).toBe('20\n21\n512\n512\n');
+  expect(s.wires.told.size).toBe(0);
+  s.free();
+});
+
+it('uses the requested resolution unless the project names a classic AVR board', () => {
+  const machine = { form: 'board', parts: [{ kind: 'analog', pins: { signal: 'A0' } }] };
+  const commands = ['analogReadResolution(12)', 'analogWriteResolution(12)', 'analogWriteFreq(500)'];
+  for (const chip of ['', 'esp8266', 'pico', 'zero']) {
+    const code = `void setup(){ ${commands.join(';')}; analogWrite(5,1024); Serial.println(analogRead(A0)); } void loop(){}`;
+    const s = play({ machine, code, chip }, {}, .01);
+    expect(s.error).toBeNull();
+    expect(s.sketch.serial).toBe('2048\n');
+    expect(s.wires.pins[5].value).toBeCloseTo(.25);
+    s.free();
+  }
+  for (const chip of ['uno', 'nano', 'atmega2560']) for (const command of commands) {
+    const s = play({ machine, chip, code: `void setup(){ ${command}; } void loop(){}` }, {}, .01);
+    expect(s.error?.message).toMatch(/not supported/);
+    s.free();
+  }
 });

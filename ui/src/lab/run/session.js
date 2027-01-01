@@ -33,7 +33,7 @@ export class Session {
     this.error = null;
     this.left = 0;
     this.trail = [];
-    try { this.sketch = createSketch({ code: program.code, files: program.files, circuit: this.wires, loose: true, cost }); } catch (e) { this.fail(e); }
+    try { this.sketch = createSketch({ code: program.code, files: program.files, circuit: this.wires, chip: program.chip, loose: true, cost }); } catch (e) { this.fail(e); }
     this.time = 0;
   }
 
@@ -113,40 +113,43 @@ export async function settle(mj, program, source, { onTry, gone = () => false, s
   const all = selected ? [selected] : guesses(machine);
   let best = { wiring: all[0], score: -Infinity };
   let moved = false; // a robot that waits for its button tells nothing about its wires
-  let tried = 0;
+  let tried = 0, timedOut = false;
   for (const wiring of all) {
     if (gone()) break;
     tried += 1;
     onTry?.(tried, all.length);
     await new Promise((r) => { setTimeout(r, 0); });
     const s = new Session(mj, program, source, { wiring, cost: 40 });
-    let score = -1, complete = false, travelled = false;
+    let score = 0, complete = false, travelled = false;
     try {
       s.start();
       const until = performance.now() + 2500;
       let from = null;
-      let inside = 0;
-      while (s.status === 'running' && s.time < 18 && performance.now() < until) {
+      while (s.status === 'running' && s.time < 18) {
+        if (performance.now() >= until) { timedOut = true; break; }
         s.tick();
         from ??= s.sketch.rounds ? s.time : null;
-        const p = s.progress();
-        travelled ||= Math.hypot(...s.machine.under(0, 0)) > 0.05;
-        moved ||= travelled;
-        if (machine.follows === 'edge') inside += Math.hypot(...s.machine.under(0, 0)) < 0.6 ? 0.002 : -0.02;
         const ran = from === null ? 0 : s.time - from;
-        if (p) score = p.gone < 0.05 ? -2 : p.off < 0.035 ? p.gone : p.gone - 1; // standing still is no way to follow a line
-        if (ran >= seconds) {
-          complete = s.status === 'running' && !s.sketch.program.missing.size && !s.sketch.notes.size;
+        const distance = Math.hypot(...s.machine.under(0, 0));
+        travelled ||= distance > 0.05;
+        moved ||= travelled;
+        const p = s.progress();
+        if (p ? p.off >= 0.08 : distance >= 0.6) break;
+        score = p ? Math.max(score, p.gone) : travelled ? s.time : 0;
+        if (p && score < 0.02 && ran > 3) break;
+        if (ran >= seconds || (p && p.gone >= p.whole)) {
+          complete = s.status === 'running' && travelled;
           break;
         }
-        if (p && ((p.off > 0.12 && ran > 0.5) || (p.gone < 0.02 && ran > 3))) break; // lost, or not going anywhere
       }
-      if (machine.follows === 'edge') score = inside;
-      if (!complete || !travelled) score = -Infinity;
+      const works = complete && (machine.follows === 'edge' || score > 0.8);
+      if (score > best.score || (score === best.score && works)) best = { wiring, score, works };
+      if (machine.follows === 'edge' && (works || !travelled)) break;
+      // With no motor drive or floor readings, swapping wires cannot start the robot.
+      if (!timedOut && !travelled && !s.wires.sawFloor && !s.wires.drove) break;
     } finally { s.free(); }
-    if (score > best.score) best = { wiring, score };
-    if (machine.follows === 'line' ? best.score > 0.8 : best.score > seconds - 0.1) break;
   }
+  if (timedOut && !best.works) return { ...best, tried, works: undefined };
   if (!moved) return { wiring: all[0], tried, still: true, works: false };
-  return { wiring: best.wiring, tried, score: best.score, works: machine.follows === 'line' ? best.score > 0.8 : best.score > 0 };
+  return { ...best, tried };
 }

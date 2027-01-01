@@ -70,9 +70,17 @@ describe('the C++ people write for real boards', () => {
   });
 });
 
-it('rejects unsupported wide integers before shifting or wrapping', () => {
-  expect(() => run('Serial.println(uint64_t(1) << 40);')).toThrow(/64-bit.*not supported/);
-  expect(() => run('uint64_t x=0; --x; Serial.println(x<1);')).toThrow(/64-bit.*not supported/);
+it('keeps wide integers exact through 2^53 and stops beyond it', () => {
+  expect(run(`uint64_t t=1ULL<<40; long long n=-5000000000ll;
+    int64_t x=t+3; Serial.println(x); Serial.println(n*3); Serial.println(x>>32);
+    Serial.println(sizeof(t)+sizeof(n)+sizeof(int64_t)); Serial.println(1LL<<53);
+    Serial.println((9007199254740992LL-1)/3);`)).toBe('1099511627779|-15000000000|256|24|9007199254740992|3002399751580330');
+  for (const body of ['uint64_t x=0; --x;', 'long long n=9007199254740993LL;', 'int64_t x=1LL<<53; ++x;', 'long long x=-(1LL<<53); --x;', 'uint64_t t=100000000ULL*100000000;'])
+    expect(() => run(body)).toThrow(/Line 2.*64-bit.*2\^53/);
+});
+
+it('round trips all eight bytes of a signed time', () => {
+  expect(run('int64_t t=-5000000000LL; EEPROM.put(0,t); t=0; EEPROM.get(0,t); Serial.println(t);', '#include <EEPROM.h>')).toBe('-5000000000');
 });
 
 it('respects buffer byte counts, pointer width and unsigned delays', () => {
@@ -99,8 +107,12 @@ it('shares EEPROM bytes across numbers, updates and struct copies', () => {
 });
 
 it('keeps missing headers from masking unrelated mistakes in Run', () => {
-  for (const body of ['sonar.read();', 'Serail.println(42);', 'digitalWriet(3,HIGH);', 'Serial.println(mispelt);', 'BadType obj;']) {
-    expect(() => run(body, '#include <Wire.h>', { loose: true })).toThrow(/Line 2. Unknown/);
+  for (const [body, suggestion] of [
+    ['Serail.println(42);', 'Serial'], ['digitalWriet(3,HIGH);', 'digitalWrite'], ['digitalWrit(3,HIGH);', 'digitalWrite'],
+    ['int motorSpeed; motorSped++;', 'motorSpeed'], ['int x=HIG;', 'HIGH'], ['Servoo obj;', 'Servo'],
+    ['Serial.prinln(42);', 'Serial.println'],
+  ]) {
+    expect(() => run(body, '#include <Wire.h>', { loose: true })).toThrow(new RegExp('Line 2. Unknown.*Did you mean ' + suggestion + '\\?'));
   }
   expect(() => run('Serial.println(1/0);', '', { loose: true })).toThrow(/Line 2.*divide by zero/);
   const s = createSketch({ loose: true, code: '#include <Wire.h>\nvoid setup(){\nWire.begin();\n} void loop(){}' }).advance(10000);
@@ -110,4 +122,21 @@ it('keeps missing headers from masking unrelated mistakes in Run', () => {
 it('reads a number back from an ESP32 EEPROM block', () => {
   expect(run('EEPROM.begin(1024); uint32_t n=70000; EEPROM.put(20,n); EEPROM.commit(); n=0; EEPROM.get(20,n); Serial.println(n);',
     '#include <EEPROM.h>', { board: 'esp32' })).toBe('70000');
+});
+
+it('lists missing library names and board buses at the lines that use them', () => {
+  const s = createSketch({ loose: true, code: `#include <Panel.h>
+    Screen lcd(32,&Wire); Server server(80);
+    Driver pwm=Driver();
+    void setup(){
+      WiFi.mode(WIFI_AP);
+      makeKeymap(1);
+      Serial.println(7);
+    } void loop(){}` }).advance(10000);
+  expect(s.serial).toBe('7\n');
+  for (const [name, line] of [['Screen', 2], ['Server', 2], ['Wire', 2], ['Driver', 3], ['WiFi.mode', 5], ['WIFI_AP', 5], ['makeKeymap', 6]])
+    expect([...s.notes]).toContainEqual([expect.stringContaining(name), line]);
+  expect(run('SPI.begin(); Wire.begin(); Serial.println(8);', '', { loose: true })).toBe('8');
+  for (const body of ['sonar.read();', 'Serial.println(mispelt);', 'BadType obj;', 'makeKeymap(1);'])
+    expect(() => run(body, '', { loose: true })).toThrow(/Line 2. Unknown/);
 });

@@ -107,7 +107,9 @@ export class Wires {
   /** machine: what the server found out about the program. robot: WiredRover, WiredArm or null. */
   constructor(machine, robot, { place = 'empty', wiring = START, board = boards.uno } = {}) {
     Object.assign(this, { machine, robot, place, wiring, model: board, pins: {}, parts: [], memory: {}, readings: {}, faults: [], levels: new Map(), ports: new Map(), told: new Set() });
-    this.constants = pinConstants(board);
+    // The Nano shares the Uno core but exposes two more ADC channels.
+    if (board === boards.uno) this.model = { ...board, analog: [...board.analog, 20, 21] };
+    this.constants = pinConstants(this.model);
     this.connected = () => false;
     this.clock = () => 0;
     this.at = new Map(); // pin -> what hangs there
@@ -150,7 +152,7 @@ export class Wires {
   write(n, value, pwm = false) {
     if (this.invalid(n, 'output')) return;
     if (pwm && this.model.pwm && !this.model.pwm.includes(n)) { this.warn(`Pin ${n} cannot give in-between values on an ${this.model.name}: it is only on or off.`); value = +(value >= 0.5); }
-    if (pwm && this.model === boards.uno && [9, 10].includes(n) && this.servos.some((s) => this.pins[s.pin]?.servo !== undefined)) { this.warn(`The Servo library takes the timer of pins 9 and 10, so analogWrite(${n}) only switches on and off here, as on a real Uno.`); value = +(value >= 0.5); }
+    if (pwm && this.model.chip === boards.uno.chip && [9, 10].includes(n) && this.servos.some((s) => this.pins[s.pin]?.servo !== undefined)) { this.warn(`The Servo library takes the timer of pins 9 and 10, so analogWrite(${n}) only switches on and off here, as on a real Uno.`); value = +(value >= 0.5); }
     const pin = this.pins[n];
     if (!pwm && pin?.mode !== 'output') { if (this.motors.some((m) => [m.a, m.b, m.speed].includes(n))) this.warn(`Pin ${n} was never set to OUTPUT, so it gives almost no current.`); this.pins[n] = { mode: value ? 'pullup' : 'input', value: 0 }; return; }
     this.pins[n] = { mode: 'output', value: clamp(value, 0, 1) };
@@ -193,18 +195,24 @@ export class Wires {
 
   see(eye) {
     if (!this.robot?.under) return 0;
+    // The floor cannot change between physics steps.
+    if (eye.time === this.robot.w.time) return eye.seen;
+    eye.time = this.robot.w.time;
     eye.seen = darkness(this.place, this.robot.under(0.1, this.wiring.mirror ? -eye.left : eye.left));
     return eye.seen;
   }
 
   read(n, analog = false, bits = this.model.adc) {
     if (analog && this.model.avr && n < this.model.analog.length) n += this.model.analog[0];
-    if (this.invalid(n, analog ? 'adc' : 'input')) return 0;
+    if (analog && this.model.analog.includes(n) && !this.model.pins.includes(n)) {
+      this.pins[n] ||= { mode: 'input', value: 0 };
+    } else if (this.invalid(n, analog ? 'adc' : 'input')) return 0;
     if (!this.pins[n]) this.mode(n, 'input');
     const most = 2 ** bits - 1;
     const thing = this.at.get(n);
     if (thing?.end === 'echo') { const now = this.clock(); return +(now >= thing.sonar.start && now < thing.sonar.end); }
     if (thing?.eye) {
+      this.sawFloor = true;
       if (this.machine.follows === 'things') {
         const far = this.robot?.look?.(thing.eye.turn, 0.8) ?? null;
         thing.eye.seen = far !== null && far < 0.22 ? 1 : 0;
@@ -241,6 +249,7 @@ export class Wires {
     if (this.robot instanceof WiredRover) {
       const sides = { left: [], right: [] };
       this.motors.forEach((m) => { sides[m.side]?.push(this.duty(m)); });
+      this.drove ||= sides.left.some(Boolean) || sides.right.some(Boolean);
       const mean = (list) => (list.length ? list.reduce((a, b) => a + b, 0) / list.length : 0);
       const both = [mean(sides.left), mean(sides.right)];
       this.robot.duty = this.wiring.cross ? both.reverse() : both;

@@ -9,16 +9,23 @@ const val = (v, t = 'int') => ({ v, t });
 const CHIP = /^(PORT|PIN|DDR)[A-L]$|^(TCCR|OCR|TIMSK|ICR|TCNT|TIFR|ADCSR|ADMUX|SREG|EIMSK|EICRA|PCMSK|PCICR|WGM|COM|CS|OCIE|TOIE)\d\w*$|^(SREG|ADMUX|ADCSRA|EIMSK|EICRA|PCICR|ADPS\d)$/;
 const numeric = t => NUMBERS.has(t) || /^unsigned /.test(t);
 const floating = t => t === 'float' || t === 'double';
-function arithmetic(board) {
+function arithmetic(board, runtime) {
   const bits = t => /64_t/.test(t) ? 64 : /8_t|char|byte|bool/.test(t) ? 8 : /16_t|short|word/.test(t) ? 16 : /32_t|long/.test(t) ? 32 : board.bits;
   const unsigned = t => /^(u|byte|word|size_t)/.test(t);
-  function cast(v, t) {
+  function cast(v, t, line = runtime.line) {
+    if (t === 'uint64_t' || t === 'int64_t') {
+      if (typeof v === 'number') v = Math.trunc(v);
+      if (!(v >= (unsigned(t) ? 0 : -(2 ** 53)) && v <= 2 ** 53))
+        fail(line, 'This 64-bit result is out of range. Use ' + (unsigned(t) ? '0' : '−2^53') + ' to 2^53.');
+      return val(Number(v), t);
+    }
     if (floating(t)) return val(t === 'double' && board.bits === 32 ? +v : Math.fround(v), t);
     if (t === 'bool' || t === 'boolean') return val(+!!v, t);
     const shift = 32 - bits(t);
     return val(unsigned(t) ? (v << shift) >>> shift : (v << shift) >> shift, t);
   }
   function promote(t) {
+    if (t === 'uint64_t' || t === 'int64_t') return t;
     if (bits(t) < board.bits || /^bool/.test(t)) return 'int';
     return (unsigned(t) ? 'unsigned ' : '') + (bits(t) > board.bits || t.includes('long') ? 'long' : 'int');
   }
@@ -29,19 +36,24 @@ function arithmetic(board) {
     let t = bits(l) === bits(r) ? (unsigned(l) ? l : r) : bits(l) > bits(r) ? l : r;
     if (floating(a.t) || floating(b.t)) t = a.t === 'double' || b.t === 'double' ? 'double' : 'float';
     if (op === '<<' || op === '>>') t = l;
-    const x = str ? a.v : cast(a.v, t).v, y = str ? b.v : cast(b.v, t).v;
+    // Check the exact result before converting back to Number. 2^53 + 1 would round down.
+    const wide = !str && (t === 'uint64_t' || t === 'int64_t');
+    const operand = v => str ? v : wide ? BigInt(v) : cast(v, t).v;
+    const x = operand(a.v), y = operand(b.v);
+    if (wide && (op === '<<' || op === '>>') && (y < 0 || y >= 64)) fail(line, 'Choose a shift from 0 to 63.');
+    const result = v => cast(v, t, line);
     if ((op === '/' || op === '%') && !y && !floating(t)) return fail(line, 'Cannot divide by zero.');
     switch (op) {
-      case '+': return str ? val(x + y, 'String') : cast(x + y, t);
-      case '-': return cast(x - y, t);
-      case '*': return cast(floating(t) ? x * y : Math.imul(x, y), t);
-      case '/': return cast(x / y, t);
-      case '%': return cast(x % y, t);
-      case '<<': return cast(x << y, t);
-      case '>>': return cast(unsigned(t) ? x >>> y : x >> y, t);
-      case '&': return cast(x & y, t);
-      case '|': return cast(x | y, t);
-      case '^': return cast(x ^ y, t);
+      case '+': return str ? val(x + y, 'String') : result(x + y);
+      case '-': return result(x - y);
+      case '*': return result(wide || floating(t) ? x * y : Math.imul(x, y));
+      case '/': return result(x / y);
+      case '%': return result(x % y);
+      case '<<': return result(x << y);
+      case '>>': return result(!wide && unsigned(t) ? x >>> y : x >> y);
+      case '&': return result(x & y);
+      case '|': return result(x | y);
+      case '^': return result(x ^ y);
       case '==': return val(+(x === y));
       case '!=': return val(+(x !== y));
       case '<': return val(+(x < y));
@@ -51,7 +63,7 @@ function arithmetic(board) {
       default: fail(line, 'Unknown operator ' + op + '.');
     }
   }
-  function literal(s) {
+  function literal(s, line) {
     if (/^['"]/.test(s)) {
       const text = s.slice(1, -1).replace(/\\(x[\da-fA-F]{1,2}|[0-7]{1,3}|.)/g, (_, c) => ({ n: '\n', t: '\t', r: '\r', a: '\x07', b: '\b' }[c] ?? (/^x./.test(c) ? String.fromCharCode(parseInt(c.slice(1), 16)) : /^[0-7]/.test(c) ? String.fromCharCode(parseInt(c, 8)) : c)));
       return s[0] === '"' ? val(text, 'String') : val(text.charCodeAt(0), 'char');
@@ -60,6 +72,10 @@ function arithmetic(board) {
     const radix = /^0[xb]/i.test(s);
     if (!radix && /[.ef]/i.test(s)) return cast(parseFloat(s), 'float');
     const n = /^0[0-7]+[ul]*$/i.test(s) ? parseInt(s, 8) : Number(s.replace(/[ul]+$/i, ''));
+    if (/ll/i.test(s) || n > 0xffffffff) {
+      const digits = s.replace(/[ul]+$/i, '').replace(/^0([0-7]+)$/, '0o$1');
+      return cast(BigInt(digits), /u/i.test(s) ? 'uint64_t' : 'int64_t', line);
+    }
     const u = /u/i.test(s) || n >= 2 ** 31 || (radix && n >= 2 ** (board.bits - 1) && n < 2 ** board.bits && !/l/i.test(s));
     return cast(n, (u ? 'unsigned ' : '') + (/l/i.test(s) || n >= 2 ** (board.bits - +!u) ? 'long' : 'int'));
   }
@@ -74,9 +90,18 @@ function scope(parent, self) {
 }
 const chars = cells => { const a = cells.map(c => c.v); const end = a.indexOf(0); return String.fromCharCode(...(end < 0 ? a : a.slice(0, end))); };
 
+function near(a, b) {
+  if (Math.abs(a.length - b.length) > 1 || Math.max(a.length, b.length) < 4 || a === b) return false;
+  if (a.length > b.length) return near(b, a);
+  let i = 0;
+  while (a[i] === b[i]) i++;
+  if (a.slice(i + (a.length === b.length ? 1 : 0)) === b.slice(i + 1)) return true;
+  return a[i] === b[i + 1] && a[i + 1] === b[i] && a.slice(i + 2) === b.slice(i + 2);
+}
+
 function interpreter(program, runtime, loose) {
   const { circuit } = runtime, board = circuit.model;
-  const math = arithmetic(board), { literal, bits } = math;
+  const math = arithmetic(board, runtime), { literal, bits } = math;
   const global = scope(), statics = new Map();
   const isClass = t => program.classes.has(t);
   const isLibrary = t => t === 'Servo' || [...program.libraries].some(l => LIBRARIES[l].includes(t));
@@ -110,7 +135,24 @@ function interpreter(program, runtime, loose) {
     true: 1, false: 0, NULL: 0, nullptr: 0, HEX: 16, DEC: 10, OCT: 8, BIN: 2,
     ...pinConstants(board), Serial: 1, Serial1: 1, Serial2: 1, Serial3: 1 };
   for (const [id, v] of Object.entries({ ...(program.libraries.size ? CONSTANTS : {}), ...constants })) global.set(id, { ...val(v), constant: true });
-  for (const [id, v] of Object.entries({ PI: Math.PI, M_PI: Math.PI, TWO_PI: 2 * Math.PI, HALF_PI: Math.PI / 2, DEG_TO_RAD: Math.PI / 180, RAD_TO_DEG: 180 / Math.PI })) global.set(id, { ...val(v, 'float'), constant: true });
+  const angles = { PI: Math.PI, M_PI: Math.PI, TWO_PI: 2 * Math.PI, HALF_PI: Math.PI / 2, DEG_TO_RAD: Math.PI / 180, RAD_TO_DEG: 180 / Math.PI };
+  for (const [id, v] of Object.entries(angles)) global.set(id, { ...val(v, 'float'), constant: true });
+  const types = new Set([...program.types, ...Object.values(LIBRARIES).flat()]);
+  const known = new Set([...program.names, ...program.functions.keys(), ...types, ...Object.keys(constants),
+    ...Object.keys(angles), ...Object.keys(CONSTANTS), ...arity.keys(), 'Wire', 'SPI']);
+  function unknown(kind, name, line, label = name) {
+    const message = 'Unknown ' + kind + ' "' + name + '".';
+    const bus = name === 'Wire' || name === 'SPI';
+    if (!loose || (!program.missing.size && !bus)) {
+      const hint = kind === 'name' ? ' Declare it first.' : kind === 'function' ? ' Check its spelling or library.' : '';
+      fail(line, message + hint);
+    }
+    if (!bus && !program.missing.has(name)) {
+      for (const id of kind === 'type' ? types : known) if (near(name, id)) fail(line, message + ' Did you mean ' + id + '?');
+    }
+    runtime.note(label + ' was skipped. ' + (bus ? 'This lab does not simulate this bus.' : 'A library is missing.'), line);
+    return val(0);
+  }
   runtime.get = id => global.get(id)?.v;
   runtime.names = () => program.globals.filter(g => !g.hidden).flatMap(g => g.vars.map(v => [v.id, global.get(v.id)])).filter(([, x]) => x && !x.constant);
   let depth = 0;
@@ -157,8 +199,10 @@ function interpreter(program, runtime, loose) {
   /** A new object of a class or library. */
   function* build(type, args, line, list) {
     if (isLibrary(type)) return val(make(type, args), type);
-    if (!isClass(type) && !program.missing.has(type)) fail(line, 'Unknown type "' + type + '".');
-    if (!isClass(type)) { runtime.note(type + ' comes from a library this lab does not have. Its commands do nothing here.', line); return val({ lib: '?', type }, type); }
+    if (!isClass(type)) {
+      unknown('type', type, line);
+      return val({ lib: '?', type }, type);
+    }
     const self = { cls: type, f: {} };
     const chain = inherited(type).reverse(), env = scope(global, self);
     for (const c of chain) for (const field of c.fields) {
@@ -236,7 +280,7 @@ function interpreter(program, runtime, loose) {
       if (bin) return val(parseInt(bin[1], 2));
       if (loose && CHIP.test(s)) { runtime.note(s + ' is a switch inside the real chip. Setting it changes nothing here.', line); const cell = val(0, 'byte'); global.set(s, cell); return cell; }
       if (CHIP.test(s)) fail(line, s + ' is a switch inside the real chip. This lab only knows commands such as digitalWrite() and analogWrite().');
-      fail(line, 'Unknown name "' + s + '". Declare it first.');
+      return unknown('name', s, line);
     }
     if (op === 'address') {
       if (node.a.op === 'index') { const list = yield* read(node.a.a), i = (yield* read(node.a.b)).v; const p = list.t === 'ptr' ? list.v : { a: list.v, i: 0 }; return val({ a: p.a, i: p.i + i }, 'ptr'); }
@@ -258,7 +302,10 @@ function interpreter(program, runtime, loose) {
       if (target.op === 'member') {
         if (/^Serial\d?$/.test(target.a.s) && !env.own?.(target.a.s)) { const args = []; for (const a of node.args) args.push(yield* argument(a, env)); return yield* runtime.builtin('Serial.' + id, args, line); }
         if (program.libraries.has('EEPROM.h') && target.a.s === 'EEPROM') { const args = []; for (const a of node.args) args.push(yield* argument(a, env)); return memory(id, args, line); }
-        if (target.a.op === 'name' && program.missing.has(target.a.s) && !env.get(target.a.s)) { for (const a of node.args) yield* read(a); runtime.note(target.a.s + '.' + id + '() was skipped because the library is missing.', line); return val(0); }
+        if (target.a.op === 'name' && !env.get(target.a.s) && !target.a.of) {
+          for (const a of node.args) yield* read(a);
+          return unknown('name', target.a.s, line, target.a.s + '.' + id + '()');
+        }
         const x = yield* read(target.a), args = [];
         for (const a of node.args) args.push(yield* argument(a, env));
         const held = target.arrow || (x.t === 'ptr' && x.v) ? point(x, line) : x, o = held.v;
@@ -387,14 +434,14 @@ function interpreter(program, runtime, loose) {
       if (!numeric(x.t) || x.t === 'String') fail(line, 'Only numbers and groups of numbers support byte access.');
       const size = width(x.t);
       const type = (floating(x.t) ? 'Float' : /^(u|byte|word|size_t)/.test(x.t) ? 'Uint' : 'Int') + size * 8;
-      fields.push({ x, offset, type });
+      fields.push({ x, offset, type: size === 8 && !floating(x.t) ? 'Big' + type : type });
       offset += size;
     }
     visit(root);
     const bytes = new Uint8Array(offset), view = new DataView(bytes.buffer);
-    for (const { x, offset, type } of fields) view['set' + type](offset, x.v, true);
+    for (const { x, offset, type } of fields) view['set' + type](offset, type.startsWith('Big') ? BigInt(x.v) : x.v, true);
     function restore() {
-      for (const { x, offset, type } of fields) x.v = view['get' + type](offset, true);
+      for (const { x, offset, type } of fields) x.v = math.cast(view['get' + type](offset, true), x.t, line).v;
     }
     return { bytes, restore };
   }
@@ -550,13 +597,15 @@ function interpreter(program, runtime, loose) {
       yield { line: loop.line };
     }
   }
-  return { main: main(), call, text, cast, pack, program };
+  return { main: main(), call, text, cast, pack, program, unknown };
 }
 
 const arity = new Map([
+  'Serial.println Serial.write Serial.available Serial.end Serial.flush Serial.setDebugOutput Serial.setTimeout Serial.availableForWrite Serial.peek Serial.read Serial.readString Serial.readStringUntil Serial.parseInt Serial.parseFloat Serial.readBytes Serial.readBytesUntil Serial.printf ' +
+  'analogWriteFreq millis micros floor ceil round tan atan asin acos atan2 exp log log10 hypot fabs fabsf sqrtf fmod fmin fmax fmap sq square isnan random randomSeed srand analogReference yield analogWriteFrequency analogWriteRange _BV sbi cbi analogSetAttenuation wdt_reset rand bitRead bit bitSet bitClear bitWrite lowByte highByte F PSTR FPSTR atoi atol atof strlen strcmp strcasecmp strncmp strstr strcpy strcat sprintf snprintf memset itoa dtostrf isDigit isdigit isAlpha isalpha isSpace isspace toupper toUpperCase tolower toLowerCase noInterrupts cli interrupts sei detachInterrupt pulseInLong shiftOut',
   'digitalRead analogRead delay delayMicroseconds abs sqrt sin cos noTone digitalPinToInterrupt Serial.begin Serial.print Servo.attach Servo.write Servo.writeMicroseconds analogReadResolution analogWriteResolution',
   'pinMode digitalWrite analogWrite pulseIn min max pow tone ledcAttachPin ledcWrite', 'constrain attachInterrupt ledcSetup ledcAttach', '', 'map',
-].flatMap((names, i) => names.split(' ').map(id => [id, i + 1])));
+].flatMap((names, i) => names.split(' ').map(id => [id, i])));
 
 // Times in the scheduler are integer microseconds. Physics receives seconds.
 export function createSketch(config) {
@@ -567,7 +616,8 @@ export function createSketch(config) {
   let enabled = true;
   const irqPins = model.interrupts;
   const interruptPin = id => irqPins?.[id] ?? id;
-  let adc = model.adc, pwm = 8;
+  const fixed = model.avr && (!config.loose || /^(uno|nano|mega|atmega328p?|atmega2560)$/i.test(config.chip));
+  let adc = model.adc, pwm;
   const resolutions = new Map(), channels = new Map(), attached = new Map();
   const timed = parts.some(p => ['motor', 'servo', 'capacitor'].includes(p.type));
   const runtime = {
@@ -677,17 +727,23 @@ export function createSketch(config) {
     switch (name) {
       case 'pinMode': circuit.mode(a, ['input', 'output', 'pullup'][b] || 'input'); dirty = true; break;
       case 'digitalWrite': circuit.write(a, +!!b); dirty = true; if (circuit.next) refresh(); break;
+      case 'analogWriteFreq':
+        if (fixed) fail(line, 'Changing the PWM frequency is not supported on this board.');
+        runtime.note('The lab uses average power and skips analogWriteFreq().', line);
+        break;
       case 'analogReadResolution': case 'analogWriteResolution': {
         const bits = b ?? a;
-        if (model.avr || !Number.isInteger(bits) || bits < 1 || bits > 16) fail(line, 'This resolution is not supported.');
+        if (fixed || !Number.isInteger(bits) || bits < 1 || bits > 16) fail(line, 'This resolution is not supported.');
         if (name === 'analogReadResolution') adc = bits;
         else if (b == null) pwm = bits;
         else resolutions.set(a, bits);
         break;
       }
-      case 'analogWrite':
-        circuit.write(a, model.avr ? (b & 255) / 255 : b / (2 ** (resolutions.get(a) ?? pwm) - 1), true);
+      case 'analogWrite': {
+        const bits = resolutions.get(a) ?? pwm;
+        circuit.write(a, model.avr && !bits ? (b & 255) / 255 : b / (2 ** (bits ?? 8) - 1), true);
         dirty = true; break;
+      }
       case 'ledcSetup': case 'ledcAttach': {
         if (model.avr || !(b > 0) || !Number.isInteger(c) || c < 1 || c > 20 || b * 2 ** c > 80000000)
           fail(line, 'This PWM frequency or resolution is not supported.');
@@ -770,7 +826,7 @@ export function createSketch(config) {
       case 'sq': case 'square': return val(a * a, args[0].t === 'int' ? 'long' : args[0].t);
       case 'isnan': return val(+Number.isNaN(a));
       case 'random': return val(b == null ? Math.floor(Math.random() * a) : a + Math.floor(Math.random() * Math.max(0, b - a)), 'long');
-      case 'randomSeed': case 'srand': case 'analogReference': case 'yield': case 'analogWriteFreq': case 'analogWriteFrequency': case 'analogWriteRange': case '_BV': case 'sbi': case 'cbi': case 'analogSetAttenuation': case 'wdt_reset': break;
+      case 'randomSeed': case 'srand': case 'analogReference': case 'yield': case 'analogWriteFrequency': case 'analogWriteRange': case '_BV': case 'sbi': case 'cbi': case 'analogSetAttenuation': case 'wdt_reset': break;
       case 'rand': return val(Math.floor(Math.random() * 32768));
       case 'bitRead': return val((a >> b) & 1);
       case 'bit': return val(1 << a);
@@ -892,7 +948,7 @@ export function createSketch(config) {
         if (pins[servo.pin]) circuit.mode(servo.pin, 'input');
         delete servo.pin; dirty = true; break;
       default:
-        fail(line, 'Unknown function "' + name + '". Check its spelling or library.');
+        return machine.unknown('function', name, line);
     }
     return val(0);
   }

@@ -182,6 +182,7 @@ class Parser {
     this.classes = new Map();
     this.functions = new Map(); // name -> [one per number of inputs]
     this.globals = [];
+    this.names = new Set();
   }
 
   // ---- tokens
@@ -355,6 +356,7 @@ class Parser {
       vars.push(v);
     } while (this.eat(','));
     if (end) this.need(end);
+    for (const v of vars) this.names.add(v.id);
     return { op: 'declare', constant: t.constant, static: t.static, vars, line };
   }
 
@@ -368,6 +370,7 @@ class Parser {
       if (this.peek() === '(' && this.peek(1) === '*') { this.take(); this.take(); p.id = this.name(); this.need(')'); this.pos += this.close(0) + 1; p.type = 'function'; } else if (this.word()) p.id = this.name();
       while (this.eat('[')) { p.array = true; if (this.peek() !== ']') this.expr(); this.need(']'); }
       if (this.eat('=')) p.init = this.expr(2);
+      if (p.id) this.names.add(p.id);
       out.push(p);
       if (!this.eat(',')) break;
     }
@@ -417,6 +420,7 @@ class Parser {
       const id = this.name();
       const init = this.eat('=') ? this.expr(2) : last ? { op: '+', a: { op: 'name', s: last, line }, b: { op: 'literal', s: '1', line }, line } : { op: 'literal', s: '0', line };
       this.globals.push({ op: 'declare', constant: true, vars: [{ id, type: 'int', ptr: 0, dims: [], init }], line, hidden: true });
+      this.names.add(id);
       last = id;
       if (!this.eat(',')) break;
     }
@@ -544,7 +548,7 @@ class Parser {
       const made = this.declaration(t, line);
       if (!t.extern) this.globals.push(made);
     }
-    return { globals: this.globals, functions: this.functions, classes: this.classes, interrupts: this.interrupts };
+    return { names: this.names, types: this.types, globals: this.globals, functions: this.functions, classes: this.classes, interrupts: this.interrupts };
   }
 }
 
@@ -553,10 +557,6 @@ export function parse(code, options = {}) {
   for (;;) {
     try {
       const { tokens, missing, libraries } = prepare(code, { ...options, skip });
-      for (const [i, token] of tokens.entries()) {
-        if (/^u?int64_t$|^\d.*ll[u]?$/i.test(token.s) || (token.s === 'long' && tokens[i + 1]?.s === 'long'))
-          fail(token.line, '64-bit integers are not supported.');
-      }
       const program = new Parser(tokens, { types: ['Servo', ...[...libraries].flatMap((l) => LIBRARIES[l])], loose: options.loose }).program();
       return { ...program, missing, libraries, skipped: skip, titles };
     } catch (e) {
