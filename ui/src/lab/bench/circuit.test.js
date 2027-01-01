@@ -67,3 +67,61 @@ it('flags direct motor drive and respects the simulated pin clamp', () => {
   expect(c.readings.motor.current).toBeCloseTo(.04, 7);
   expect(c.faults.join()).toMatch(/H-bridge/);
 });
+
+it('solves a diode and LED in series and clears inconsistent readings', () => {
+  const r = part('resistor');
+  const c = build([r, part('diode'), part('led')], [['board.9', 'resistor.a'], ['resistor.b', 'diode.anode'], ['diode.cathode', 'led.anode'], ['led.cathode', G]]);
+  c.mode(9, 'output'); c.write(9, 1); c.step();
+  expect(c.readings.led.current).toBeCloseTo(2.45 / 251, 8);
+  r.ohms = NaN;
+  expect(c.step().faults.join()).toMatch(/No consistent/);
+  expect(c.readings).toEqual({});
+  expect(c.voltage).toEqual({});
+});
+
+it('limits opposing outputs even with two high drivers', () => {
+  const c = build([], [['board.2', 'board.3'], ['board.3', 'board.4']]);
+  for (const n of [2, 3, 4]) { c.mode(n, 'output'); c.write(n, +(n !== 3)); }
+  c.step();
+  expect(c.current['board.3']).toBeCloseTo(.04, 8);
+  expect(c.voltage['board.3']).toBeCloseTo(4.5);
+  expect(c.faults.join()).toMatch(/current limit/);
+});
+
+it('keeps peak pin current and its time after an overload ends', () => {
+  const c = build([], [['board.9', G]]);
+  c.mode(9, 'output'); c.write(9, 1); c.step(.001);
+  expect(c.faults.join()).toMatch(/Pin 9.*40 mA at 1000 µs/);
+  c.write(9, 0); c.step(.01);
+  expect(c.faults.join()).toMatch(/Past fault. Pin 9.*40 mA at 1000 µs/);
+  expect(build([], [['board.9', G]]).faults).toEqual([]);
+});
+
+it('limits two opposing outputs and a third driver in either order', () => {
+  for (const levels of [[1, 0], [0, 1], [1, 1, 0], [0, 0, 1], [0, 1, 1]]) {
+    const c = build([], levels.slice(1).map((_, i) => ['board.2', 'board.' + (i + 3)]));
+    levels.forEach((v, i) => { c.mode(i + 2, 'output'); c.write(i + 2, v); });
+    c.step();
+    expect(c.voltage['board.2']).toBeGreaterThan(0);
+    expect(c.voltage['board.2']).toBeLessThan(5);
+    expect(Math.max(...Object.values(c.current).map(Math.abs))).toBeCloseTo(.04, 7);
+    expect(c.faults.join()).toMatch(/current limit/);
+  }
+});
+
+it('remembers the worst overvoltage even after shorter, lower peaks', () => {
+  const supply = part('supply');
+  const c = build([supply], [['supply.+', 'board.19'], ['supply.-', G]], 'esp32');
+  supply.volts = 6; c.step(.001);
+  supply.volts = 5; c.step(.001);
+  supply.volts = 0; c.step(.01);
+  expect(c.faults.join()).toMatch(/Past fault. Pin 19.*6 V at 1000 µs/);
+});
+
+it('burns the LED when the series diode has no resistor', () => {
+  const c = build([part('diode'), part('led')], [['board.9', 'diode.anode'], ['diode.cathode', 'led.anode'], ['led.cathode', G]]);
+  c.mode(9, 'output'); c.write(9, 1); c.step();
+  expect(c.readings.led.dead).toBe(true);
+  expect(c.readings.led.peak).toBeCloseTo(.04);
+  expect(c.faults.join()).toMatch(/current limit/);
+});

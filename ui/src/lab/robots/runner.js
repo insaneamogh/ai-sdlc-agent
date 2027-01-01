@@ -47,6 +47,10 @@ export class Runner {
 
   get time() { return this.world.time; }
 
+  get canStop() {
+    return this.status === 'running' || this.status === 'paused' || this.machine.on || this.world.data.qvel.some((v) => Math.abs(v) > 0.05);
+  }
+
   start(code) {
     const { world, machine } = this;
     const members = Object.fromEntries(Object.entries(machine.members()).map(([name, f]) => [name, (...a) => { this.used.add(name); return f(...a); }]));
@@ -62,6 +66,7 @@ export class Runner {
     this.waiting = null;
     this.held = false;
     this.started = from;
+    this.end = null;
     try {
       this.program = run(code, { robot, wait, time, print, plot }, { time: new Thing('time', { sleep: wait, time, monotonic: time }), robot: new Thing('robot', { robot, wait, time, plot }) });
       this.status = 'running';
@@ -74,18 +79,36 @@ export class Runner {
   fail(e) {
     this.program = null;
     this.status = 'failed';
+    this.recordEnd();
     this.error = { line: e instanceof CodeError ? e.line : this.line, message: e.message };
     this.machine.halt();
   }
 
-  stop() { this.program = null; this.waiting = null; if (this.status !== 'ready') this.status = 'done'; this.machine.halt(); }
+  recordEnd(stopped = false) {
+    this.end = { state: this.machine.state(), seconds: this.time - this.started, stopped };
+  }
+
+  stop() {
+    if (this.program) this.recordEnd(true);
+    this.program = null; this.waiting = null;
+    if (this.status !== 'ready' && !this.error) this.status = 'done';
+    this.machine.halt();
+  }
 
   /** Lets the program go on until it has to wait, at most `most` statements. True when it did something. */
   proceed(most) {
     for (let i = 0; i < most && this.program;) {
       if (this.waiting && !this.waiting.done()) return;
       const next = this.program.next();
-      if (next.done) { this.program = null; this.waiting = null; this.status = 'done'; return; }
+      if (next.done) {
+        this.program = null;
+        this.waiting = null;
+        this.status = 'done';
+        this.recordEnd();
+        if (this.id !== 'drone') this.machine.halt();
+        this.look();
+        return;
+      }
       i += next.value.cost ?? 1;
       this.waiting = next.value.wait || null;
       this.line = next.value.line;
@@ -99,16 +122,18 @@ export class Runner {
 
   tick() {
     try { if (this.program && this.status === 'running') this.proceed(120); } catch (e) { this.fail(e); }
-    this.machine.tick();
+    const ended = this.id === 'balancer' && this.status === 'done';
+    this.machine.tick(ended);
     this.world.step();
     this.steps = (this.steps || 0) + 1;
-    if (this.steps % 25 === 0) this.look();
+    if (!ended && this.steps % 25 === 0) this.look();
   }
 
   look() {
     const s = this.machine.state();
     this.seen.tilt = Math.max(this.seen.tilt, Math.abs(s.tilt ?? Math.max(Math.abs(s.roll || 0), Math.abs(s.pitch || 0))));
     this.seen.top = Math.max(this.seen.top, s.z ?? 0);
+    this.previous = this.now || this.first;
     this.now = s;
     if (this.program || this.status === 'done') this.tasks.forEach((t, i) => { if (!this.met.has(i) && (i === 0 || !t.after || this.met.has(i - 1)) && t.check(this.context(s))) this.met.add(i); });
   }

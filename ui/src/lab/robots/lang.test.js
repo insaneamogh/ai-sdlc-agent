@@ -12,6 +12,10 @@ const go = (code, names = {}) => {
 const wrong = (code, names) => { try { go(code, names); } catch (e) { return e instanceof CodeError ? `${e.line}: ${e.message}` : `?? ${e.stack}`; } return 'no error'; };
 
 const PROGRAMS = [`
+a = [1]
+print(a is a, a is not [1], [1] is [1], [1] == (1,))
+print({"x": [1]} == {"x": [1]}, {"x": 1} != {"y": 1})
+`, `
 def fib(n):
     if n < 2:
         return n
@@ -84,6 +88,10 @@ describe('the robot language', () => {
     expect(wrong('import os')).toMatch(/"os" is not here/);
     expect(wrong('range(9007199254740992, 9007199254740994)')).toMatch(/^1: /);
     expect(wrong('range(1000000)')).toMatch(/too long/);
+    expect(wrong('if x = 2:\n    pass')).toMatch(/^1: .*==/);
+    expect(wrong('if True:\n    x = 1\n        print(x)')).toMatch(/^3: Unexpected indentation/);
+    expect(wrong('print(\n1\n2')).toMatch(/^1: .*bracket/);
+    expect(wrong('(1,).append(2)')).toMatch(/tuple/);
     expect(wrong('1 / 0')).toBe('1: Division by zero.');
   });
   it('reaches nothing outside', () => {

@@ -16,8 +16,14 @@ export const PATH = [
   { title: 'Find the fault', new: 'Real robots break. Here one is broken on purpose, and the numbers tell you where.', experienced: 'Fault isolation from redundant signals. Then the electrical ones on the bench.', steps: [...CASES.map((c) => fault(c.id)), ...projects.slice(9).map((_, i) => bench(9 + i))], read: [] },
 ];
 
+export const steps = PATH.flatMap((s) => s.steps);
+
+export function nextStep(id) {
+  const index = steps.findIndex((s) => s.id === id);
+  return index < 0 ? undefined : steps[index + 1];
+}
+
 export function useNext() {
   const done = useDone();
-  const all = PATH.flatMap((s) => s.steps);
-  return all.find((s) => !done[s.id]) || { title: 'Design a robot of your own', text: 'You did everything here. Time for your own machine.', to: '#/lab/design' };
+  return steps.find((s) => !done[s.id]) || { title: 'Design a robot of your own', text: 'You did everything here. Time for your own machine.', to: '#/lab/design' };
 }

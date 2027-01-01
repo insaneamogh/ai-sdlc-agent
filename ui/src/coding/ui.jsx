@@ -52,13 +52,16 @@ export function Toggle({ checked, onChange, label, hint }) {
 }
 
 export function Segmented({ value, onChange, options, label }) {
+  const name = useId();
   return (
     <div role="radiogroup" aria-label={label} className="inline-flex rounded-lg border border-line bg-sunk p-0.5">
       {options.map((o) => (
-        <button key={o.value} type="button" role="radio" aria-checked={value === o.value} onClick={() => onChange(o.value)}
-          className={cx('rounded-md px-3 py-1.5 text-sm transition-colors', value === o.value ? 'bg-card text-ink shadow-sm' : 'text-soft hover:text-ink')}>
-          {o.label}
-        </button>
+        <label key={o.value} className="relative cursor-pointer">
+          <input type="radio" name={name} className="peer sr-only" checked={value === o.value} onChange={() => onChange(o.value)} />
+          <span className={cx('block rounded-md px-3 py-1.5 text-sm transition-colors peer-focus-visible:outline peer-focus-visible:outline-orange-400', value === o.value ? 'bg-card text-ink shadow-sm' : 'text-soft hover:text-ink')}>
+            {o.label}
+          </span>
+        </label>
       ))}
     </div>
   );

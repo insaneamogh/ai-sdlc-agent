@@ -1,24 +1,25 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { AlertTriangle, CheckCircle2, Circle, Download, Pause, Play, Plus, RotateCcw, SkipForward, Trash2, X } from 'lucide-react';
-import Stage from '../Stage';
-import { Reading, Slider, useLevel } from '../common';
+import { nextStep } from '../path';
+import Editor from '../Editor';
+import Stage, { Controls } from '../Stage';
+import { Jump, Readings, Slider, useLevel } from '../common';
 import { Button, CopyButton, Select, cx } from '../../coding/ui';
-import { Code, Panel } from '../../understand/parts';
+import { Panel } from '../../understand/parts';
 import { boards } from './boards';
 import { boardPins, catalog, createCircuit, endpoint, part, terminals } from './circuit';
-import { checkTasks, loadProject, projects } from './projects';
+import { changeBoard, checkTasks, loadProject, openProject, projects, saveProject } from './projects';
 import { createSketch } from './sketch';
 import { finish } from '../progress';
 import { buildBench, wireColor } from './scene';
 
-const key = 'lab.bench';
 const units = {
   resistor: p => p.ohms + ' Ω', capacitor: p => +(p.farads * 1e6).toFixed(2) + ' µF',
   supply: p => p.volts + ' V', pot: () => '10 kΩ', ldr: p => p.lux + ' lux',
   led: () => '20 mA max', motor: () => '10 Ω', servo: () => '180°',
 };
 const name = p => catalog[p.type][0] + (p.id === p.type ? '' : ' · ' + p.id);
-const fmt = n => Number(n.toFixed(3)).toLocaleString('en', { maximumFractionDigits: 3 });
+const fmt = n => !Number.isFinite(n) ? '—' : (n || 0).toLocaleString('en', { maximumSignificantDigits: 3 });
 const small = 'text-xs leading-5 text-soft';
 const hints = {
   led: ['Current enters the anode and leaves the cathode. Put a resistor in the same path.', 'Piecewise model with a 1.9 V knee, 5 Ω slope and a 20 mA peak limit.'],
@@ -36,33 +37,12 @@ const hints = {
   diode: ['Current flows from anode to cathode.', 'Forward knee at 0.65 V with 1 Ω dynamic resistance. Reverse breakdown is omitted.'],
 };
 
-/** `wanted` is a project someone followed a link to. Otherwise the bench is as it was left. */
-function initial(wanted) {
-  const asked = projects.find(p => p.id === wanted);
-  try {
-    if (typeof window === 'undefined') return loadProject(projects[0]);
-    const c = JSON.parse(localStorage.getItem(key));
-    if (asked && c?.id !== asked.id) return loadProject(asked);
-    if (c && Array.isArray(c.parts) && Array.isArray(c.burnt) && projects.some(p => p.id === c.id) && boards[c.board] && Array.isArray(c.wires) &&
-      c.parts.every(p => catalog[p.type]) && typeof c.code === 'string') return c;
-  } catch { /* Storage may be disabled. */ }
-  return loadProject(asked || projects[0]);
-}
-
-function Editor({ code, change, line, id }) {
-  const box = useRef(null);
-  const [scroll, setScroll] = useState([0, 0]);
-  const width = String(code.split('\n').length).length;
-  useEffect(() => {
-    const input = box.current;
-    if (!line || input === document.activeElement || window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
-    const y = 8 + (line - 1) * 20;
-    if (y < input.scrollTop || y + 20 > input.scrollTop + input.clientHeight) input.scrollTop = Math.max(0, y - 60);
-  }, [line]);
+function Sketch({ code, change, line, id }) {
   return (
-    <div className="panel flex min-w-0 flex-col overflow-hidden">
+    <div id="lab-code" tabIndex={-1} className="panel min-w-0 scroll-mt-16 focus:outline-none self-start overflow-hidden">
       <div className="flex flex-wrap items-center justify-between gap-1 px-4 py-2">
         <h2 className="font-mono text-sm">{id}.ino</h2>
+        <Jump bench />
         <div className="flex items-center">
           <CopyButton text={code} />
           <a download={id + '.ino'} href={'data:text/plain;charset=utf-8,' + encodeURIComponent(code)}
@@ -71,15 +51,7 @@ function Editor({ code, change, line, id }) {
           </a>
         </div>
       </div>
-      <div className="relative min-h-[19rem] flex-1 overflow-hidden bg-sunk focus-within:ring-1 focus-within:ring-inset focus-within:ring-brand-ink">
-        <div aria-hidden className="pointer-events-none absolute left-0 top-0 min-w-full" style={{ transform: 'translate(' + -scroll[0] + 'px,' + -scroll[1] + 'px)' }}>
-          <Code text={code} focus={line} className="!overflow-visible !rounded-none" />
-        </div>
-        <textarea ref={box} aria-label="Arduino sketch" autoCapitalize="off" autoCorrect="off" spellCheck={false} wrap="off" value={code}
-          className="absolute inset-0 h-full w-full resize-none bg-transparent py-2 pr-4 font-mono text-xs leading-5 text-transparent caret-white selection:bg-sky-400/30 focus-visible:outline-none"
-          style={{ paddingLeft: 'max(calc(' + width + 'ch + 33px), calc(' + (width + 3) + 'ch + 12px))' }}
-          onScroll={e => setScroll([e.target.scrollLeft, e.target.scrollTop])} onChange={e => change(e.target.value)} />
-      </div>
+      <Editor label="Arduino sketch" value={code} file={id + '.ino'} line={line} follow onChange={change} className="max-h-[31rem]" />
       <div className="flex justify-between gap-2 px-4 py-2 text-xs text-faint"><span>Editing resets the sketch.</span><span>{line ? 'Line ' + line : 'Ready'}</span></div>
     </div>
   );
@@ -110,10 +82,10 @@ function Buzzer({ hz }) {
   return <Button aria-pressed={enabled} disabled={typeof AudioContext === 'undefined'} onClick={toggle}>{enabled ? 'Mute buzzer' : 'Enable sound'}</Button>;
 }
 
-function Inspector({ config, circuit, select, update, remove, replace, deep, pick, from }) {
+export function Inspector({ config, circuit, select, update, remove, replace, deep, pick, from }) {
   const p = config.parts.find(x => x.id === config.focus);
   if (!p) return <p className="p-4 text-sm text-soft">Add a part below to inspect it.</p>;
-  const r = circuit.readings[p.id];
+  const r = circuit.readings[p.id] || {};
   const set = changes => update(p.id, changes);
   const extra = {
     motor: ['Shaft speed', r.speed * 30 / Math.PI, 'rpm'], servo: ['Angle', r.angle, '°'],
@@ -122,6 +94,10 @@ function Inspector({ config, circuit, select, update, remove, replace, deep, pic
   }[p.type];
   return (
     <div className="space-y-3 p-4">
+      {circuit.readings[p.id] && <Readings values={[
+        ['Voltage', fmt(r.voltage), 'V'], ['Current', fmt(1000 * r.current), 'mA'],
+        ...(extra ? [[extra[0], fmt(extra[1]), extra[2]]] : []),
+      ]} />}
       <div className="flex flex-wrap items-center gap-2">
         <Select aria-label="Inspect part" className="min-w-0 flex-1" value={p.id} onChange={e => select(e.target.value)}>
           {config.parts.map(x => <option key={x.id} value={x.id}>{name(x)} {units[x.type]?.(x)}</option>)}
@@ -131,11 +107,6 @@ function Inspector({ config, circuit, select, update, remove, replace, deep, pic
         {p.type === 'button' && <Button aria-pressed={p.pressed} kind={p.pressed ? 'primary' : 'plain'} onClick={() => set({ pressed: !p.pressed })}>{p.pressed ? 'Release' : 'Press button'}</Button>}
         {p.type === 'motor' && <Button aria-pressed={p.locked} onClick={() => set({ locked: !p.locked })}>{p.locked ? 'Free shaft' : 'Lock shaft'}</Button>}
       </div>
-      <dl className="grid grid-cols-3 gap-2">
-        <Reading label="Voltage" value={fmt(r.voltage)} unit="V" />
-        <Reading label="Current" value={fmt(1000 * r.current)} unit="mA" />
-        {extra && <Reading label={extra[0]} value={fmt(extra[1])} unit={extra[2]} />}
-      </dl>
       {p.type === 'pot' && <Slider label="Knob position" unit="%" value={Math.round(p.position * 100)} min={0} max={100} onChange={v => set({ position: v / 100 })} />}
       {p.type === 'ldr' && <Slider label="Light level" unit="lux" value={p.lux} min={1} max={500} onChange={lux => set({ lux })} />}
       {p.type === 'sonar' && <Slider label="Obstacle distance" unit="cm" value={Math.round(p.distance * 100)} min={2} max={400} onChange={v => set({ distance: v / 100 })} />}
@@ -244,7 +215,7 @@ function Monitor({ runtime, refresh }) {
 
 export default function Bench({ start: wanted }) {
   const level = useLevel(), deep = level === 'experienced';
-  const [config, setConfig] = useState(() => initial(wanted));
+  const [config, setConfig] = useState(() => openProject(wanted));
   const [idle, setIdle] = useState(() => createCircuit(config));
   const [runtime, setRuntime] = useState(null);
   const [running, setRunning] = useState(false);
@@ -265,7 +236,7 @@ export default function Bench({ start: wanted }) {
   const sceneKey = JSON.stringify([config.board, config.parts.map(p => [p.id, p.ohms]), config.wires]);
 
   useEffect(() => {
-    try { localStorage.setItem(key, JSON.stringify(config)); setSaved(true); }
+    try { saveProject(config); setSaved(true); }
     catch { setSaved(false); }
   }, [config]);
   useEffect(() => {
@@ -307,6 +278,7 @@ export default function Bench({ start: wanted }) {
     return () => cancelAnimationFrame(frame);
   }, [running, runtime, speed, project]);
 
+  const next = nextStep(`bench:${project.id}`);
   const complete = project.tasks.every((_, i) => done[i]);
   useEffect(() => { if (complete) finish('bench:' + project.id); }, [complete, project]);
 
@@ -344,19 +316,15 @@ export default function Bench({ start: wanted }) {
       select(k);
     }
   }
-  function changeBoard(value) {
-    const valid = boardPins(boards[value]);
-    reset({ ...config, board: value, wires: config.wires.filter(w => w.every(k => !k.startsWith('board.') || valid.includes(k.slice(6)))) });
-  }
   const issues = [error, ...circuit.faults].filter(Boolean);
   return (
     <div className="min-w-0 space-y-4">
       <div className="panel space-y-3 p-4">
         <div className="flex flex-wrap items-center gap-2">
-          <Select className="min-w-0 flex-[2_1_14rem]" aria-label="Bench project" value={project.id} onChange={e => reset(loadProject(projects.find(p => p.id === e.target.value)))}>
+          <Select className="min-w-0 flex-[2_1_14rem]" aria-label="Bench project" value={project.id} onChange={e => reset(openProject(e.target.value))}>
             {projects.map((p, i) => <option key={p.id} value={p.id}>{String(i + 1).padStart(2, '0')} · {p.title}</option>)}
           </Select>
-          <Select className="min-w-0 flex-[1_1_12rem]" aria-label="Microcontroller board" value={config.board} onChange={e => changeBoard(e.target.value)}>
+          <Select className="min-w-0 flex-[1_1_12rem]" aria-label="Microcontroller board" value={config.board} onChange={e => { const next = changeBoard(config, e.target.value); if (next) reset(next); }}>
             {Object.entries(boards).map(([k, b]) => <option key={k} value={k}>{b.name} · {b.volts} V</option>)}
           </Select>
           <Button kind="quiet" onClick={() => reset(loadProject(project))}>Restore project</Button>
@@ -368,25 +336,28 @@ export default function Bench({ start: wanted }) {
             return <li className="flex items-start gap-2" key={i}><Icon size={15} className={cx('mt-0.5 shrink-0', done[i] ? 'text-good' : 'text-faint')} aria-label={done[i] ? 'Done' : 'To do'} />{task.text}</li>;
           })}
         </ul>
+        <span aria-live="polite" className="sr-only">{complete ? 'All tasks complete.' : ''}</span>
+        {complete && next && <a className="link" href={next.to}>Next: {next.title}</a>}
         {!saved && <p className="text-xs text-warn">Browser storage is unavailable. Save your sketch before leaving.</p>}
       </div>
-      <div className="flex flex-wrap items-center gap-2">
+      <div aria-live="polite" className="empty:hidden">{issues.length > 0 && <ul className="space-y-1.5 rounded-xl border border-warn/30 bg-warn/5 p-3 text-sm">
+        {issues.map(issue => <li key={issue} className="flex gap-2"><AlertTriangle size={15} className="mt-0.5 shrink-0 text-warn" aria-hidden />{issue}</li>)}
+      </ul>}</div>
+      <Controls ready>
         <Button kind="primary" icon={running ? Pause : Play} disabled={!!error} onClick={() => running ? setRunning(false) : start(false)}>{running ? 'Pause' : 'Run'}</Button>
         <Button icon={SkipForward} disabled={running || !!error} onClick={() => start(true)}>Step</Button>
         <Button icon={RotateCcw} onClick={() => reset()}>Reset</Button>
         <Select className="!w-auto !py-2" aria-label="Simulation speed" value={speed} onChange={e => setSpeed(+e.target.value)}>
           {[.1, .5, 1, 2, 5].map(n => <option key={n} value={n}>{n}×</option>)}
         </Select>
-        {config.parts.some(p => p.type === 'buzzer') && <Buzzer hz={running ? Math.max(...Object.values(circuit.readings).map(r => r.hz || 0)) : 0} />}
+        {config.parts.some(p => p.type === 'buzzer') && <Buzzer hz={running && circuit.solved ? Math.max(...Object.values(circuit.readings).map(r => r.hz || 0)) : 0} />}
+        <Jump code bench />
         <span className="ml-auto font-mono text-xs tabular-nums text-soft">{running ? 'Running' : runtime ? 'Paused' : 'Ready'} · {((runtime?.us || 0) / 1e6).toFixed(3)} s</span>
-      </div>
-      {issues.length > 0 && <ul role="alert" className="space-y-1.5 rounded-xl border border-warn/30 bg-warn/5 p-3 text-sm">
-        {issues.map(issue => <li key={issue} className="flex gap-2"><AlertTriangle size={15} className="mt-0.5 shrink-0 text-warn" aria-hidden />{issue}</li>)}
-      </ul>}
+      </Controls>
       <div className="grid min-w-0 grid-cols-1 gap-4 lg:grid-cols-[minmax(0,1.35fr)_minmax(0,1fr)]">
         <section className="panel min-w-0 overflow-hidden">
           <Stage build={stage => buildBench(stage, live)} again={sceneKey} label="Electronics bench with selectable parts and jumper connections" eye={[1.15, 8.6, 6.8]} target={[0, .55, 0]} onPick={pick}
-            className="h-[clamp(16rem,32vw,31rem)] !rounded-none !border-0">
+            className="h-[clamp(16rem,40vh,31rem)] !rounded-none !border-0">
             <div role="group" aria-label="Camera view" className="absolute left-2 top-2 flex rounded-lg border border-line bg-card/90 p-0.5">
               {['All', 'Board', 'Parts'].map(v => <button key={v} aria-pressed={v === view} onClick={() => setView(v)}
                 className={cx('rounded-md px-2.5 py-1.5 text-xs', v === view ? 'bg-zinc-700 text-ink' : 'text-soft hover:text-ink')}>{v}</button>)}
@@ -399,7 +370,7 @@ export default function Bench({ start: wanted }) {
           <Inspector config={config} circuit={circuit} select={select} update={update} deep={deep} remove={remove} pick={pick} from={from}
             replace={id => reset({ ...config, burnt: config.burnt.filter(x => x !== id) })} />
         </section>
-        <Editor key={config.id} id={config.id} code={config.code} line={Number(error.match(/^Line (\d+)/)?.[1]) || runtime?.line} change={code => reset({ ...config, code })} />
+        <Sketch key={config.id} id={config.id} code={config.code} line={Number(error.match(/^Line (\d+)/)?.[1]) || runtime?.line} change={code => reset({ ...config, code })} />
         <Wiring {...{ config, circuit, add, from, to, setFrom, setTo, wire, highlight, connect }}
           cut={i => reset({ ...config, wires: config.wires.filter((_, j) => i !== j) })} />
         <Monitor runtime={runtime} refresh={refresh} />
@@ -416,7 +387,7 @@ export default function Bench({ start: wanted }) {
           <p>{board.name} uses {board.volts} V. {config.board === 'uno' ? 'Keep each pin at or below 20 mA. Use pins 3, 5, 6, 9, 10 or 11 to fade a light.' : 'Keep 5 V away from the pins. Some pins can only read signals. The starter projects use Uno pin numbers.'}</p>
           <p>Dots show which way current flows. The holes help place parts. Add wires for every connection. The readings average fast pulses. Current is measured in milliamps (mA). The clock and motors are simplified, so a real board can behave differently.</p>
         </>}
-        <p>Reset restarts the clock and sketch. A burned LED stays broken until replaced. Changing projects loads the starter circuit. Switching boards drops wires to missing pins. The bench saves only your current setup.</p>
+        <p>Reset restarts the clock and sketch. A burned LED stays broken until replaced. Each project saves separately in this browser. Restore project replaces your changes with the starter circuit.</p>
         <p>The editor supports a subset of Arduino C++. It skips known library headers. Pointers, classes beyond Servo and extra libraries are unavailable. Buzzer audio is optional.</p>
       </details>
       <details className="panel space-y-3 p-4 text-sm leading-relaxed text-soft">

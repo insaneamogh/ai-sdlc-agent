@@ -114,9 +114,21 @@ _RUNS_CHECK = re.compile(
     r"|(?:npx|bunx|pnpm|pnpm\s+exec|yarn)\s+(?:-\S+\s+)*|(?:\S*/)?python[\d.]*\s+(?:-[A-Za-z]\s+)*-m\s+|(?:ba)?sh\s+-c\s+)*(?:\S*/)?" + _CHECK.pattern)
 
 
+_INFO = re.compile(
+    r"(?:^|\s)(?:--(?:version|help|co|collect-?only|list[\w-]*|dry-?run|no-run|just-print|recon|showconfig|show-only|fixtures|setup-plan|trace-config|markers|collect|tasks|describe|print-data-base)"
+    r"|-(?-i:[hV])|--clean-only)(?:[=\s]|$)", re.I)
+_ZERO_TESTS = re.compile(
+    r"\b(?:ran 0 tests?|collected 0 items?|no tests? (?:ran|found|collected|to run|files found)|0 tests? (?:executed|collected)"
+    r"|tests? run: 0\b|tests?:\s*0 total|running 0 tests?|no test files|0 passing\b|0 tests? passed|0 tests? total|tests?\s+0\b|0 examples?\b|0 tests? found)|^# tests 0\b", re.I | re.M)
+
+_RAN_TESTS = re.compile(
+    r"\b(?:(?:running|ran)\s+[1-9]\d* tests?\b|tests? run:\s*[1-9]\d*\b)"
+    r"|^ok[ \t]+\S+[ \t]+(?:[\d.]+s|\(cached\))[ \t]*$", re.I | re.M)
+
+
 def is_check(command: str) -> bool:
     """Would exit code 0 mean the code was really tested or built? '|| true' or a trailing command would hide a failure."""
-    if "||" in command or re.search(r"--(version|help|collect-only)\b", command):
+    if "||" in command:
         return False
     words = shlex.shlex(command, posix=True, punctuation_chars=";&|()<>\n")
     words.whitespace, words.whitespace_split, words.commenters = " \t\r", True, ""
@@ -134,7 +146,25 @@ def is_check(command: str) -> bool:
     except ValueError:
         return False
     last = commands if any(commands) else last
-    return not any(c.startswith(" !") for c in last) and any(_RUNS_CHECK.match(c) for c in last)
+
+    def runs(c):
+        match = _RUNS_CHECK.match(c)
+        if not match or _INFO.search(c):
+            return False
+        tool = match[1].split()[0]
+        args = c[match.end():].split()
+        if tool in {"make", "mvn", "gradle", "gradlew", "tsc", "eslint", "jest", "vitest", "mocha", "rspec"} and "-v" in args:
+            return False
+        dry = {"make": "-n", "go": "-n", "ctest": "-N", "gradle": "-m", "gradlew": "-m"}
+        if dry.get(tool) in args or (tool == "go" and any(a.split("=")[0] == "-list" for a in args)):
+            return False
+        if tool in {"make", "mvn", "gradle", "gradlew"}:
+            goals = {a.lower() for a in args if not a.startswith("-") and "=" not in a}
+            if goals and goals <= {"help", "version", "list", "tasks", "clean", "distclean", "cleanall"}:
+                return False
+        return True
+
+    return not any(c.startswith(" !") for c in last) and any(runs(c) for c in last)
 
 
 def validate(tool: dict, args: Dict[str, Any]) -> Dict[str, Any]:
@@ -546,10 +576,10 @@ class Toolbox:
         after = {c["path"] for c in await self.ws.changes()}
         if after:
             self.lsp.files_changed(sorted(after))
-        check = is_check(command)
+        text = re.sub(r"\x1b\[[0-9;?]*[A-Za-z]", "", out).strip()
+        check = is_check(command) and (not _ZERO_TESTS.search(text) or bool(_RAN_TESTS.search(text)))
         if check:
             self.checks.append({"command": command, "exit": code, "tree": await self.ws.tree()})
-        text = re.sub(r"\x1b\[[0-9;?]*[A-Za-z]", "", out).strip()
         head = f"timed out after {limit}s" if timed_out else f"exit code {code}"
         created = sorted(after - before)
         extra = f"\n[the command also changed: {', '.join(created[:10])}]" if created else ""

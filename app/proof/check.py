@@ -1,6 +1,8 @@
 """Checks a change without a model: what behaves differently now, who still calls it the old way, and what cannot be told."""
 
+import ast
 import re
+import symtable
 import time
 from typing import Callable, Dict, Iterable, List, NamedTuple, Optional, Tuple
 
@@ -91,8 +93,12 @@ def check(before: Dict[str, str], after: Dict[str, str], everything: Optional[Ca
     """`before` and `after`: the changed files. `everything` gives (path, text) of the whole project, to look for callers."""
     began, rows, calls = time.monotonic(), [], []
     work, signatures, cut, beside, homes = [], [], 0, [], {}
-    for path in sorted(after):
-        if skip(path) or before.get(path) == after[path]:
+    for path in sorted(before.keys() | after.keys()):
+        if skip(path) or before.get(path) == after.get(path):
+            continue
+        if path not in after:
+            if old := _lower(path, before[path]):
+                signatures += [(path, f, None) for f in old.functions.values()]
             continue
         new = _lower(path, after[path])
         if not new:
@@ -105,7 +111,7 @@ def check(before: Dict[str, str], after: Dict[str, str], everything: Optional[Ca
             continue
         for a, b in behaviour.changed(old, new):
             work.append((path, old, new, a, b))
-            if a and _takes(a) != _takes(b):
+            if a and (a.language == "python" or _takes(a) != _takes(b)):
                 signatures.append((path, a, b))
         signatures += [(path, f, None) for key, f in old.functions.items() if key not in new.functions and not any(g.name == f.name for g in new.functions.values()) and not _still_there(f.name, after[path])]
     work.sort(key=lambda w: w[3] is None)  # changed ones first: they have something to be compared with
@@ -125,7 +131,7 @@ def check(before: Dict[str, str], after: Dict[str, str], everything: Optional[Ca
         homes[id(rows[-1])] = (new, b)
     _cared_for(rows, homes, everything)
     if signatures and everything:
-        calls = [c._asdict() for c in _callers(signatures, everything)]
+        calls = [c._asdict() for c in _callers(signatures, everything, before, after)]
     order = {"endless": 0, "crash": 1, "answer": 2, "effect": 2, "asks": 3, "page": 4, "unclear": 5, "same": 6, "new": 7}
     rows.sort(key=lambda r: (not r["blocks"], order.get(r["kind"], 4), r["level"] != "proven", len(r["assumed"]) > 2, r["file"], r["line"]))
     changed = [r for r in rows if r["status"] == "changed"]
@@ -194,21 +200,220 @@ def _may_be_left_out(kind: str, language: str) -> bool:
 _LOOSE = {"javascript", "typescript", "tsx", "lua", "php", "ruby", "c", "bash"}
 
 
-def _callers(signatures: list, everything: Callable) -> List[Caller]:
+def _python_params(source):
+    try:
+        tree = ast.parse(source)
+    except (SyntaxError, ValueError, RecursionError):
+        return {}
+    params = {}
+    for node in tree.body:
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and not node.decorator_list:
+            params[node.name] = node.args
+        elif isinstance(node, ast.ClassDef) and _plain_class(node):
+            for method in node.body:
+                if _receiver(method):
+                    args = method.args
+                    (args.posonlyargs or args.args).pop(0)  # Python supplies the receiver
+                    params[f"{node.name}.{method.name}"] = args
+    return params
+
+
+def _plain_class(node):
+    return not node.decorator_list and not node.keywords and all(isinstance(b, ast.Name) and b.id == "object" for b in node.bases)
+
+
+def _receiver(node):
+    if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+        return None
+    args = node.args.posonlyargs + node.args.args
+    if not args or len(args) <= len(node.args.defaults):
+        return None
+    if args[0].arg == "self" and not node.decorator_list:
+        return "self"
+    if args[0].arg == "cls" and len(node.decorator_list) == 1:
+        decorator = node.decorator_list[0]
+        if isinstance(decorator, ast.Name) and decorator.id == "classmethod":
+            return "cls"
+
+
+def _mismatch(params, call):
+    """Bind a concrete call without running any default values or annotations."""
+    positional = params.posonlyargs + params.args
+    count = len(call.args)
+    required = len(positional) - len(params.defaults)
+    if count > len(positional) and not params.vararg:
+        return f"takes at most {len(positional)} positional arguments"
+    bound = {p.arg for p in positional[:count]}
+    keywords = {p.arg for p in params.args + params.kwonlyargs}
+    for keyword in call.keywords:
+        if keyword.arg not in keywords:
+            if params.kwarg:
+                continue
+            return f"does not accept the keyword '{keyword.arg}'"
+        if keyword.arg in bound:
+            return f"gets '{keyword.arg}' twice"
+        bound.add(keyword.arg)
+    needed = positional[:required] + [p for p, d in zip(params.kwonlyargs, params.kw_defaults) if d is None]
+    for p in needed:
+        if p.arg not in bound:
+            if not call.keywords and not params.kwonlyargs and required == len(positional) and not params.vararg:
+                return f"takes {required}"
+            return f"needs '{p.arg}'"
+    return ""
+
+
+def _imports(tree, scope, path, resolve):
+    imports = {}
+    for node in tree.body:
+        if not isinstance(node, (ast.Import, ast.ImportFrom)):
+            continue
+        for alias in node.names:
+            local = alias.asname or alias.name
+            root = local.split(".")[0]
+            if root not in scope.get_identifiers():
+                continue
+            symbol = scope.lookup(root)
+            if local in imports or symbol.is_assigned() or symbol.is_parameter():
+                imports[local] = (None, None, node.lineno)
+            elif isinstance(node, ast.Import):
+                imports[local] = (resolve(alias.name), None, node.lineno)
+            else:
+                module = node.module or ""
+                if node.level:
+                    parts = path.split("/")[:-node.level]
+                    module = ".".join(parts + [module])
+                imports[local] = (resolve(module, bool(node.level)), alias.name, node.lineno)
+    return imports
+
+
+def _bound_calls(tree, scope, path, resolve, globals_=None, owner=None):
+    imports = _imports(tree, scope, path, resolve)
+    if globals_ is None:
+        globals_ = imports
+    children = {(s.get_name(), s.get_lineno()): s for s in scope.get_children()}
+    todo = list(tree.body)
+    while todo:
+        node = todo.pop()
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            child = children.get((node.name, node.lineno))
+            if child:
+                cls = tree.name if isinstance(tree, ast.ClassDef) and _plain_class(tree) else None
+                yield from _bound_calls(node, child, path, resolve, globals_, cls)
+        elif not isinstance(node, (ast.Lambda, ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)):
+            todo.extend(ast.iter_child_nodes(node))
+        if not isinstance(node, ast.Call):
+            continue
+        attr = isinstance(node.func, ast.Attribute)
+        target = node.func.value if attr else node.func
+        parts = []
+        while isinstance(target, ast.Attribute):
+            parts.append(target.attr)
+            target = target.value
+        if not isinstance(target, ast.Name) or target.id not in scope.get_identifiers():
+            continue
+        local = ".".join([target.id, *reversed(parts)])
+        symbol = scope.lookup(target.id)
+        if attr and owner and local == _receiver(tree) and not symbol.is_assigned() and not symbol.is_imported():
+            yield node, path, node.func.attr, owner
+        elif symbol.is_global() or symbol.is_imported():
+            bindings = globals_ if symbol.is_global() else imports
+            if local not in bindings:
+                if symbol.is_global() and not attr:
+                    yield node, path, local, None
+                continue
+            module, name, line = bindings[local]
+            if bindings is imports and node.lineno < line:
+                continue
+            if module and attr == (name is None):
+                yield node, module, node.func.attr if attr else name, None
+
+
+def _python_calls(path, source, names, defined, params, resolve, exports):
+    try:
+        tree = ast.parse(source)
+        scope = symtable.symtable(source, path, "exec")
+    except (SyntaxError, ValueError, RecursionError):
+        return
+    lines = source.splitlines()
+    for call, module, name, owner in _bound_calls(tree, scope, path, resolve):
+        if not owner:
+            module, name = exports.get((module, name), (module, name))
+        if name not in names or defined.get(name, 0) > 1:
+            continue
+        home, old, new = names[name]
+        if old.language != "python" or module != home or (old.owner or None) != owner:
+            continue
+        if owner and call.func.value.id == "cls" and old.receiver != "cls":
+            continue
+        name = old.title
+        if any(isinstance(a, ast.Starred) for a in call.args) or any(k.arg is None for k in call.keywords):
+            continue
+        given = len(call.args) + len(call.keywords)
+        previous, current = params[home]
+        if name not in previous or _mismatch(previous[name], call):
+            continue
+        if new is None:
+            takes = "no longer exists"
+        elif name not in current or not (takes := _mismatch(current[name], call)):
+            continue
+        yield Caller(path, call.lineno, old.title, given, takes, lines[call.lineno - 1].strip()[:200])
+
+
+def _callers(signatures: list, everything: Callable, before, after) -> List[Caller]:
     """Calls that do not fit what the function takes now."""
-    names = {a.name: (path, a, b) for path, a, b in signatures if len(a.name) > 2 and a.language not in _LOOSE}
+    names = {a.name: (path, a, b) for path, a, b in signatures if (len(a.name) > 2 or a.language == "python") and a.language not in _LOOSE}
+    if not names:
+        return []
+    homes = {path for path, old, _ in names.values() if old.language == "python"}
+    params = {p: (_python_params(before[p]), _python_params(after.get(p, ""))) for p in homes}
+    for name, (path, old, new) in list(names.items()):
+        if old.language == "python" and new:
+            previous, current = params[path]
+            if old.title not in previous or old.title not in current or ast.dump(previous[old.title]) == ast.dump(current[old.title]):
+                del names[name]
     if not names:
         return []
     found, defined = [], {}
     word = re.compile(r"\b(" + "|".join(map(re.escape, names)) + r")\b")
-    pages = [(p, t) for p, t in everything() if word.search(t)]
+    pages, paths = [], set(homes)
+    for p, t in everything():
+        if p.endswith(".py"):
+            paths.add(p)
+        if word.search(t):
+            pages.append((p, t))
+    exact, suffix = {}, {}
+    for p in paths:
+        module = p[:-3].removesuffix("/__init__").replace("/", ".")
+        exact[module] = p if module not in exact else None
+        while module:
+            suffix[module] = p if module not in suffix else None
+            module = module.partition(".")[2]
+
+    def resolve(module, relative=False):
+        return (exact if relative else suffix).get(module)
+
+    exports = {}
+    for p, t in pages:
+        if p.endswith("/__init__.py"):
+            try:
+                imports = _imports(ast.parse(t), symtable.symtable(t, p, "exec"), p, resolve)
+            except (SyntaxError, ValueError, RecursionError):
+                continue
+            exports.update({(p, local): (module, name) for local, (module, name, _) in imports.items()})
+
     modules = {p: m for p, t in pages if (m := _lower(p, t))}
     for m in modules.values():
         for f in m.functions.values():
             if f.name in names:
                 defined[f.name] = defined.get(f.name, 0) + 1
-    for path, m in modules.items():
-        text = next(t for p, t in pages if p == path).split("\n")
+    for path, source in pages:
+        m = modules.get(path)
+        if not m:
+            continue
+        if m.language == "python":
+            found.extend(_python_calls(path, source, names, defined, params, resolve, exports))
+            continue
+        text = source.split("\n")
         for f in m.functions.values():
             for x in walk(f.body):
                 if x[0] != "call":
@@ -221,7 +426,7 @@ def _callers(signatures: list, everything: Callable) -> List[Caller]:
                     continue
                 if new is None and (defined.get(name, 0) or x[2][0] == "attr"):
                     continue
-                if x[2][0] == "var" and path != home and not re.search(rf"(import|use|include|require)[^\n]*\b{re.escape(name)}\b|import \*", "\n".join(text)) and m.language in ("python", "rust"):
+                if x[2][0] == "var" and path != home and not re.search(rf"(import|use|include|require)[^\n]*\b{re.escape(name)}\b|import \*", "\n".join(text)) and m.language == "rust":
                     continue
                 if x[2][0] == "attr" and not old.owner and m.language not in ("go",) and not re.search(rf"import[^\n]*\b{re.escape(home.rsplit('/', 1)[-1].split('.')[0])}\b", "\n".join(text)):
                     continue
@@ -229,8 +434,8 @@ def _callers(signatures: list, everything: Callable) -> List[Caller]:
                     continue
                 given = len(x[3]) + len(x[4])
                 need, most, many = _takes(new) if new else (0, 0, False)
-                before = _takes(old)
-                fitted = before[0] <= given and (before[2] or given <= before[1])
+                was = _takes(old)
+                fitted = was[0] <= given and (was[2] or given <= was[1])
                 if fitted and (new is None or given < need or given > most and not many):
                     takes = "no longer exists" if new is None else f"takes {need}" + (f" to {most}" if most != need else "") if not many else f"takes at least {need}"
                     found.append(Caller(path, x[1], old.title, given, takes, text[x[1] - 1].strip()[:200] if x[1] <= len(text) else ""))

@@ -7,6 +7,7 @@ from typing import Dict, Iterator, List, Set, Tuple
 from app.hardware import boards as sheets
 from app.hardware.code import Call, Code, Value, match_end, unwrap
 from app.hardware.firmware import IN, OUT, SERVO, Interrupt, Program, Use
+from app.hardware.machine import Machine
 from app.hardware.rules import Found
 
 UNO = "The board is not written down. On an Uno, Nano or Mega "
@@ -205,16 +206,27 @@ def adc_with_wifi(program: Program) -> Iterator[Found]:
     pins = sheets.ADC2.get(program.chip, ())
     if not pins:
         return
-    radio = next(((c, m) for c in program.codes for m in re.finditer(_WIFI, c.bare) if not c.where(c.line(m.start()))), None)
-    if not radio or program.has(r"\bWiFi\s*\.\s*(mode\s*\(\s*WIFI_OFF|disconnect\s*\(\s*true)|\besp_wifi_stop\s*\("):
+    off = r"\bWiFi\s*\.\s*(?:mode\s*\(\s*WIFI_OFF|disconnect\s*\(\s*true)|\besp_wifi_stop\s*\("
+    events = [(c, m, c.inside(m.start())) for c in program.codes for m in re.finditer(_WIFI + "|" + off, c.bare) if not c.where(c.line(m.start()))]
+    starts = [(c, m) for c, m, _ in events if not re.match(off, m[0])]
+    if not starts:
         return
-    level, severity = _sure(program)
     own, said = {c.path for c in program.own}, set()
     for use in program.uses:
         if use.role == "analog read" and use.pin in pins and use.file in own and not use.where and use.pin not in said and use.call and use.call.name != "touchRead":
+            code = next(c for c in program.own if c.path == use.file)
+            part = code.inside(use.call.at)
+            prior = [(c, m) for c, m, p in events if p == part and c == code and m.start() < use.call.at]
+            if not prior and part and part.name == "loop":
+                prior = [(c, m) for c, m, p in events if p and p.name == "setup"]
+            if prior and re.match(off, prior[-1][1][0]):
+                continue
+            if not prior and part and part.name == "setup":
+                continue
+            radio = prior[-1] if prior else starts[0]
             said.add(use.pin)
             name = f"`{use.names[0]}` is pin {use.pin}" if use.names else f"This is pin {use.pin}"
-            yield Found("adc2-wifi", use.file, use.line, f"{name}, on the second converter. WiFi is started in {radio[0].path.rsplit('/', 1)[-1]}:{radio[0].line(radio[1].start())}.{'' if program.stated else GUESS}", f"{use.pin}", level, severity)
+            yield Found("adc2-wifi", use.file, use.line, f"{name}, on the second converter. Check whether WiFi is on here. See {radio[0].path.rsplit('/', 1)[-1]}:{radio[0].line(radio[1].start())}.{'' if program.stated else GUESS}", f"{use.pin}", "likely", "medium")
 
 
 # ---- interrupts --------------------------------------------------------------------------------------------------------------
@@ -233,8 +245,37 @@ def _handlers(program: Program) -> List[Interrupt]:
     return out
 
 
-_GUARD = re.compile(r"\b(noInterrupts|cli|ATOMIC_BLOCK|detachInterrupt|InterruptLock|portENTER_CRITICAL\w*|taskENTER_CRITICAL\w*|xt_rsil|__disable_irq|portDISABLE_INTERRUPTS)\b")
-_WIDE = re.compile(r"\b(int|unsigned|long|short|word|float|double|size_t|u?int(16|32|64)_t)\b")
+def _reachable(program: Program, handler: Interrupt):
+    pending = [(handler.code, handler.part)]
+    seen = set()
+    while pending:
+        code, part = pending.pop()
+        if part in seen:
+            continue
+        seen.add(part)
+        yield code, part
+        for call in code.calls:
+            if not call.owner and part.at <= call.at < part.until and not code.where(call.line):
+                targets = program.functions.get(call.name, ())
+                if len(targets) == 1:
+                    pending.append(targets[0])
+
+
+def _protected(text: str, at: int) -> bool:
+    for block in re.finditer(r"\bATOMIC_BLOCK\s*\([^()]*\)\s*\{", text[:at]):
+        if match_end(text, block.end() - 1) > at:
+            return True
+    pairs = (
+        (r"(?:noInterrupts|cli)\s*\(\s*\)", r"(?:interrupts|sei)\s*\("),
+        (r"__disable_irq\s*\(\s*\)", r"__enable_irq\s*\("),
+        (r"portENTER_CRITICAL\s*\(\s*(?P<lock>[^();]*?)\s*\)", r"portEXIT_CRITICAL\s*\(\s*(?P=lock)\s*\)"),
+        (r"(?:\w+\s+)*(?P<saved>\w+)\s*=\s*SREG\s*;\s*cli\s*\(\s*\)", r"SREG\s*=\s*(?P=saved)\b"),
+    )
+    for start, end in pairs:
+        for pair in re.finditer(rf"(?:^|[;{{}}])\s*{start}\s*;(?P<body>.*?)\b{end}", text, re.S):
+            if pair.start("body") <= at < pair.end("body") and not re.search(r"\b(?:SREG\s*=|(?:interrupts|sei)\s*\()", text[pair.start("body") : at]):
+                return True
+    return False
 
 
 def shared_variables(program: Program) -> Iterator[Found]:
@@ -242,48 +283,47 @@ def shared_variables(program: Program) -> Iterator[Found]:
     handlers = _handlers(program)
     if not handlers or any(c.python for c in program.own):
         return
-    inside = {(i.part.file, i.part.at) for i in handlers}
+    paths = [(i, c, p) for i in handlers for c, p in _reachable(program, i)]
+    inside = {(p.file, p.at) for _, _, p in paths}
     own = {c.path for c in program.own}
-    # What a handler calls runs in the interrupt as well.
-    for i in handlers:
-        body = i.code.bare[i.part.at : i.part.until]
-        for name in set(re.findall(r"\b(\w+)\s*\(", body)):
-            inside |= {(c.path, p.at) for c, p in program.functions.get(name, ())}
-    for i in handlers:
-        body = i.code.bare[i.part.at : i.part.until]
+    callers = defaultdict(list)
+    for code in program.own:
+        for call in code.calls:
+            if not call.owner and call.name in program.functions and (part := code.inside(call.at)):
+                callers[call.name].append(part.name == "ATOMIC_BLOCK" or _protected(code.bare[part.at : part.until], call.at - part.at))
+    guarded = {name for name, sites in callers.items() if name not in ("loop", "setup") and len(program.functions[name]) == 1 and all(sites)}
+    for i, writer, function in paths:
+        body = writer.bare[function.at : function.until]
         words = set(re.findall(r"\w+", body))
         for g in {c.name: c for n in words & set(program.scope.known) for c in program.scope.known[n] if c.kind in ("variable", "array")}.values():
             kinds = {c.type for c in program.scope.known[g.name] if c.kind != "define"}
-            if g.file not in own or len(kinds) != 1 or not _written(g.name, body) or program.scope.local(g.name, i.part, i.code) or g.where:
+            if g.file not in own or len(kinds) != 1 or not _written(g.name, body) or program.scope.local(g.name, function, writer) or g.where:
                 continue
             simple = re.fullmatch(r"(?:(?:static|volatile|unsigned|signed|IRAM_ATTR|DRAM_ATTR|RTC_DATA_ATTR)\s+)*(?:int|unsigned|long|short|char|bool|boolean|byte|word|float|double|size_t|(?:long\s+)+(?:int)?|u?int\d+_t)(?:\s+(?:int|long))*", g.type)
             readers = []
             for code in program.codes:
                 for part in code.parts if g.name in code.words else ():
                     text = code.bare[part.at : part.until]
-                    if (part.file, part.at) not in inside and code.path in own and not program.scope.local(g.name, part, code):
-                        m = next((m for m in re.finditer(rf"(?<![\w.>]){g.name}\b(?!\s*=(?!=))", text)), None)
-                        if m:
-                            readers.append((code, part, code.line(part.at + m.start()), text))
+                    if part.name != "ATOMIC_BLOCK" and (part.file, part.at) not in inside and code.path in own and not program.scope.local(g.name, part, code):
+                        for m in re.finditer(rf"(?<![\w.>]){g.name}\b(?!\s*=(?!=))", text):
+                            if "volatile" not in g.type or not (_protected(text, m.start()) or part.name in guarded):
+                                readers.append((code, part, code.line(part.at + m.start())))
+                                break
             if not simple or not readers:
                 continue
-            code, part, line, text = readers[0]
+            code, part, line = readers[0]
+            level = "likely" if function != i.part or part.name != "loop" or code.where(line) else "proven"
             if "volatile" not in g.type:
-                yield Found("isr-not-volatile", g.file, g.line, f"`{g.name}` is changed in the interrupt handler `{i.handler}` ({i.part.file.rsplit('/', 1)[-1]}:{i.part.start}) and read in `{part.name}` (line {line}).", g.name, also=(f"{code.path}:{line}",))
-            elif _WIDE.search(g.type) and not re.search(r"\bu?int8_t\b", g.type) and (program.small or program.maybe_small) and g.kind == "variable":
-                guarded = {p.name for c in program.codes for p in c.parts if _GUARD.search(c.bare[p.at : p.until])}
-                for code, part, line, text in readers:
-                    callers = {p.name for c in program.codes for p in c.parts if re.search(rf"\b{re.escape(part.name)}\s*\(", c.bare[p.at : p.until])}
-                    if part.name not in guarded and not callers & guarded:
-                        kind = re.sub(r"\b(volatile|static)\s+", "", g.type)
-                        said = f"`{g.name}` is a `{kind}`, changed in `{i.handler}` and read here with interrupts on."
-                        yield Found("isr-torn-read", code.path, line, said if program.small else f"{said} The board is not written down; this counts for an Uno, Nano or Mega.", g.name, "proven" if program.stated else "likely", "" if program.small else "low")
-                        break
+                yield Found("isr-not-volatile", g.file, g.line, f"`{g.name}` is changed in the interrupt handler `{i.handler}` ({i.part.file.rsplit('/', 1)[-1]}:{i.part.start}) and read in `{part.name}` (line {line}).", g.name, level, also=(f"{code.path}:{line}",))
+            elif not re.search(r"\b(char|byte|bool|boolean|u?int8_t)\b", g.type) and (program.small or program.maybe_small) and g.kind == "variable":
+                kind = re.sub(r"\b(volatile|static)\s+", "", g.type)
+                said = f"`{g.name}` is a `{kind}`. The handler `{i.handler}` can change it. Check that interrupts are off for this read."
+                yield Found("isr-torn-read", code.path, line, said if program.small else f"{said} This applies to an Uno, Nano or Mega.", g.name, "likely", "" if program.small else "low")
 
 
 _SLOW = [
     (r"(?<![\w.>])delay\s*\(", "`delay()` waits", "high"), (r"\bSerial\d?\s*\.\s*(print\w*|write|flush)\s*\(", "`Serial` is written to", "medium"), (r"(?<![\w.>])(malloc|calloc|realloc|free)\s*\(|\bnew\s+\w", "memory is asked for", "medium"),
-    (r"\bString\s*\(|\bString\s+\w+\s*[=;]", "a `String` is built, which asks for memory", "medium"), (r"\bWire\d?\s*\.\s*(endTransmission|requestFrom)\s*\(", "the I2C bus is used", "high"), (r"(?<![\w.>])pulseIn\s*\(", "`pulseIn` waits", "high"),
+    (r"\bString\s*\(|\bString\s+\w+\s*[=;]", "a `String` is built, which asks for memory", "medium"), (r"\bWire\d?\s*\.\s*(endTransmission|requestFrom)\s*\(", "the I2C bus is used", "high"), (r"(?<![\w.>])pulseIn(?:Long)?\s*\(", "The pulse measurement waits", "high"),
 ]  # fmt: skip
 
 
@@ -298,17 +338,13 @@ def slow_handlers(program: Program) -> Iterator[Found]:
                 line = i.code.line(i.part.at + m.start())
                 yield Found("isr-slow", i.part.file, line, f"The handler `{i.part.name}` sleeps.", i.part.name, "proven", "medium")
             continue
-        places = [(i.code, i.part, "")]
-        for name in dict.fromkeys(re.findall(r"(?<![\w.>:])(\w+)\s*\(", i.code.bare[i.part.at : i.part.until])):
-            found = program.functions.get(name, ())
-            if len(found) == 1 and found[0][1].at != i.part.at:
-                places.append((*found[0], name))
-        for code, part, through in places:
+        for code, part in _reachable(program, i):
+            through = part.name if part != i.part else ""
             for pattern, what, severity in _SLOW:
                 m = next((m for m in re.finditer(pattern, code.bare[part.at : part.until]) if not code.where(code.line(part.at + m.start()))), None)
                 if m and not (severity != "high" and re.search(r"\bvoid\s+\w*(panic|fault|crash)", code.bare[code.offset(part.start) : part.at])):
                     line = code.line(part.at + m.start())
-                    yield Found("isr-slow", part.file, line, f"{what[0].upper()}{what[1:]} in the interrupt handler `{i.handler}`{f', through `{through}`' if through else ''}.", f"{i.handler} {what}", "proven", severity)
+                    yield Found("isr-slow", part.file, line, f"{what[0].upper()}{what[1:]} in the interrupt handler `{i.handler}`{f', through `{through}`' if through else ''}.", f"{i.handler} {what}", "likely" if through else "proven", severity)
 
 
 # ---- time ------------------------------------------------------------------------------------------------------------------------
@@ -349,14 +385,12 @@ def clock(program: Program) -> Iterator[Found]:
 
 
 def waits(program: Program) -> Iterator[Found]:
-    if program.has(r"\b(wdt_enable|esp_task_wdt_\w+|Watchdog|IWatchdog|wdt_reset|ESP\.wdt\w+|watchdog_enable|WDT)\b"):
-        return  # a watchdog ends the waiting
     until = re.compile(r"!\s*[\w.\[\]]+(?:\.|->)(?:available|connected|isConnected)\s*\(\s*\)|(?:\.|->)available\s*\(\s*\)\s*(?:==\s*0|<\s*\w+|<=\s*0)|\bWiFi\s*\.\s*status\s*\(\s*\)\s*!=\s*WL_CONNECTED|\bWiFi\s*\.\s*waitForConnectResult|!\s*digitalRead\s*\([^()]*\)|\bdigitalRead\s*\([^()]*\)\s*[!=]=\s*\w+|!\s*[\w.]+\.begin\s*\(")
     for code in program.own:
         if code.python:
             for m in re.finditer(r"(?m)^([ \t]*)while\s+not\s+([\w.]+\.(?:isconnected|is_connected|connected))\(\)\s*:[ \t]*([^\n]*)((?:\n\1[ \t]+[^\n]*)*)", code.bare):
-                if not re.search(r"\b(break|return|raise|timeout|ticks_\w+|reset|\w+\s*[+-]=|WDT|feed)\b", m[3] + m[4]):
-                    yield Found("endless-wait", code.path, code.line(m.start() + len(m[1])), f"It waits for `{m[2]}()`.", m[2])
+                if not re.search(r"\b(break|return|raise|timeout|ticks_\w+|reset|\w+\s*[+-]=)\b", m[3] + m[4]):
+                    yield Found("endless-wait", code.path, code.line(m.start() + len(m[1])), f"It waits for `{m[2]}()`.", m[2], "likely")
             continue
         for m in re.finditer(r"\bwhile\s*\(", code.bare):
             end = match_end(code.bare, m.end() - 1)
@@ -369,9 +403,9 @@ def waits(program: Program) -> Iterator[Found]:
             body = code.bare[start : stop + 1]
             left = re.sub(r"\b(?:delay|delayMicroseconds|vTaskDelay|yield|digitalWrite|Serial\w*\s*\.\s*print\w*|\w+\s*\.\s*print\w*|F|pdMS_TO_TICKS)\s*(?=\()|\s|[(){};]|\"[^\"]*\"|'[^']*'|\w+|[!,./%*+-]", "", body)
             busy = re.search(r"\b(break|return|goto|restart|reset|millis|micros|timeout|if|for)\b|\+\+|--|[-+]=|(?<![=!<>])=(?!=)", body)
-            others = set(re.findall(r"\b(\w+)\s*\(", body)) - {"delay", "delayMicroseconds", "vTaskDelay", "yield", "digitalWrite", "print", "println", "printf", "F", "pdMS_TO_TICKS"}
+            others = set(re.findall(r"\b(\w+)\s*\(", body)) - {"delay", "delayMicroseconds", "vTaskDelay", "yield", "digitalWrite", "print", "println", "printf", "F", "pdMS_TO_TICKS", "wdt_reset", "esp_task_wdt_reset", "wdtFeed", "feed"}
             if not busy and not others and not left:
-                yield Found("endless-wait", code.path, code.line(m.start()), f"It waits as long as `{' '.join(code.text[m.end() : end].split())[:80]}`.", " ".join(condition.split())[:80])
+                yield Found("endless-wait", code.path, code.line(m.start()), f"It waits as long as `{' '.join(code.text[m.end() : end].split())[:80]}`.", " ".join(condition.split())[:80], "likely")
 
 
 def echoes(program: Program) -> Iterator[Found]:
@@ -467,19 +501,139 @@ _MOTOR = {"motor", "mot", "esc", "drive", "wheel", "propeller", "thruster"}
 _HEARS = r"\b(?:Serial\w*|SerialBT|BTSerial|bluetooth|bt|client|udp|Udp|radio)\s*\.\s*(?:read\w*|parse\w*|available)\s*\(|\bonReceive\s*\(|\besp_now_register_recv_cb\s*\(|\bonWsEvent\b|\bserver\s*\.\s*(?:on|handleClient)\s*\("
 
 
+def _off(call: Call) -> bool:
+    return bool(call.args and unwrap(call.args[-1]) in ("0", "LOW", "false", "RELEASE"))
+
+
+def _statement(code: Code, call: Call):
+    at = len(code.source.text[:call.at].encode())
+    node = code.source.root.descendant_for_byte_range(at, at)
+    while node and node.type != "expression_statement":
+        node = node.parent
+    return node
+
+
+def _timeout_pins(program: Program, motor_pins=None) -> Set[Value]:
+    """Follow unconditional calls from loop, keeping the writes for each timeout together."""
+    off = {}
+    for u in program.uses:
+        if not u.call or u.role not in _DRIVES or not _off(u.call):
+            continue
+        if motor_pins is None:
+            if u.pin is None:
+                continue
+        elif u.pin not in motor_pins and not any(_words(n) & _MOTOR for n in u.names):
+            continue
+        off[u.file, u.call.at] = u.pin
+    clock = r"\b(?:millis|micros|esp_timer_get_time|xTaskGetTickCount)\s*\(\s*\)"
+    pending = [("loop", None)]
+    seen, stops = set(), defaultdict(set)
+    while pending:
+        name, timeout = pending.pop()
+        functions = program.functions.get(name, ())
+        if (name, timeout) in seen or len(functions) != 1:
+            continue
+        seen.add((name, timeout))
+        code, part = functions[0]
+        for call in code.calls:
+            if not part.at < call.at < part.until or (call.owner and motor_pins is None):
+                continue
+            if (code.path, call.at) not in off and call.name not in program.functions:
+                continue
+            before = code.bare[part.at : call.at]
+            if re.search(r"\b(?:return|goto)\b", before):
+                continue
+            node = _statement(code, call)
+            if not node or not node.named_children or node.named_children[0].type != "call_expression":
+                continue
+            block = node.parent
+            if block.type == "compound_statement":
+                block = block.parent
+            key = timeout
+            if block.type == "if_statement" and block.parent.parent.type == "function_definition" and not timeout:
+                condition = code.source.of(block.child_by_field_name("condition"))
+                times = re.findall(rf"\b(\w+)\s*=\s*{clock}\s*;", before)
+                sources = "|".join([clock, *(rf"\b{x}\b" for x in times)])
+                if not re.search(rf"(?:{sources})\s*\)?\s*-\s*\w+\s*\)?\s*>", condition) or re.search(_HEARS, condition):
+                    continue
+                key = (code.path, block.start_byte)
+            elif block.type != "function_definition":
+                continue
+            if key and (code.path, call.at) in off:
+                stops[key].add(off[code.path, call.at])
+            elif call.name in program.functions:
+                pending.append((call.name, key))
+    pins = set().union(*stops.values())
+    if pins and motor_pins is None:
+        for motor in Machine(program).motors:
+            if motor.how not in ("bridge", "direction"):
+                continue
+            pair = {motor.pins.get("a"), motor.pins.get("b")}
+            if motor.throttle in pins or any(pair <= group for group in stops.values()):
+                pins.update(motor.pins.values())
+    return pins
+
+
+def _stops(program: Program, drive: Use) -> bool:
+    if drive.pin is None or drive.role == "mode":
+        return False
+    code = next(c for c in program.own if c.path == drive.file)
+    part = code.inside(drive.call.at)
+    start = _statement(code, drive.call)
+    if not part or not start:
+        return False
+    blocks = set()
+    while start:
+        if start.type == "compound_statement":
+            blocks.add(start)
+        start = start.parent
+    stops = {(u.file, u.call.at) for u in program.uses if u.call and u.pin == drive.pin and u.role == drive.role and _off(u.call)}
+    for call in code.calls:
+        if not drive.call.at < call.at < part.until:
+            continue
+        if (code.path, call.at) not in stops:
+            helpers = program.functions.get(call.name, ())
+            if call.owner or len(helpers) != 1:
+                continue
+            helper, body = helpers[0]
+            if not any(body.at <= x.at < body.until and (helper.path, x.at) in stops and (stmt := _statement(helper, x)) and stmt.parent.parent.type == "function_definition" for x in helper.calls):
+                continue
+        end = _statement(code, call)
+        if not end or re.search(r"\b(return|break|continue|goto)\b", code.bare[drive.call.end : call.at]):
+            continue
+        if end.parent in blocks:
+            return True
+    return False
+
+
 def moving(program: Program) -> Iterator[Found]:
     if program.kind != "arduino" or not program.whole:
         return
-    drives = next((u for u in program.uses if u.role in ("pwm", "write") and u.call and any(_words(n) & _MOTOR for n in u.names) and u.file in {c.path for c in program.own}), None)
-    if not drives and any(u.role == "pwm" for u in program.uses):  # the pin goes through a function such as `setMotor(pin, speed)`
-        drives = next((u for u in program.uses if u.role == "mode" and u.detail == OUT and any(_words(n) & _MOTOR for n in u.names) and u.file in {c.path for c in program.own}), None)
+    own = {c.path for c in program.own}
+    pins = {u.pin for u in program.uses if u.pin is not None and u.file in own and any(_words(n) & _MOTOR for n in u.names)}
+    drives = [u for u in program.uses if u.role in _DRIVES and u.call and u.pin in pins and u.file in own and not _off(u.call)]
+    if not drives and any(u.role == "pwm" and u.pin is None and u.call and not _off(u.call) for u in program.uses):
+        drives = [u for u in program.uses if u.role == "mode" and u.detail == OUT and u.pin in pins and u.file in own]
     if not drives:
-        kinds = {n: k for n, k in program.made.items() if k in ("AF_DCMotor", "AccelStepper", "Adafruit_DCMotor", "L298N", "DRV8833", "ESP32MotorControl")}
-        drives = next((Use(None, (), "pwm", "", c.path, x.line, (), x) for c in program.own for x in c.calls if x.owner in kinds and x.name in ("run", "setSpeed", "forward", "runSpeed")), None)
+        kinds = {n for n, k in program.made.items() if k in ("AF_DCMotor", "AccelStepper", "Adafruit_DCMotor", "L298N", "DRV8833", "ESP32MotorControl")}
+        drives = [Use(None, (), "pwm", "", c.path, x.line, (), x) for c in program.own for x in c.calls if x.owner in kinds and x.name in ("run", "setSpeed", "forward", "runSpeed") and not _off(x)]
     hears = next(((c, m) for c in program.own for m in re.finditer(_HEARS, c.bare)), None)
-    if drives and hears and not program.has(r"\b(millis|micros|esp_timer_get_time|xTaskGetTickCount|setTimeout|Ticker|esp_task_wdt\w*|wdt_\w+|[Tt]imeout|TIMEOUT|failsafe|onDisconnect)\b"):
+    stopped = _timeout_pins(program) if hears and drives else set()
+    drive = next((u for u in drives if u.pin not in stopped and not _stops(program, u)), None) if hears else None
+    if not drive:
+        # Constructor arguments can leave the motor pin names known but their numbers unknown.
+        unknown = next((u for u in program.uses if u.pin is None and u.file in own and u.role in _DRIVES
+                        and u.call and not _off(u.call) and any(_words(n) & _MOTOR for n in u.names)), None)
+        if unknown and not hears:
+            ports = [re.escape(n) for n, kind in program.made.items() if kind == "SoftwareSerial"]
+            if ports:
+                serial = rf"\b(?:{'|'.join(ports)})\s*\.\s*(?:read\w*|parse\w*|available)\s*\("
+                hears = next(((c, m) for c in program.own for m in re.finditer(serial, c.bare)), None)
+        if unknown and hears and not _timeout_pins(program, pins):
+            drive = unknown
+    if drive:
         code, m = hears
-        yield Found("motor-no-stop", drives.file, drives.line, f"This moves a motor. Commands come in at {code.path.rsplit('/', 1)[-1]}:{code.line(m.start())}, and nothing in the program looks at the time.", "motor", "opinion", also=(f"{code.path}:{code.line(m.start())}",))
+        yield Found("motor-no-stop", drive.file, drive.line, f"Commands come in at {code.path.rsplit('/', 1)[-1]}:{code.line(m.start())}. Check that this motor stops if they stop arriving.", "motor", "opinion", also=(f"{code.path}:{code.line(m.start())}",))
     for code in program.own:
         for call in code.calls:
             servo = program.made.get(call.owner) in SERVO and call.name in ("write", "writeMicroseconds")

@@ -78,3 +78,31 @@ it('steps over a wait and measures pulse width on a connected tone pin', () => {
   s.advance(5000);
   expect(s.plot).toEqual([500]);
 });
+
+it('uses Servo pulse widths from 544 and maps angles within attach limits', () => {
+  const s = run(`arm.attach(3); arm.write(544); Serial.println(arm.read());
+    arm.attach(3,1000,2000); arm.write(45); Serial.println(arm.readMicroseconds());
+    arm.writeMicroseconds(2400); Serial.println(arm.read()); arm.write(1500);`, 'uno', 'Servo arm;');
+  expect(s.serial).toBe('0\n1250\n180\n');
+  expect(s.circuit.pins[3].value).toBe(.075);
+});
+
+it('scales ESP32 ADC, PWM and both LEDC APIs independently', () => {
+  const s = createSketch({ board: 'esp32', parts: [part('pot')], wires: [['board.V', 'pot.V'], ['board.GND', 'pot.GND'], ['board.34', 'pot.wiper']],
+    code: `void setup(){analogReadResolution(10); Serial.println(analogRead(34));
+      analogWriteResolution(12); analogWrite(26,1024);
+      ledcAttach(25,5000,10); ledcWrite(25,512);
+      ledcSetup(0,1000,9); ledcAttachPin(27,0); ledcWrite(0,128);
+    } void loop(){}` }).advance(10000);
+  expect(+s.serial).toBe(511);
+  expect(s.circuit.pins[26].value).toBeCloseTo(1024 / 4095, 6);
+  expect(s.circuit.pins[25]).toMatchObject({ value: 512 / 1023, hz: 5000 });
+  expect(s.circuit.pins[27]).toMatchObject({ value: 128 / 511, hz: 1000 });
+  expect(s.circuit.pins[0]).toBeUndefined();
+});
+
+it('uses the selected ESP32 board for macros and bus pins', () => {
+  const s = run('Serial.println(bus); Serial.println(MOSI); Serial.println(SCK);', 'esp32',
+    '#if defined(ARDUINO_ESP32_DEV) && !defined(ARDUINO_AVR_UNO)\nconst int bus=SDA;\n#else\nconst int bus=-1;\n#endif');
+  expect(s.serial).toBe('21\n23\n18\n');
+});

@@ -66,9 +66,11 @@ function Plot({ plot, cursor, duration }) {
 }
 
 function Cutaway({ id, title, mode, data, playback, cursor, reset }) {
+  const [ready, setReady] = useState(false);
   const [parts, setParts] = useState([]);
   const [picked, pick] = useState('');
-  const [open, setOpen] = useState(54);
+  const initial = id === 'gears' ? 0 : id === 'dc' ? 85 : 54;
+  const [open, setOpen] = useState(initial);
   const [paused, pause] = useState(false);
   const [calm, setCalm] = useState(false);
   const step = useRef(0),
@@ -90,7 +92,9 @@ function Cutaway({ id, title, mode, data, playback, cursor, reset }) {
       return object;
     }
     const update = models[`./models/${id}.js`](root, part, mode);
-    for (const piece of pieces) {
+    // The part buttons below these dense models double as their labels.
+    const labels = id === 'gears' || id === 'dc' ? [] : pieces;
+    for (const piece of labels) {
       piece.anchor = piece.object.userData.anchor || piece.object;
       piece.label = stage.label(piece.anchor, piece.name, { id: piece.name });
     }
@@ -102,7 +106,7 @@ function Cutaway({ id, title, mode, data, playback, cursor, reset }) {
       lastStep = step.current,
       version = reset;
     const position = new THREE.Vector3();
-    let ordered = pieces;
+    let ordered = labels;
     return {
       tick(dt) {
         const current = live.current;
@@ -122,7 +126,7 @@ function Cutaway({ id, title, mode, data, playback, cursor, reset }) {
         if (chosen !== selected) {
           stage.light(selected);
           chosen = selected;
-          ordered = [...pieces].sort((a, b) => Number(b.name === chosen) - Number(a.name === chosen));
+          ordered = [...labels].sort((a, b) => Number(b.name === chosen) - Number(a.name === chosen));
         }
         const used = [];
         const width = stage.renderer.domElement.clientWidth,
@@ -151,7 +155,7 @@ function Cutaway({ id, title, mode, data, playback, cursor, reset }) {
   }
   const restart = () => {
     stageRef.current?.look(eye, origin);
-    setOpen(54);
+    setOpen(initial);
     pick('');
     pause(false);
   };
@@ -165,6 +169,7 @@ function Cutaway({ id, title, mode, data, playback, cursor, reset }) {
   return (
     <div className="flex min-w-0 flex-col gap-3">
       <Stage
+        onReady={setReady}
         build={build}
         onPick={pick}
         eye={eye}
@@ -173,7 +178,7 @@ function Cutaway({ id, title, mode, data, playback, cursor, reset }) {
         label={title + ' cutaway'}
         className="h-[19rem] sm:h-[24rem] xl:h-auto xl:min-h-[24rem] xl:flex-1"
       />
-      <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-faint">
+      <fieldset disabled={!ready} className="flex flex-wrap items-center justify-between gap-2 text-xs text-faint">
         <span>Drag to turn. Pinch or scroll to zoom.</span>
         {playback && (
           <div className="flex items-center gap-1">
@@ -199,7 +204,7 @@ function Cutaway({ id, title, mode, data, playback, cursor, reset }) {
             />
           </div>
         )}
-      </div>
+      </fieldset>
       {active && (
         <div className="space-y-2">
           <div className="flex flex-wrap gap-1.5">
@@ -223,7 +228,7 @@ function Cutaway({ id, title, mode, data, playback, cursor, reset }) {
           </p>
         </div>
       )}
-      <Slider label="Open" min={0} max={100} unit="%" value={open} onChange={setOpen} />
+      <fieldset disabled={!ready}><Slider label="Pull apart" min={0} max={100} unit="%" value={open} onChange={setOpen} /></fieldset>
     </div>
   );
 }

@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { ArrowLeftRight, Bot, CircuitBoard, Code2, FileSearch, Footprints, GraduationCap, Home as HomeIcon, Layers, Loader2, LogOut, Play, Plug, Plus, Ruler, Settings as SettingsIcon, Settings2, Ticket, Usb } from 'lucide-react';
+import { ArrowLeftRight, Bot, CircuitBoard, Code2, FileSearch, Footprints, GraduationCap, Home as HomeIcon, Layers, Loader2, Menu, LogOut, Play, Plug, Plus, Ruler, Settings as SettingsIcon, Settings2, Ticket, Usb } from 'lucide-react';
 import { listRuns } from '../api';
 import api from '../coding/api';
 import { ago, cx, isActive, Status } from '../coding/ui';
@@ -32,6 +32,25 @@ export function Logo({ path, compact }) {
       <span className="rounded-lg bg-gradient-to-br from-orange-500 to-orange-700 p-1.5"><Icon size={17} aria-hidden /></span>
       {!compact && <><span className="flex-1">{lab ? 'AI Robotics Lab' : 'AI SDLC Agent'}</span><ArrowLeftRight size={15} className="text-faint group-hover:text-ink" aria-hidden /></>}
     </button>);
+}
+
+export function PageMenu({ path, tab }) {
+  const pages = isLab(path) ? LAB : SOFTWARE;
+  const active = pages.find(([to, , , , is]) => is ? is(path) : (tab || path) === to);
+  return (
+    <nav aria-label="Main" className="mr-auto text-sm">
+      <details onKeyDown={e => { if (e.key === 'Escape') e.currentTarget.open = false; }}>
+        <summary className="flex cursor-pointer items-center gap-2 rounded-lg bg-zinc-800 px-3 py-2 text-zinc-100">
+          <Menu size={16} aria-hidden />{active?.[3] || active?.[2] || 'Menu'}
+        </summary>
+        <div className="absolute inset-x-0 top-full max-h-[calc(100dvh-3.5rem)] overflow-y-auto border-b border-line bg-zinc-950 p-3">
+          {pages.map(([to, Icon, name]) => <a key={to} href={`#${to}`} className={item(active?.[0] === to)}
+            aria-current={active?.[0] === to ? 'page' : undefined} onClick={e => { e.currentTarget.closest('details').open = false; }}>
+            <Icon size={16} aria-hidden />{name}
+          </a>)}
+        </div>
+      </details>
+    </nav>);
 }
 
 const KINDS = {

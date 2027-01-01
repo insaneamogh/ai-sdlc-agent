@@ -2,6 +2,7 @@ import React from 'react';
 import { renderToString } from 'react-dom/server';
 import { it, expect, vi } from 'vitest';
 import * as THREE from 'three';
+import Plot from '../Plot';
 import Bench from './Bench';
 import { boards } from './boards';
 import { catalog, part, terminals, boardPins, createCircuit } from './circuit';
@@ -57,4 +58,17 @@ for (const board of Object.keys(boards)) it('builds selectable ' + board + ' geo
       });
     }
   } finally { vi.unstubAllGlobals(); }
+});
+
+it('draws isolated spikes and both extrema in time order in each plot column', () => {
+  const trace = values => {
+    const curves = [['signal', values.map((v, i) => [i, v])]];
+    const html = renderToString(React.createElement(Plot, { curves }));
+    return html.match(/points="([^"]+)"/)[1].split(' ').map(pair => pair.split(',').map(Number));
+  };
+  const values = Array(1201).fill(0);
+  values[301] = 100;
+  expect(trace(values)).toContainEqual([150.5, 6]);
+  expect(trace(values.map((_, i) => i % 2 ? 0 : 1)).slice(0, 4)).toEqual([[0, 6], [.5, 124], [1, 6], [1.5, 124]]);
+  expect(trace(values.fill(1)).every(([, y]) => y === 65)).toBe(true);
 });

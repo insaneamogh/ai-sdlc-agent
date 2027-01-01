@@ -285,23 +285,55 @@ class Workspace:
     async def undo(self, before: str, after: str) -> Tuple[List[str], List[str]]:
         """Put back what changed between two trees. Files edited since then are left alone.
         Returns (restored, left alone)."""
-        async def between(a: str, b: str) -> List[str]:
-            out = await self.git("diff", "--no-ext-diff", "--no-renames", "--ignore-submodules", "--name-only", "-z", a, b)
+        async def between(a: str, *other: str) -> List[str]:
+            out = await self.git("diff", "--no-ext-diff", "--no-renames", "--ignore-submodules", "--name-only", "-z", a, *other)
             return [n for n in out.split("\0") if n]
 
-        since = set(await between(after, await self.tree()))
+        # Compare tracked paths without staging or cleaning up anything the user added.
+        await self.git("read-tree", after)
+        since = set(await between(after))
         changed = await between(before, after)
-        kept, todo = [n for n in changed if n in since], [n for n in changed if n not in since]
         had = set((await self.git("ls-tree", "-r", "-z", "--name-only", before)).split("\0"))
-        for i in range(0, len(back := [n for n in todo if n in had]), 200):
-            await self.git("--literal-pathspecs", "checkout", "--quiet", before, "--", *back[i:i + 200])
+        written = set((await self.git("ls-tree", "-r", "-z", "--name-only", after)).split("\0"))
         root = self.repo.resolve()
+        groups = {}
+        names = set(changed)
+        for name in changed:
+            parent = next((str(p) for p in Path(name).parents if str(p) in names), name)
+            groups.setdefault(parent, []).append(name)
+
+        def safe(folder: Path, added: set) -> bool:
+            # Git misses ignored files and empty directories. Neither belongs to us.
+            entries = list(folder.iterdir())
+            return bool(entries) and all(
+                safe(p, added) if not p.is_symlink() and p.is_dir() else p in added for p in entries
+            )
+
+        kept, todo = [], []
+        for name, group in groups.items():
+            path = root / name
+            conflict = any(n in since for n in group)
+            for parent in path.parents:
+                if parent == root:
+                    break
+                if parent.is_symlink() or parent.exists() and not parent.is_dir():
+                    conflict = True
+                    break
+            if not conflict and name in had and os.path.lexists(path):
+                if not path.is_symlink() and path.is_dir():
+                    conflict = not safe(path, {root / n for n in group if n not in had})
+                elif name not in written:
+                    conflict = True
+            (kept if conflict else todo).extend(group)
+
         for name in todo:
             if name not in had:
                 p = root / name
                 p.unlink(missing_ok=True)
                 while (p := p.parent) != root and not any(p.iterdir()):
                     p.rmdir()
+        for i in range(0, len(back := [n for n in todo if n in had]), 200):
+            await self.git("--literal-pathspecs", "checkout", "--quiet", before, "--", *back[i:i + 200])
         return todo, kept
 
     async def push_branch(self, branch: str, title: str, repo: Dict[str, str], token: str) -> None:

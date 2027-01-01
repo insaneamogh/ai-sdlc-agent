@@ -7,6 +7,7 @@ from pathlib import Path
 from app.bridge import memory
 from app.bridge.clients import CLIENTS
 from app.bridge.repo import git
+from app.llm.redact import redact
 
 _text = lambda about: {"type": "string", "description": about}  # noqa: E731
 _FINDING = {
@@ -39,6 +40,10 @@ TOOLS = [
 
 
 def call(folder: Path, name: str, given: dict, agent: str = "") -> str:
+    return redact(_call(folder, name, given, agent))
+
+
+def _call(folder: Path, name: str, given: dict, agent: str) -> str:
     from app.bridge import review
     from app.proof import check, gate
 
@@ -114,7 +119,7 @@ def serve(folder: Path) -> int:
             try:
                 text, failed = call(folder, params.get("name", ""), params.get("arguments") if isinstance(params.get("arguments"), dict) else {}, agent), False
             except Exception as e:  # noqa: BLE001 - one strange call must not take the tools away from the agent
-                text, failed = f"{type(e).__name__}: {e}", True
+                text, failed = redact(f"{type(e).__name__}: {e}"), True
             answer = {"content": [{"type": "text", "text": text}], "isError": failed}
         reply = {"jsonrpc": "2.0", "id": message["id"], **({"result": answer} if answer is not None else {"error": {"code": -32601, "message": "Unknown method"}})}
         out.write(json.dumps(reply) + "\n")

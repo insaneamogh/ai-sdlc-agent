@@ -6,7 +6,9 @@
 const FILE = 1e6; // lines of the second file are 1000001, 1000002 ...
 let titles = [];
 /** 'Line 12' or 'motor.h, line 12'. */
-export const where = (line) => { const file = Math.floor(line / FILE); return file && titles[file] ? { file: titles[file], line: line % FILE } : { file: titles[0], line: line % FILE }; };
+export const where = (line, files = titles) => ({
+  file: files[Math.floor(line / FILE)] || files[0], line: line % FILE,
+});
 export function fail(line, message) {
   const at = where(line);
   const e = new Error(`${Math.floor(line / FILE) ? `${at.file}, line` : 'Line'} ${at.line}. ${message}`);
@@ -27,7 +29,7 @@ export const LIBRARIES = {
   'Servo.h': ['Servo'], 'ESP32Servo.h': ['Servo'], 'NewPing.h': ['NewPing'], 'Ultrasonic.h': ['Ultrasonic'], 'HCSR04.h': ['HCSR04', 'UltraSonicDistanceSensor'], 'AFMotor.h': ['AF_DCMotor'], 'LiquidCrystal.h': ['LiquidCrystal'], 'LiquidCrystal_I2C.h': ['LiquidCrystal_I2C'],
   'SoftwareSerial.h': ['SoftwareSerial'], 'EEPROM.h': [], 'DHT.h': ['DHT'], 'PID_v1.h': ['PID'], 'QTRSensors.h': ['QTRSensors', 'QTRSensorsRC', 'QTRSensorsAnalog'], 'BluetoothSerial.h': ['BluetoothSerial'], 'Button.h': ['Button'], 'ezButton.h': ['ezButton'],
 };
-const PLAIN = /^(Arduino|WProgram|math|cmath|stdint|cstdint|stdio|stdlib|string|cstring|stdbool|stddef|limits|float|avr\/(io|pgmspace|interrupt)|util\/delay|Print|WString|pins_arduino)(\.h)?$/;
+const PLAIN = /^(Arduino|WProgram|math|cmath|stdint|cstdint|stdio|stdlib|string|cstring|stdbool|stddef|limits|float|pgmspace|avr\/(io|pgmspace|interrupt)|util\/delay|Print|WString|pins_arduino)(\.h)?$/;
 
 const TOKEN = /\s+|"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])+'|0[xX][\da-fA-F']+[uUlL]*|0[bB][01']+[uUlL]*|(?:\d[\d']*\.?\d*|\.\d+)(?:[eE][+-]?\d+)?[fFuUlL]*|[a-zA-Z_]\w*|>>=|<<=|\.\.\.|->|::|\+\+|--|&&|\|\||<<|>>|##|[+*/%&|^!<>=-]=|[^]/g;
 
@@ -42,7 +44,7 @@ function lex(text, line) {
 
 /**
  * Text -> tokens, with every macro and #if carried out as a compiler would.
- * options: { files: { name: text }, board: 'uno' | 'esp32', loose }. loose: an unknown library is noted, not refused.
+ * options: { files: { name: text }, board: 'uno' | 'mega' | 'esp32', loose }. loose: an unknown library is noted, not refused.
  */
 function prepare(code, { files = {}, board = 'uno', loose = false, skip = new Map() }) {
   titles = ['the program'];
@@ -53,7 +55,12 @@ function prepare(code, { files = {}, board = 'uno', loose = false, skip = new Ma
   define('__attribute__', '', ['x']);
   define(board === 'esp32' ? 'ESP32' : '__AVR__', '1');
   define(board === 'esp32' ? 'ARDUINO_ARCH_ESP32' : 'ARDUINO_ARCH_AVR', '1');
-  if (board !== 'esp32') { define('ARDUINO_AVR_UNO', '1'); define('__AVR_ATmega328P__', '1'); define('F_CPU', '16000000L'); }
+  if (board === 'esp32') define('ARDUINO_ESP32_DEV', '1');
+  else {
+    define(board === 'mega' ? 'ARDUINO_AVR_MEGA2560' : 'ARDUINO_AVR_UNO', '1');
+    define(board === 'mega' ? '__AVR_ATmega2560__' : '__AVR_ATmega328P__', '1');
+    define('F_CPU', '16000000L');
+  }
   const missing = new Map();
   const libraries = new Set();
   const seen = new Set();
@@ -175,6 +182,7 @@ class Parser {
     this.classes = new Map();
     this.functions = new Map(); // name -> [one per number of inputs]
     this.globals = [];
+    this.names = new Set();
   }
 
   // ---- tokens
@@ -340,6 +348,7 @@ class Parser {
       }
       const v = { id: this.name(), type: m.type, ptr: m.ptr, ref: m.ref, chars: m.chars, dims: [], init: null };
       while (this.eat('[')) { v.dims.push(this.peek() === ']' ? null : this.expr()); this.need(']'); }
+      this.eat('PROGMEM');
       if (this.eat('=')) v.init = this.peek() === '{' ? this.braces() : this.expr(2);
       else if (this.peek() === '{') v.init = this.braces();
       else if (this.eat('(')) v.args = this.list(')');
@@ -347,6 +356,7 @@ class Parser {
       vars.push(v);
     } while (this.eat(','));
     if (end) this.need(end);
+    for (const v of vars) this.names.add(v.id);
     return { op: 'declare', constant: t.constant, static: t.static, vars, line };
   }
 
@@ -360,6 +370,7 @@ class Parser {
       if (this.peek() === '(' && this.peek(1) === '*') { this.take(); this.take(); p.id = this.name(); this.need(')'); this.pos += this.close(0) + 1; p.type = 'function'; } else if (this.word()) p.id = this.name();
       while (this.eat('[')) { p.array = true; if (this.peek() !== ']') this.expr(); this.need(']'); }
       if (this.eat('=')) p.init = this.expr(2);
+      if (p.id) this.names.add(p.id);
       out.push(p);
       if (!this.eat(',')) break;
     }
@@ -409,6 +420,7 @@ class Parser {
       const id = this.name();
       const init = this.eat('=') ? this.expr(2) : last ? { op: '+', a: { op: 'name', s: last, line }, b: { op: 'literal', s: '1', line }, line } : { op: 'literal', s: '0', line };
       this.globals.push({ op: 'declare', constant: true, vars: [{ id, type: 'int', ptr: 0, dims: [], init }], line, hidden: true });
+      this.names.add(id);
       last = id;
       if (!this.eat(',')) break;
     }
@@ -536,7 +548,7 @@ class Parser {
       const made = this.declaration(t, line);
       if (!t.extern) this.globals.push(made);
     }
-    return { globals: this.globals, functions: this.functions, classes: this.classes, interrupts: this.interrupts };
+    return { names: this.names, types: this.types, globals: this.globals, functions: this.functions, classes: this.classes, interrupts: this.interrupts };
   }
 }
 
@@ -546,7 +558,7 @@ export function parse(code, options = {}) {
     try {
       const { tokens, missing, libraries } = prepare(code, { ...options, skip });
       const program = new Parser(tokens, { types: ['Servo', ...[...libraries].flatMap((l) => LIBRARIES[l])], loose: options.loose }).program();
-      return { ...program, missing, libraries, skipped: skip };
+      return { ...program, missing, libraries, skipped: skip, titles };
     } catch (e) {
       const name = e.file?.replace(/\.\w+$/, '');
       if (!options.loose || !name || skip.has(name)) throw e;

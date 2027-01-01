@@ -14,8 +14,9 @@ body {
 
 @layer components {
   .input {
-    @apply w-full bg-zinc-950/80 border border-zinc-700 rounded-lg px-3 py-2.5 text-sm text-zinc-100 placeholder:text-zinc-500 transition-colors hover:border-zinc-600 focus:border-orange-500;
+    @apply w-full bg-zinc-950/80 border border-zinc-700 rounded-lg px-3 py-2.5 text-sm text-zinc-100 placeholder:text-zinc-400 transition-colors hover:border-zinc-600 focus:border-orange-500;
   }
+  .input::placeholder { color: light-dark(#52525b, #a1a1aa); opacity: 1; }
   .panel { @apply rounded-xl border border-line bg-card; }
   .prose-md { @apply text-sm leading-relaxed break-words; }
   .prose-md > * + * { @apply mt-3; }

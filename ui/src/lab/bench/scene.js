@@ -372,10 +372,10 @@ export function buildBench(stage, live) {
     }
     models.forEach(({ id, label, update }, i) => {
       label.show(!from && id === latest.focus);
-      update?.(circuit.readings[id], latest.parts[i], stage.calm);
+      update?.(circuit.readings[id] || { current: 0, angle: 0 }, latest.parts[i], stage.calm);
     });
     for (const item of dots) {
-      const amps = circuit.flows[item.i];
+      const amps = circuit.flows[item.i] || 0;
       item.dot.visible = Math.abs(amps) > 1e-6;
       if (running) item.t = (item.t + dt * Math.sign(amps) * Math.min(2, .35 + Math.abs(amps) * 35) + 1) % 1;
       item.path.getPointAt(item.t, item.dot.position);

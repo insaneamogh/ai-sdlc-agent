@@ -1,3 +1,7 @@
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import Export from './Export';
+import { LESSONS } from './lessons';
 import { execFileSync } from 'node:child_process';
 import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -87,6 +91,91 @@ it('all files are valid Python, and missing commands are named', () => {
   for (const a of Object.values(ADAPTERS)) execFileSync('python3', ['-c', 'import ast, sys; ast.parse(sys.stdin.read())'], { input: a.code });
   expect(lacking('arm', 'robot.move(elbow=3)\nrobot.move_to(1, 2, 3)  # robot.see()')).toEqual(['move_to()']);
   expect(lacking('rover', 'robot.distance()\nrobot.distance("front")')).toEqual([]);
-  expect(lacking('rover', 'robot.distance("left")')).toEqual(['distance() to the sides']);
-  expect(lacking('rover', 'def room(side):\n    return robot.distance(side)')).toEqual(['distance() to the sides']);
+  expect(lacking('rover', 'robot.distance("left")')).toEqual(['Use distance() to look straight ahead.']);
+});
+
+it('leaves computed angles to robot.py and explains the sensor limit for computed sides', () => {
+  expect(lacking('arm', 'a = 20\nrobot.move(base=a, wrist=-a, elbow=a + 5)')).toEqual([]);
+  expect(lacking('rover', 's = "front"\nrobot.distance(s)')).toEqual(['The real robot only has a front sensor.']);
+  expect(lacking('rover', 'def room(side):\n    return robot.distance(side)')).toEqual(['The real robot only has a front sensor.']);
+});
+
+it('stops on a lost echo, retries and times out', () => {
+  const lesson = LESSONS.find((l) => l.id === 'stop-in-time');
+  for (const program of [lesson.code, lesson.solution]) {
+    const dir = mkdtempSync(join(tmpdir(), 'echo-'));
+    const sensor = `calls = 0
+def time_pulse_us(*args):
+    global calls
+    calls += 1
+    assert calls < 100
+    if calls == 1: return 7000
+    if calls == 2:
+        assert all(p.d for p in PWM.all)
+        import time
+        sleep = time.sleep_ms
+        def check_stop(ms):
+            assert not any(p.d for p in PWM.all)
+            sleep(ms)
+        time.sleep_ms = check_stop
+    if calls > 2: assert not any(p.d for p in PWM.all)
+    return -1
+`;
+    Object.entries({ ...FAKES, 'fake_time.py': FAKES['time.py'], 'machine.py': FAKES['machine.py'] + sensor, 'robot.py': ADAPTERS.rover.code, 'main.py': mainFile(program) + 'import machine; assert machine.calls > 3 and time() < 10' }).forEach(([n, t]) => writeFileSync(join(dir, n), t));
+    const out = execFileSync('python3', ['-c', 'import sys, fake_time; sys.modules["time"] = fake_time; import main'], { cwd: dir, timeout: 5000 });
+    expect(out.toString()).toContain('No echo');
+    writeFileSync(join(dir, 'machine.py'), FAKES['machine.py'] + `calls = 0
+def time_pulse_us(*args):
+    global calls
+    calls += 1
+    return [7000, -1, 7000, 1200][calls - 1]
+`);
+    writeFileSync(join(dir, 'main.py'), mainFile(program) + 'import machine; assert machine.calls == 4');
+    const retry = execFileSync('python3', ['-c', 'import sys, fake_time; sys.modules["time"] = fake_time; import main'], { cwd: dir, timeout: 5000 });
+    expect(retry.toString()).toContain('No echo');
+  }
+});
+
+it('arm inspection reads angles without writing to the bus', () => {
+  const fake = `class SO101FollowerConfig:
+    def __init__(self, **kw): pass
+class SO101Follower:
+    def __init__(self, config): self.bus = self
+    def connect(self): pass
+    def get_observation(self):
+        print("read")
+        raise SystemExit
+`;
+  const code = ADAPTERS.arm.code.replace(/^from lerobot.*$/m, fake);
+  expect(execFileSync('python3', ['-c', code]).toString().trim()).toBe('read');
+});
+
+it('checks arm limits and runs positional moves on the adapter', () => {
+  for (const args of ['gripper=60', 'wrist=100', '0,90,0,0,0,60', 'base=-106']) {
+    expect(lacking('arm', 'robot.move(' + args + ')').length).toBeGreaterThan(0);
+  }
+  expect(lacking('arm', 'robot.open(60)')).toContain('open() takes no values');
+  expect(lacking('arm', 'move = robot.move\nmove(gripper=60)').length).toBeGreaterThan(0);
+  const program = 'robot.move(0,90,0, wrist=-45)';
+  expect(lacking('arm', program)).toEqual([]);
+  const fake = `class SO101FollowerConfig:
+    def __init__(self, **kw): pass
+class SO101Follower:
+    def __init__(self, config): pass
+    def connect(self): pass
+    def get_observation(self): return {j + ".pos": 0 for j, _, _ in JOINTS.values()}
+    def send_action(self, targets): self.last = targets
+`;
+  const code = ADAPTERS.arm.code.replace(/^from lerobot.*$/m, fake);
+  execFileSync('python3', ['-c', `__name__ = "robot"
+${code}
+clock.sleep = lambda t: None
+${program}
+assert robot.arm.last["wrist_flex.pos"] == -45`]);
+});
+
+it('separates missing commands from corrections in the export panel', () => {
+  const html = renderToStaticMarkup(createElement(Export, { id: 'rover', code: 'robot.line()\nrobot.volts()\nrobot.distance("left")' }));
+  expect(html).toContain('The real robot does not have line() and volts() yet.');
+  expect(html).toContain('Use distance() to look straight ahead.');
 });

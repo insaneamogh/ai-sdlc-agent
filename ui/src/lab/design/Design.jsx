@@ -11,6 +11,13 @@ const Notes = ({ notes }) => <ul className="space-y-3 text-sm">{notes.map((n) =>
 const Pick = ({ label, from, value, onChange }) => <Field label={label}><Select value={value} onChange={(e) => onChange(e.target.value)}>{Object.entries(from).map(([k, x]) => <option key={k} value={k}>{x.name}</option>)}</Select></Field>;
 const start = (key, other) => { try { return { ...other, ...JSON.parse(kept(key) || '{}') }; } catch { return other; } };
 
+function Summary({ result, children }) {
+  const note = result.notes.find(n => n.kind === 'bad') || result.notes[0];
+  return <div className="panel sticky top-16 z-[1] p-3 text-sm lg:hidden">
+    <strong>{children}</strong> · {note.title}
+  </div>;
+}
+
 export default function Design() {
   const [kind, setKind] = useState('rover');
   const level = useLevel();
@@ -33,6 +40,7 @@ function Rover() {
   const wiring = `Battery +  ->  switch  ->  fuse (${Math.max(2, Math.ceil(r.jam * 0.7))} A)  ->  ${DRIVERS[o.driver].name} motor supply (VM)\nBattery +  ->  5 V regulator  ->  ESP32 VIN\nESP32 3V3  ->  driver logic supply (VCC)\nBattery -  ->  driver GND, regulator GND and ESP32 GND together\nESP32 PWM and direction pins  ->  driver inputs\nDriver outputs  ->  motors (left, right${o.driven === 4 ? ', two on each side' : ''})\nEncoders  ->  ESP32 input pins, 3.3 V supply\n100 uF or more across VM and GND, close to the driver`;
   return (
     <div className="grid gap-5 lg:grid-cols-[20rem_minmax(0,1fr)]">
+      <Summary result={r}>Climbs up to {r.climbs.toFixed(0)}°</Summary>
       <Panel title="Parts" className="space-y-5">
         <Pick label="Motor" from={MOTORS} value={o.motor} onChange={set('motor')} />
         <Pick label="Battery" from={BATTERIES} value={o.battery} onChange={set('battery')} />
@@ -49,7 +57,7 @@ function Rover() {
       <div className="min-w-0 space-y-5">
         <Panel title="What it will do" aside={<Button kind="primary" icon={Play} onClick={drive}>Drive it</Button>}>
           <dl className="grid grid-cols-2 gap-x-6 gap-y-4 sm:grid-cols-3 xl:grid-cols-4">
-            <Reading label="Top speed" value={r.flat.speed.toFixed(2)} unit="m/s" /><Reading label={`Speed up ${o.slope}°`} value={r.hill.speed.toFixed(2)} unit="m/s" tone={r.hill.speed ? '' : 'text-bad'} /><Reading label="Climbs up to" value={r.climbs.toFixed(0)} unit={`°, then ${r.limit === 'grip' ? 'it slips' : 'it stalls'}`} /><Reading label="Drives for" value={r.minutes > 600 ? 'over 10' : r.minutes > 90 ? (r.minutes / 60).toFixed(1) : r.minutes.toFixed(0)} unit={r.minutes > 90 ? 'hours' : 'min'} />
+            <Reading label="Top speed" value={r.flat.speed.toFixed(2)} unit="m/s" /><Reading label={`Speed up ${o.slope}°`} value={r.hill.slips ? 'Wheels slip' : r.hill.speed.toFixed(2)} unit={r.hill.slips ? '' : 'm/s'} tone={r.hill.speed ? '' : 'text-bad'} /><Reading label="Climbs up to" value={r.climbs.toFixed(0)} unit={`°, then ${r.limit === 'grip' ? 'it slips' : 'it stalls'}`} /><Reading label="Drives for" value={r.minutes > 600 ? 'over 10' : r.minutes > 90 ? (r.minutes / 60).toFixed(1) : r.minutes.toFixed(0)} unit={r.minutes > 90 ? 'hours' : 'min'} />
             <Reading label="Weight" value={r.mass.toFixed(2)} unit="kg" /><Reading label="Current on flat ground" value={(r.flat.amps * o.driven).toFixed(2)} unit="A" /><Reading label="If all wheels block" value={r.jam.toFixed(1)} unit="A" /><Reading label="Parts, roughly" value={`${r.price}`} unit="USD" />
           </dl>
           {expert && <div className="mt-5 space-y-1 border-t border-line pt-4 font-mono text-xs leading-6 text-soft"><p>T = m·g·(sin θ + c·cos θ)·r / n = {r.mass.toFixed(2)}·9.81·(sin {o.slope}° + 0.03·cos {o.slope}°)·{o.wheel} / {o.driven} = <span className="text-ink">{(r.hill.torque * 1000).toFixed(1)} mNm</span></p><p>ω = ω₀·(1 − T / T_stall) = {r.free.toFixed(1)}·(1 − {(r.hill.torque * 1000).toFixed(1)} / {(r.stall * 1000).toFixed(0)}) = <span className="text-ink">{(r.free * Math.max(0, 1 - r.hill.torque / r.stall)).toFixed(1)} rad/s</span></p></div>}
@@ -69,6 +77,7 @@ function Arm() {
   const look = () => { keep('lab.own', JSON.stringify({ file: 'your-arm.xml', xml: armModel(o) })); window.location.hash = '/lab/robots/own?mine=1'; };
   return (
     <div className="grid gap-5 lg:grid-cols-[20rem_minmax(0,1fr)]">
+      <Summary result={r}>Lifts with reserve: {(r.payload * 1000).toFixed(0)} g</Summary>
       <Panel title="Parts" className="space-y-5">
         <Pick label="Servos" from={SERVOS} value={o.servo} onChange={set('servo')} />
         <Slider label="Upper arm" unit="cm" min={4} max={40} value={Math.round(o.upper * 100)} onChange={(v) => set('upper')(v / 100)} />

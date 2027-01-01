@@ -213,3 +213,88 @@ def test_what_is_missing_is_not_of_a_kind():
     before = "def f(jar, new):\n    if not isinstance(jar, Jar):\n        raise ValueError('no')\n    if new:\n        try:\n            jar.update(new)\n        except AttributeError:\n            jar.set(new)\n    return jar\n"
     after = before.replace("        try:\n            jar.update(new)\n        except AttributeError:\n            jar.set(new)\n", "        jar.set_all(new)\n")
     assert not one("a.py", before, after)["blocks"]
+
+
+def test_deleted_module_with_a_surviving_import(shop):
+    source = (shop / "shop.py").read_text()
+    use = shop / "use.py"
+    use.write_text("from shop import price\nprint(price(None, 3))\n")
+    (shop / "shop.py").unlink()
+    found = gate.look(gate.Change(shop))
+    assert found["totals"]["blocking"] == 1 and found["callers"][0]["file"] == "use.py"
+    (shop / "moved.py").write_text(source)
+    use.write_text("from moved import price\nprint(price(None, 3))\n")
+    assert not gate.look(gate.Change(shop))["callers"]
+    (shop / "shop.py").write_text("from moved import price\n")
+    use.write_text("from shop import price\nprint(price(None, 3))\n")
+    assert not gate.look(gate.Change(shop))["callers"]
+
+
+@pytest.mark.parametrize("before,after,args,broken", [
+    ("x", "y", "x=1", True), ("x", "y", "1", False), ("*, x", "*, y", "x=1", True),
+    ("x", "*, x", "1", True), ("x", "x, /", "x=1", True), ("x", "**kwargs", "x=1", False),
+    ("x", "y, **kwargs", "x=1", True), ("x", "y=0, **kwargs", "x=1", False),
+    ("x", "y", "**values", False), ("x", "y", "other=1", False),
+])
+def test_python_keyword_callers(before, after, args, broken):
+    old, new = [f"def charge({params}):\n    return 1\n" for params in (before, after)]
+    use = f"from lib import charge\ndef pay():\n    return charge({args})\n"
+    found = check.check({"lib.py": old}, {"lib.py": new}, lambda: [("lib.py", new), ("pay.py", use)])
+    assert found["totals"]["blocking"] == int(broken)
+
+
+def test_only_calls_bound_to_the_import_block():
+    old = "def charge(x): return x\n"
+    new = "def charge(x, y): return x + y\n"
+    use = """from lib import charge
+def callback(charge): return charge(1)
+def local():
+    charge = lambda x: x
+    return charge(1)
+def outer(charge):
+    def inner(): return charge(1)
+    return inner()
+def real(): return charge(1)
+import lib
+def qualified(): return lib.charge(1)
+def unbound(lib): return lib.charge(1)
+"""
+    result = check.check({"lib.py": old}, {"lib.py": new}, lambda: [("lib.py", new), ("use.py", use)])
+    assert [(c["file"], c["line"]) for c in result["callers"]] == [("use.py", 9), ("use.py", 11)]
+
+
+@pytest.mark.parametrize("home,use,extra,broken", [
+    ("src/lib.py", "from lib import charge\ncharge(1)", {}, True),
+    ("backend/app/x.py", "from app.x import charge\ncharge(1)", {}, True),
+    ("backend/app/x.py", "import app.x\napp.x.charge(1)", {}, True),
+    ("lib.py", "def run():\n    charge(1)\n    from lib import charge", {}, False),
+    ("src/lib.py", "from lib import charge\ncharge(1)", {"other/lib.py": "x = 1"}, False),
+    ("pkg/core.py", "from pkg import charge\ncharge(1)", {"pkg/__init__.py": "from .core import charge"}, True),
+    ("pkg/core.py", "from pkg import charge\ncharge(1)", {"pkg/__init__.py": "from .other import charge"}, False),
+    ("lib.py", "def run():\n    from lib import charge\n    return charge(1)", {}, True),
+    ("lib.py", "def run():\n    from lib import charge\n    charge = print\n    charge(1)", {}, False),
+])
+def test_python_imported_callers(home, use, extra, broken):
+    old, new = [f"def charge({args}): return x\n" for args in ("x", "x, y")]
+    result = check.check({home: old}, {home: new}, lambda: {home: new, "use.py": use, **extra}.items())
+    assert [(c["file"], c["takes"]) for c in result["callers"]] == ([("use.py", "takes 2")] if broken else [])
+
+
+@pytest.mark.parametrize("receiver,base,lines", [
+    ("self", "", [3]), ("cls", "", [5, 8]), ("self", "(Other)", []), ("cls", "(Other)", []),
+])
+def test_python_method_callers(receiver, base, lines):
+    decorator = "@classmethod\n    " if receiver == "cls" else ""
+    old = f"""class A{base}:
+    {decorator}def charge({receiver}, x): return x
+    {decorator}def run({receiver}): return {receiver}.charge(1)
+    def unrelated(self, other): return other.charge(1)
+    @classmethod
+    def via_class(cls): return cls.charge(1)
+    def rebound(self):
+        self = other
+        return self.charge(1)
+"""
+    new = old.replace(", x)", ", x, y)")
+    result = check.check({"lib.py": old}, {"lib.py": new}, lambda: [("lib.py", new)])
+    assert [(c["line"], c["given"], c["takes"]) for c in result["callers"]] == [(line, 1, "takes 2") for line in lines]

@@ -195,6 +195,7 @@ class LLMClient:
     """Calls one model with one user's key."""
 
     def __init__(self, connection: Connection, context: Optional[int] = None):
+        self.validate: Optional[Callable[[], None]] = None
         self.connection = connection
         self.provider = dialect(connection)
         api_key, model, url = connection.api_key, connection.model, connection.base_url
@@ -229,6 +230,8 @@ class LLMClient:
             self.context = size
 
     async def list_models(self) -> List[ModelInfo]:
+        if self.validate:
+            self.validate()
         skip = re.compile(r"embed|whisper|tts|dall-e|moderation|rerank|transcri|image|audio|realtime|speech|veo|imagen|sora", re.I)
         out = []
         try:
@@ -254,6 +257,8 @@ class LLMClient:
         tools = tools or []
         attempts = 0
         while True:
+            if self.validate:
+                self.validate()
             try:
                 if self.provider.api == "anthropic":
                     reply = await self._anthropic(system, history, tools, on_text)

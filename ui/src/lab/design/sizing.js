@@ -1,3 +1,5 @@
+import { casterMass, tyreMass } from '../robots/models';
+
 /** Will it move, climb, last? Textbook sizing of a rover and an arm, in SI units. */
 const G = 9.81;
 
@@ -38,7 +40,7 @@ export function sizeRover(o) {
   const scale = volts / motor.volts; // a brushed motor's stall torque and top speed grow with voltage
   const stall = motor.stall * scale;
   const free = ((motor.rpm * 2 * Math.PI) / 60) * scale;
-  const mass = o.frame + battery.mass + motor.mass * o.driven + 0.06 + 0.04 * (o.driven === 4 ? 4 : 2.5) + o.load;
+  const mass = o.frame + battery.mass + motor.mass * o.driven + 0.06 + tyreMass * o.driven + (o.driven === 4 ? 0 : casterMass) + o.load;
   const roll = 0.03; // rolling resistance of small rubber wheels
   const need = (angle) => (mass * G * (Math.sin(angle) + roll * Math.cos(angle)) * o.wheel) / o.driven;
   const at = (angle) => { const t = need(angle); return { torque: t, speed: Math.max(0, free * (1 - t / stall)) * o.wheel, amps: motor.freeAmps + (motor.stallAmps * scale - motor.freeAmps) * Math.min(1, t / stall) }; };
@@ -46,6 +48,8 @@ export function sizeRover(o) {
   const hill = at((o.slope * Math.PI) / 180);
   const carried = o.driven === 4 ? 1 : 0.7; // share of the weight on driven wheels
   const byGrip = Math.atan(Math.max(0, o.grip * carried - roll)) * (180 / Math.PI);
+  hill.slips = o.slope > byGrip;
+  if (hill.slips) hill.speed = 0;
   const ratio = (stall * o.driven) / (mass * G * o.wheel);
   const byTorque = ratio >= 1 ? 90 : Math.max(0, Math.asin(ratio) * (180 / Math.PI) - 1.7);
   const each = /one per motor/.test(driver.name) ? 1 : o.driven / 2; // motors on one channel of the driver

@@ -18,11 +18,11 @@ const TOKEN = /\s*(?:(#.*)|(\d[\d_]*\.?\d*(?:[eE][+-]?\d+)?|\.\d+(?:[eE][+-]?\d+
 function tokens(code) {
   const out = [];
   const depth = [0];
-  let open = 0; // brackets: inside them a new line means nothing
+  const open = []; // brackets: inside them a new line means nothing
   code.replace(/\t/g, '    ').split('\n').forEach((raw, i) => {
     const line = i + 1;
     const text = raw.replace(/\s+$/, '');
-    if (!open) {
+    if (!open.length) {
       if (/^\s*(#.*)?$/.test(text)) return;
       const lead = text.match(/^ */)[0].length;
       if (lead > depth[depth.length - 1]) { depth.push(lead); out.push({ kind: 'in', line }); }
@@ -44,15 +44,18 @@ function tokens(code) {
       else if (m[3] !== undefined) out.push({ kind: 'text', value: m[3], line });
       else if (m[4] !== undefined) out.push({ kind: KEYWORDS.has(m[4]) ? 'key' : 'name', value: m[4], line });
       else {
-        if ('([{'.includes(m[5])) open += 1;
-        if (')]}'.includes(m[5])) open = Math.max(0, open - 1);
+        if ('([{'.includes(m[5])) open.push({ sign: m[5], line });
+        if (')]}'.includes(m[5])) {
+          const start = open.pop();
+          if (!start || '([{'.indexOf(start.sign) !== ')]}'.indexOf(m[5])) throw new CodeError('This closing bracket does not match.', line);
+        }
         out.push({ kind: 'sign', value: m[5], line });
       }
     }
-    if (!open) out.push({ kind: 'end', line });
+    if (!open.length) out.push({ kind: 'end', line });
   });
   const last = out.length ? out[out.length - 1].line : 1;
-  if (open) throw new CodeError('A bracket is opened but never closed.', last);
+  if (open.length) throw new CodeError(`The bracket "${open.at(-1).sign}" is never closed.`, open.at(-1).line);
   while (depth.pop()) out.push({ kind: 'out', line: last });
   out.push({ kind: 'eof', line: last });
   return out;
@@ -87,13 +90,13 @@ class Parser {
   program() {
     const body = [];
     while (this.now.kind !== 'eof') {
-      if (this.now.kind === 'in') throw new CodeError('This line is indented, but nothing above it needs that.', this.now.line);
       body.push(this.statement());
     }
     return body;
   }
 
   block(after) {
+    if (this.is('=')) throw new CodeError('Use == to compare two values.', this.now.line);
     this.need(':', `A colon ":" is missing at the end of the "${after}" line.`);
     if (this.now.kind !== 'end') { const one = this.simple(); this.finish(); return [one]; }
     this.at += 1;
@@ -112,6 +115,7 @@ class Parser {
   }
 
   statement() {
+    if (this.now.kind === 'in') throw new CodeError('Unexpected indentation. Remove the extra spaces.', this.now.line);
     const { line } = this.now;
     if (this.take('if')) {
       const branches = [[this.expression(), this.block('if')]];
@@ -382,7 +386,12 @@ export function show(v, inside) {
 }
 const KIND = (v) => (v === null || v === undefined ? 'nothing (None)' : typeof v === 'number' ? 'a number' : typeof v === 'string' ? 'a text' : typeof v === 'boolean' ? 'True or False' : v instanceof Map ? 'a dictionary' : Array.isArray(v) ? 'a list' : v instanceof Thing ? v.name : 'a function');
 const truth = (v) => (Array.isArray(v) ? v.length > 0 : v instanceof Map ? v.size > 0 : !!v);
-const same = (a, b) => (Array.isArray(a) && Array.isArray(b) ? a.length === b.length && a.every((x, i) => same(x, b[i])) : typeof a === 'boolean' && typeof b === 'number' ? Number(a) === b : typeof b === 'boolean' && typeof a === 'number' ? a === Number(b) : a === b);
+function same(a, b) {
+  if (a === b) return true;
+  if (a instanceof Map && b instanceof Map) return a.size === b.size && [...a].every(([k, v]) => b.has(k) && same(v, b.get(k)));
+  if (Array.isArray(a) && Array.isArray(b)) return (a instanceof Tuple) === (b instanceof Tuple) && a.length === b.length && a.every((x, i) => same(x, b[i]));
+  return num(a) === num(b);
+}
 const num = (v) => (typeof v === 'boolean' ? Number(v) : v);
 
 function form(v, spec) {
@@ -501,6 +510,7 @@ export function* run(code, names, modules = {}) {
         if (!Object.hasOwn(own.members, name)) fail(`${own.name} has no command "${name}".${near(name, Object.keys(own.members))}`, x.line);
         f = own.members[name];
       } else {
+        if (own instanceof Tuple && !['count', 'index'].includes(name)) fail(`A tuple cannot be changed with ${name}().`, x.line);
         const kind = Array.isArray(own) ? 'list' : own instanceof Map ? 'dict' : typeof own === 'string' ? 'text' : null;
         if (!kind || !Object.hasOwn(METHODS[kind], name)) fail(`${KIND(own)} has no command "${name}".`, x.line);
         const target = own;
@@ -565,8 +575,10 @@ export function* run(code, names, modules = {}) {
         for (const [sign, right] of x.chain) {
           const b = yield* value(right, scope);
           let ok;
-          if (sign === '==' || sign === 'is') ok = same(a, b);
-          else if (sign === '!=' || sign === 'is not') ok = !same(a, b);
+          if (sign === 'is') ok = a === b;
+          else if (sign === 'is not') ok = a !== b;
+          else if (sign === '==') ok = same(a, b);
+          else if (sign === '!=') ok = !same(a, b);
           else if (sign === 'in' || sign === 'not in') { const l = b; const there = at(x.line, () => (typeof l === 'string' ? l.includes(show(a)) : list(l).some((y) => same(a, y)))); ok = there === (sign === 'in'); } else {
             const p = num(a);
             const q = num(b);
@@ -601,7 +613,11 @@ export function* run(code, names, modules = {}) {
       line = s.line;
       if (s.is !== 'def') yield { line: s.line, vars: scope.vars };
       switch (s.is) {
-        case 'do': yield* value(s.value, scope); break;
+        case 'do': {
+          const v = yield* value(s.value, scope);
+          if (s.value.is === 'dot' && s.value.of.name === 'robot' && typeof v === 'function') fail(`Use robot.${s.value.name}() to run this command.`, s.line);
+          break;
+        }
         case 'set': { const v = yield* value(s.value, scope); for (const t of s.to) yield* assign(t, v, scope); break; }
         case 'change': {
           // a[i()] += 1 calls i() once: find the place first, then read and write it.

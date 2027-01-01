@@ -29,6 +29,7 @@ async function open(list) {
 const robotFiles = (all) => Object.keys(all).filter((n) => /\.(urdf|xml|mjcf)$/i.test(n) && /<(robot|mujoco)[\s>]/.test(new TextDecoder().decode(all[n].slice(0, 6000))));
 
 export default function OwnRobot({ query }) {
+  const [ready, setReady] = useState(false);
   const level = useLevel();
   const [source, setSource] = useState(null); // { file, xml, meshes }
   const [all, setAll] = useState(null);
@@ -105,15 +106,15 @@ export default function OwnRobot({ query }) {
       {own && (
         <div className="grid gap-5 xl:grid-cols-[minmax(0,1.5fr)_minmax(20rem,1fr)]">
           <div className="min-w-0 space-y-4">
-            <Stage build={build} again={own} eye={[own.middle[0] + d * 1.1, own.middle[1] + d * 0.8, own.middle[2] + d * 1.3]} target={own.middle} label="Your robot in 3D" className="h-[46vh] min-h-[20rem] xl:h-[34rem]" />
-            <div className="flex flex-wrap items-center gap-x-6 gap-y-3"><Toggle checked={own.loose} onChange={(v) => { own.letGo(v); again((n) => n + 1); }} label={own.joints.some((j) => j.motor !== null) ? 'Physics on: gravity pulls, motors hold' : 'Let go: gravity pulls'} /><Toggle checked={show.inside} onChange={(v) => setShow({ ...show, inside: v })} label="Physics shapes" /><Toggle checked={show.forces} onChange={(v) => setShow({ ...show, forces: v })} label="Contact forces" /><Button className="ml-auto" onClick={() => { own.back(); again((n) => n + 1); }}>Back to the start</Button></div>
+            <Stage onReady={setReady} build={build} again={own} eye={[own.middle[0] + d * 1.1, own.middle[1] + d * 0.8, own.middle[2] + d * 1.3]} target={own.middle} label="Your robot in 3D" className="h-[46vh] min-h-[20rem] xl:h-[34rem]" />
+            <fieldset disabled={!ready} className="flex flex-wrap items-center gap-x-6 gap-y-3"><Toggle checked={own.loose} onChange={(v) => { own.letGo(v); again((n) => n + 1); }} label={own.joints.some((j) => j.motor !== null) ? 'Physics on: gravity pulls, motors hold' : 'Let go: gravity pulls'} /><Toggle checked={show.inside} onChange={(v) => setShow({ ...show, inside: v })} label="Physics shapes" /><Toggle checked={show.forces} onChange={(v) => setShow({ ...show, forces: v })} label="Contact forces" /><Button className="ml-auto" onClick={() => { own.back(); again((n) => n + 1); }}>Back to the start</Button></fieldset>
             {own.broke && <ErrorNote>The simulation became unstable. That is nearly always a part with wrong mass or inertia.</ErrorNote>}
             <Panel title="First look"><ul className="space-y-3 text-sm">{missing.length > 0 && <Note kind="warn" title={`${missing.length} mesh ${missing.length === 1 ? 'file is' : 'files are'} missing`} why={`${missing.slice(0, 6).join(', ')}${missing.length > 6 ? ' and more' : ''}. The robot is shown without them. ${missing.some((m) => /\.dae$/i.test(m)) ? 'Collada files (.dae) cannot be shown: convert them to STL or OBJ.' : 'Open the whole folder to include them.'}`} />}{notes.map((n) => <Note key={n.title} {...n} />)}</ul></Panel>
           </div>
           <Panel title="Joints" className="xl:max-h-[52rem] xl:overflow-y-auto">
             <dl className="mb-5 grid grid-cols-3 gap-4"><Reading label="Joints" value={own.joints.length} /><Reading label="Weight" value={own.world.mass().toPrecision(3)} unit="kg" /><Reading label="Size" value={own.size.toPrecision(2)} unit="m" /></dl>
             {!own.joints.length && <p className="text-sm text-soft">This model has no joints that can move.</p>}
-            <div className="space-y-3">{own.joints.map((j) => { const [a, b] = j.limited ? [j.from, j.to] : j.slides ? [-0.5, 0.5] : [-Math.PI, Math.PI]; return <Slider key={j.id} label={j.name} unit={j.slides ? 'mm' : '°'} min={Math.round(deg(j, a) * 10) / 10} max={Math.round(deg(j, b) * 10) / 10} step={0.5} value={Math.round(deg(j, own.angle(j)) * 10) / 10} onChange={(v) => { own.set(j, rad(j, v)); again((n) => n + 1); }} hint={level === 'experienced' ? `${j.limited ? '' : 'no limits, '}${j.motor === null ? 'no motor' : j.strength ? `motor up to ${Number(j.strength.toPrecision(3))} ${j.slides ? 'N' : 'Nm'}` : 'motor'}` : undefined} />; })}</div>
+            <fieldset disabled={!ready} className="space-y-3">{own.joints.map((j) => { const [a, b] = j.limited ? [j.from, j.to] : j.slides ? [-0.5, 0.5] : [-Math.PI, Math.PI]; return <Slider key={j.id} label={j.name} unit={j.slides ? 'mm' : '°'} min={Math.round(deg(j, a) * 10) / 10} max={Math.round(deg(j, b) * 10) / 10} step={0.5} value={Math.round(deg(j, own.angle(j)) * 10) / 10} onChange={(v) => { own.set(j, rad(j, v)); again((n) => n + 1); }} hint={level === 'experienced' ? `${j.limited ? '' : 'no limits, '}${j.motor === null ? 'no motor' : j.strength ? `motor up to ${Number(j.strength.toPrecision(3))} ${j.slides ? 'N' : 'Nm'}` : 'motor'}` : undefined} />; })}</fieldset>
           </Panel>
         </div>)}
     </div>);

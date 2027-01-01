@@ -1,4 +1,5 @@
-import { part } from './circuit';
+import { boards } from './boards';
+import { boardPins, catalog, endpoint, part } from './circuit';
 
 const power = 'board.V', ground = 'board.GND';
 const lamp = [part('led'), part('resistor')];
@@ -243,6 +244,38 @@ void loop() {
 export function loadProject(project) {
   const { id, parts, wires, code, focus } = project;
   return { id, parts: parts.map(p => ({ ...p })), wires: wires.map(w => [...w]), code, focus, board: 'uno', burnt: [] };
+}
+
+const key = 'lab.bench';
+
+export function openProject(wanted) {
+  const find = id => projects.find(p => p.id === id);
+  let project = find(wanted);
+  try {
+    project ||= find(localStorage.getItem(key + '.last'));
+    const legacy = () => JSON.parse(localStorage.getItem(key));
+    project ||= find(legacy()?.id) || projects[0];
+    const saved = JSON.parse(localStorage.getItem(key + '.' + project.id)) || legacy();
+    if (saved?.id === project.id && boards[saved.board] && Array.isArray(saved.parts) &&
+      saved.parts.every(p => catalog[p.type]) && Array.isArray(saved.burnt) &&
+      Array.isArray(saved.wires) && typeof saved.code === 'string') return saved;
+  } catch { /* Storage can be unavailable. */ }
+  return loadProject(project || projects[0]);
+}
+
+export function saveProject(config) {
+  localStorage.setItem(key + '.' + config.id, JSON.stringify(config));
+  localStorage.setItem(key + '.last', config.id);
+}
+
+export function changeBoard(config, board) {
+  const valid = boardPins(boards[board]);
+  const removed = config.wires.filter(w => w.some(k => k.startsWith('board.') && !valid.includes(k.slice(6))));
+  if (removed.length) {
+    const list = removed.map(w => w.map(k => endpoint(boards[config.board], k)).join(' — '));
+    if (!window.confirm('Switch to ' + boards[board].name + ' and remove these wires?\n' + list.join('\n'))) return;
+  }
+  return { ...config, board, wires: config.wires.filter(w => !removed.includes(w)) };
 }
 
 export function checkTasks(project, runtime, done = []) {

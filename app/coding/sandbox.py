@@ -29,7 +29,9 @@ def sandbox_mode(settings: Settings) -> str:
 
 def network_policy(settings: Settings) -> str:
     """off, ask (a person approves each command that needs it) or on."""
-    return settings.sandbox_network or ("ask" if settings.is_owner else "off")
+    if not settings.is_owner:
+        return "off"
+    return settings.sandbox_network or "ask"
 
 
 _LOCALE = "en_US.UTF-8" if sys.platform == "darwin" else "C.UTF-8"

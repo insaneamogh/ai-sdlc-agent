@@ -83,7 +83,7 @@ class Settings(BaseSettings):
     # Lets the owner use the coding agents installed on this machine. `sdlc web` sets this. Never set it on a public server.
     local_agents: bool = False
     git_allowed_hosts: str = "github.com,gitlab.com,bitbucket.org,dev.azure.com"
-    # off, ask (each command that needs the network is asked for) or on. Empty: ask for the owner, off for others.
+    # Owner only: off, ask for each command (default), or on. Other accounts always have network off.
     sandbox_network: str = Field("", pattern="^(|off|ask|on)$")
     command_timeout_seconds: int = 180
     max_session_steps: int = 80

@@ -20,6 +20,10 @@ function free(root) {
   });
 }
 
+export function Controls({ ready, children }) {
+  return <fieldset id="lab-scene" tabIndex={-1} disabled={!ready} className="flex min-w-0 scroll-mt-16 focus:outline-none flex-wrap items-center gap-2 disabled:opacity-60">{children}</fieldset>;
+}
+
 /**
  * A 3D view. Everything in the lab that is 3D goes through here, so light, camera, labels and clean-up are the same.
  *
@@ -30,12 +34,13 @@ function free(root) {
  *   light(id | null): makes one pickable object glow, look(eye, target): moves the camera there.
  * Y is up. dt is in seconds and never more than 0.05.
  */
-export default function Stage({ build, again, onPick, eye = [3, 2.2, 4], target = [0, 0.5, 0], floor = true, label, className, children }) {
+export default function Stage({ build, again, onReady, onPick, eye = [3, 2.2, 4], target = [0, 0.5, 0], floor = true, label, className, children }) {
   const box = useRef(null);
   const words = useRef(null);
   const latest = useRef({});
   latest.current = { build, onPick };
   const [broken, setBroken] = useState(false);
+  const [attempt, retry] = useState(0);
   const from = JSON.stringify([eye, target, floor]);
 
   useEffect(() => {
@@ -44,7 +49,11 @@ export default function Stage({ build, again, onPick, eye = [3, 2.2, 4], target 
     let renderer;
     try {
       renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true, powerPreference: 'low-power' });
-    } catch { setBroken(true); return undefined; }
+    } catch { setBroken(true); onReady?.(false); return undefined; }
+    setBroken(false);
+    onReady?.(true);
+    const lost = () => { renderer.setAnimationLoop(null); setBroken(true); onReady?.(false); };
+    renderer.domElement.addEventListener('webglcontextlost', lost);
     renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
     renderer.shadowMap.enabled = true;
     renderer.shadowMap.type = THREE.PCFShadowMap;
@@ -172,6 +181,7 @@ export default function Stage({ build, again, onPick, eye = [3, 2.2, 4], target 
     });
     return () => {
       renderer.setAnimationLoop(null);
+      renderer.domElement.removeEventListener('webglcontextlost', lost);
       fit.disconnect();
       watch.disconnect();
       made.dispose?.();
@@ -184,13 +194,16 @@ export default function Stage({ build, again, onPick, eye = [3, 2.2, 4], target 
       renderer.forceContextLoss();
       renderer.domElement.remove();
     };
-  }, [again, from, label]);
+  }, [again, from, label, attempt, onReady]);
 
   return (
     <div ref={box} className={cx('relative min-h-0 overflow-hidden rounded-xl border border-line bg-sunk', className)}>
-      {broken && <p className="grid h-full place-items-center p-6 text-center text-sm text-soft">This browser cannot draw 3D (WebGL is off or not supported).</p>}
+      {broken && <div className="absolute inset-0 z-10 grid place-content-center gap-3 bg-sunk p-6 text-center text-sm text-soft">
+        <p>The 3D view needs WebGL. Turn it on in your browser.</p>
+        <button type="button" className="link" onClick={() => retry(attempt + 1)}>Try again</button>
+      </div>}
       <div ref={words} className="pointer-events-none absolute inset-0 overflow-hidden" />
-      {children}
+      {!broken && children}
     </div>
   );
 }

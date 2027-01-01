@@ -100,8 +100,8 @@ function Firmware({ id, h, onOpen, isNew }) {
       <div className="grid grid-cols-1 gap-6 md:grid-cols-2 xl:grid-cols-3">
         {rows && (
           <Panel title={<span className="flex items-center gap-2"><Timer size={16} className="text-soft" aria-hidden />One round of the loop</span>} aside={<Place file={short(rows.file)} line={rows.line} onOpen={() => onOpen(rows.file, rows.line)} />}>
-            <p className="text-3xl font-semibold tabular-nums">{rows.pause >= 1000 ? rows.pause / 1000 : rows.pause}<span className="ml-1 text-sm font-normal text-soft">{rows.pause >= 1000 ? 's' : 'ms'} of standing still</span></p>
-            <p className="mt-2 text-sm leading-relaxed text-soft">{rows.pause === 0 ? 'There is no fixed pause that every round goes through.' : isNew ? `So it looks at its sensors at most ${Math.max(1, Math.round(1000 / rows.pause)).toLocaleString()} ${1000 / rows.pause < 1.5 ? 'time' : 'times'} a second, and does nothing in between.` : `At most ${(1000 / rows.pause).toLocaleString('en', { maximumFractionDigits: 1 })} rounds a second from fixed delays alone. The work itself comes on top.`}{rows.clock && ' It also looks at the clock.'}</p>
+            <p className="text-3xl font-semibold tabular-nums">{rows.pause >= 1000 ? rows.pause / 1000 : rows.pause}<span className="ml-1 text-sm font-normal text-soft">{rows.pause >= 1000 ? 's' : 'ms'} of time spent waiting in each loop</span></p>
+            <p className="mt-2 text-sm leading-relaxed text-soft">{rows.pause === 0 ? 'No fixed delay was found in every loop.' : isNew ? 'The program waits during a delay. A motor can keep running while it waits.' : 'This adds up fixed delays only. Other work takes extra time.'}{rows.clock && ' It also looks at the clock.'}</p>
             {rows.delays.length > 0 && <ul className="mt-3 space-y-1 text-xs text-faint">{rows.delays.map((d, i) => <li key={i}>{d.ms} ms in line {d.line}{!d.always && ', only sometimes'}</li>)}</ul>}
           </Panel>)}
         <Panel title={<span className="flex items-center gap-2"><Cable size={16} className="text-soft" aria-hidden />Wires that carry data</span>}>

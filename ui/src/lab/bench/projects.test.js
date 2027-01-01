@@ -1,5 +1,8 @@
-import { it, expect } from 'vitest';
-import { projects, loadProject, checkTasks } from './projects';
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import Bench, { Inspector } from './Bench';
+import { it, expect, vi } from 'vitest';
+import { projects, loadProject, checkTasks, openProject, saveProject, changeBoard } from './projects';
 import { createSketch } from './sketch';
 
 for (const project of projects) it('runs and completes ' + project.id, () => {
@@ -44,4 +47,49 @@ it('uses a changed obstacle distance on the next trigger', () => {
   s.refresh(); s.advance(50000);
   expect(s.plot.at(-1)).toBeCloseTo(10, 1);
   expect(s.circuit.readings.buzzer.hz).toBe(880);
+});
+
+it('keeps the old bench when another project opens first and restores each project', () => {
+  const old = { ...loadProject(projects[0]), code: 'void loop(){delay(12);}', burnt: ['led'] };
+  const store = new Map([['lab.bench', JSON.stringify(old)]]);
+  vi.stubGlobal('localStorage', { getItem: k => store.get(k) ?? null, setItem: (k, v) => store.set(k, v) });
+  try {
+    const second = openProject(projects[1].id);
+    second.code = 'void loop(){delay(15);}';
+    second.wires = [];
+    saveProject(second);
+    expect(openProject()).toEqual(second);
+    expect(openProject(old.id)).toEqual(old);
+    saveProject({ ...old, code: second.code });
+    expect(openProject().id).toBe(old.id);
+    expect(openProject(projects[1].id)).toEqual(second);
+  } finally { vi.unstubAllGlobals(); }
+});
+
+it('names the removed wires before switching boards and lets the user cancel', () => {
+  const config = { ...loadProject(projects[0]), board: 'esp32', wires: [['board.25', 'led.anode'], ['board.GND', 'led.cathode']] };
+  const confirm = vi.fn().mockReturnValueOnce(false).mockReturnValueOnce(true);
+  vi.stubGlobal('window', { confirm });
+  try {
+    expect(changeBoard(config, 'uno')).toBeUndefined();
+    expect(confirm.mock.calls[0][0]).toMatch(/Pin 25.*led · anode/);
+    expect(confirm.mock.calls[0][0]).not.toContain('cathode');
+    expect(changeBoard(config, 'uno').wires).toEqual([config.wires[1]]);
+    expect(config.wires).toHaveLength(2);
+  } finally { vi.unstubAllGlobals(); }
+});
+
+it('puts motor readings beside the sketch with jumps in both directions', () => {
+  const html = renderToStaticMarkup(createElement(Bench, { start: 'motor' }));
+  expect(html).toMatch(/id="lab-scene"[^>]*focus:outline-none.*>Run<.*>Reset<.*Edit code.*Shaft speed.*Inspect part.*id="lab-code"[^>]*focus:outline-none.*View circuit.*Arduino sketch/s);
+});
+
+it('rounds motor readings to three significant digits and keeps zero plain', () => {
+  const config = loadProject(projects.find(p => p.id === 'motor'));
+  const sketch = createSketch(config);
+  const readings = () => renderToStaticMarkup(createElement(Inspector, { config, circuit: sketch.circuit }))
+    .split('</dl>')[0].replace(/<[^>]+>/g, '');
+  expect(readings()).toContain('Shaft speed0rpm');
+  sketch.advance(800000);
+  expect(readings()).toBe('Voltage4.65VCurrent159mAShaft speed1,460rpm');
 });

@@ -15,6 +15,10 @@ describe('motor and transmission', () => {
     expect(6 * m.current).toBeCloseTo(m.power + m.heat + 0.003 * m.omega);
     expect(p.motor(0, 0).efficiency).toBe(0);
   });
+  it('stalls exactly at 27 mNm on 3 V', () => {
+    expect(p.motor(3, 0.027).omega).toBe(0);
+    expect(p.motor(3, 0.026999).omega).toBeGreaterThan(0);
+  });
   it('finds the maximum efficiency inside the load range', () => {
     const { peak, peakLoad } = p.motor(8, 0);
     expect(p.motor(8, peakLoad).efficiency).toBeCloseTo(peak, 8);

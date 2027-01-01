@@ -15,3 +15,18 @@ export const Slider = ({ label, value, onChange, min, max, step = 1, unit = '', 
 export const Reading = ({ label, value, unit, tone }) => (
   <div className="min-w-0"><dt className="truncate text-xs text-faint">{label}</dt><dd className={`truncate text-lg tabular-nums ${tone || 'text-ink'}`}>{value}{unit && <span className="ml-1 text-xs text-soft">{unit}</span>}</dd></div>
 );
+
+export function Readings({ values }) {
+  return <dl className="flex flex-wrap gap-x-6 gap-y-1">
+    {values.map(([label, value, unit]) => <Reading key={label} label={label} value={value} unit={unit} />)}
+  </dl>;
+}
+
+export function Jump({ code, bench }) {
+  const target = code ? 'lab-code' : 'lab-scene';
+  return <button type="button" className={`link text-sm ${bench ? 'lg:hidden' : 'xl:hidden'}`} onClick={() => {
+    const el = document.getElementById(target);
+    el.focus({ preventScroll: true });
+    el.scrollIntoView();
+  }}>{code ? 'Edit code' : bench ? 'View circuit' : 'View robot'}</button>;
+}
