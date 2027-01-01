@@ -7,19 +7,18 @@ import { Button, CopyButton, Select, cx } from '../../coding/ui';
 import { Code, Panel } from '../../understand/parts';
 import { boards } from './boards';
 import { boardPins, catalog, createCircuit, endpoint, part, terminals } from './circuit';
-import { checkTasks, loadProject, projects } from './projects';
+import { changeBoard, checkTasks, loadProject, openProject, projects, saveProject } from './projects';
 import { createSketch } from './sketch';
 import { finish } from '../progress';
 import { buildBench, wireColor } from './scene';
 
-const key = 'lab.bench';
 const units = {
   resistor: p => p.ohms + ' Ω', capacitor: p => +(p.farads * 1e6).toFixed(2) + ' µF',
   supply: p => p.volts + ' V', pot: () => '10 kΩ', ldr: p => p.lux + ' lux',
   led: () => '20 mA max', motor: () => '10 Ω', servo: () => '180°',
 };
 const name = p => catalog[p.type][0] + (p.id === p.type ? '' : ' · ' + p.id);
-const fmt = n => Number(n.toFixed(3)).toLocaleString('en', { maximumFractionDigits: 3 });
+const fmt = n => !Number.isFinite(n) ? '—' : Number(n.toFixed(3)).toLocaleString('en', { maximumFractionDigits: 3 });
 const small = 'text-xs leading-5 text-soft';
 const hints = {
   led: ['Current enters the anode and leaves the cathode. Put a resistor in the same path.', 'Piecewise model with a 1.9 V knee, 5 Ω slope and a 20 mA peak limit.'],
@@ -36,19 +35,6 @@ const hints = {
   supply: ['Join the minus leg to board GND so both share a zero point.', 'A voltage source with 0.2 Ω internal resistance.'],
   diode: ['Current flows from anode to cathode.', 'Forward knee at 0.65 V with 1 Ω dynamic resistance. Reverse breakdown is omitted.'],
 };
-
-/** `wanted` is a project someone followed a link to. Otherwise the bench is as it was left. */
-function initial(wanted) {
-  const asked = projects.find(p => p.id === wanted);
-  try {
-    if (typeof window === 'undefined') return loadProject(projects[0]);
-    const c = JSON.parse(localStorage.getItem(key));
-    if (asked && c?.id !== asked.id) return loadProject(asked);
-    if (c && Array.isArray(c.parts) && Array.isArray(c.burnt) && projects.some(p => p.id === c.id) && boards[c.board] && Array.isArray(c.wires) &&
-      c.parts.every(p => catalog[p.type]) && typeof c.code === 'string') return c;
-  } catch { /* Storage may be disabled. */ }
-  return loadProject(asked || projects[0]);
-}
 
 function Editor({ code, change, line, id }) {
   const box = useRef(null);
@@ -114,7 +100,7 @@ function Buzzer({ hz }) {
 function Inspector({ config, circuit, select, update, remove, replace, deep, pick, from }) {
   const p = config.parts.find(x => x.id === config.focus);
   if (!p) return <p className="p-4 text-sm text-soft">Add a part below to inspect it.</p>;
-  const r = circuit.readings[p.id];
+  const r = circuit.readings[p.id] || {};
   const set = changes => update(p.id, changes);
   const extra = {
     motor: ['Shaft speed', r.speed * 30 / Math.PI, 'rpm'], servo: ['Angle', r.angle, '°'],
@@ -132,11 +118,11 @@ function Inspector({ config, circuit, select, update, remove, replace, deep, pic
         {p.type === 'button' && <Button aria-pressed={p.pressed} kind={p.pressed ? 'primary' : 'plain'} onClick={() => set({ pressed: !p.pressed })}>{p.pressed ? 'Release' : 'Press button'}</Button>}
         {p.type === 'motor' && <Button aria-pressed={p.locked} onClick={() => set({ locked: !p.locked })}>{p.locked ? 'Free shaft' : 'Lock shaft'}</Button>}
       </div>
-      <dl className="grid grid-cols-3 gap-2">
+      {circuit.readings[p.id] && <dl className="grid grid-cols-3 gap-2">
         <Reading label="Voltage" value={fmt(r.voltage)} unit="V" />
         <Reading label="Current" value={fmt(1000 * r.current)} unit="mA" />
         {extra && <Reading label={extra[0]} value={fmt(extra[1])} unit={extra[2]} />}
-      </dl>
+      </dl>}
       {p.type === 'pot' && <Slider label="Knob position" unit="%" value={Math.round(p.position * 100)} min={0} max={100} onChange={v => set({ position: v / 100 })} />}
       {p.type === 'ldr' && <Slider label="Light level" unit="lux" value={p.lux} min={1} max={500} onChange={lux => set({ lux })} />}
       {p.type === 'sonar' && <Slider label="Obstacle distance" unit="cm" value={Math.round(p.distance * 100)} min={2} max={400} onChange={v => set({ distance: v / 100 })} />}
@@ -245,7 +231,7 @@ function Monitor({ runtime, refresh }) {
 
 export default function Bench({ start: wanted }) {
   const level = useLevel(), deep = level === 'experienced';
-  const [config, setConfig] = useState(() => initial(wanted));
+  const [config, setConfig] = useState(() => openProject(wanted));
   const [idle, setIdle] = useState(() => createCircuit(config));
   const [runtime, setRuntime] = useState(null);
   const [running, setRunning] = useState(false);
@@ -266,7 +252,7 @@ export default function Bench({ start: wanted }) {
   const sceneKey = JSON.stringify([config.board, config.parts.map(p => [p.id, p.ohms]), config.wires]);
 
   useEffect(() => {
-    try { localStorage.setItem(key, JSON.stringify(config)); setSaved(true); }
+    try { saveProject(config); setSaved(true); }
     catch { setSaved(false); }
   }, [config]);
   useEffect(() => {
@@ -346,19 +332,15 @@ export default function Bench({ start: wanted }) {
       select(k);
     }
   }
-  function changeBoard(value) {
-    const valid = boardPins(boards[value]);
-    reset({ ...config, board: value, wires: config.wires.filter(w => w.every(k => !k.startsWith('board.') || valid.includes(k.slice(6)))) });
-  }
   const issues = [error, ...circuit.faults].filter(Boolean);
   return (
     <div className="min-w-0 space-y-4">
       <div className="panel space-y-3 p-4">
         <div className="flex flex-wrap items-center gap-2">
-          <Select className="min-w-0 flex-[2_1_14rem]" aria-label="Bench project" value={project.id} onChange={e => reset(loadProject(projects.find(p => p.id === e.target.value)))}>
+          <Select className="min-w-0 flex-[2_1_14rem]" aria-label="Bench project" value={project.id} onChange={e => reset(openProject(e.target.value))}>
             {projects.map((p, i) => <option key={p.id} value={p.id}>{String(i + 1).padStart(2, '0')} · {p.title}</option>)}
           </Select>
-          <Select className="min-w-0 flex-[1_1_12rem]" aria-label="Microcontroller board" value={config.board} onChange={e => changeBoard(e.target.value)}>
+          <Select className="min-w-0 flex-[1_1_12rem]" aria-label="Microcontroller board" value={config.board} onChange={e => { const next = changeBoard(config, e.target.value); if (next) reset(next); }}>
             {Object.entries(boards).map(([k, b]) => <option key={k} value={k}>{b.name} · {b.volts} V</option>)}
           </Select>
           <Button kind="quiet" onClick={() => reset(loadProject(project))}>Restore project</Button>
@@ -380,7 +362,7 @@ export default function Bench({ start: wanted }) {
         <Select className="!w-auto !py-2" aria-label="Simulation speed" value={speed} onChange={e => setSpeed(+e.target.value)}>
           {[.1, .5, 1, 2, 5].map(n => <option key={n} value={n}>{n}×</option>)}
         </Select>
-        {config.parts.some(p => p.type === 'buzzer') && <Buzzer hz={running ? Math.max(...Object.values(circuit.readings).map(r => r.hz || 0)) : 0} />}
+        {config.parts.some(p => p.type === 'buzzer') && <Buzzer hz={running && circuit.solved ? Math.max(...Object.values(circuit.readings).map(r => r.hz || 0)) : 0} />}
         <span className="ml-auto font-mono text-xs tabular-nums text-soft">{running ? 'Running' : runtime ? 'Paused' : 'Ready'} · {((runtime?.us || 0) / 1e6).toFixed(3)} s</span>
       </div>
       {issues.length > 0 && <ul role="alert" className="space-y-1.5 rounded-xl border border-warn/30 bg-warn/5 p-3 text-sm">
@@ -419,7 +401,7 @@ export default function Bench({ start: wanted }) {
           <p>{board.name} uses {board.volts} V. {config.board === 'uno' ? 'Keep each pin at or below 20 mA. Use pins 3, 5, 6, 9, 10 or 11 to fade a light.' : 'Keep 5 V away from the pins. Some pins can only read signals. The starter projects use Uno pin numbers.'}</p>
           <p>Dots show which way current flows. The holes help place parts. Add wires for every connection. The readings average fast pulses. Current is measured in milliamps (mA). The clock and motors are simplified, so a real board can behave differently.</p>
         </>}
-        <p>Reset restarts the clock and sketch. A burned LED stays broken until replaced. Changing projects loads the starter circuit. Switching boards drops wires to missing pins. The bench saves only your current setup.</p>
+        <p>Reset restarts the clock and sketch. A burned LED stays broken until replaced. Each project saves separately in this browser. Restore project replaces your changes with the starter circuit.</p>
         <p>The editor supports a subset of Arduino C++. It skips known library headers. Pointers, classes beyond Servo and extra libraries are unavailable. Buzzer audio is optional.</p>
       </details>
       <details className="panel space-y-3 p-4 text-sm leading-relaxed text-soft">

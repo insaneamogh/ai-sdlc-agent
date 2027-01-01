@@ -20,7 +20,7 @@ export function libraries(rt, { val, cast, text }) {
   function make(type, args) {
     const a = args.map((x) => x.v);
     const o = { lib: type };
-    if (type === 'Servo') Object.assign(o, { angle: 90 });
+    if (type === 'Servo') Object.assign(o, { angle: 90, pulse: 1500, min: 544, max: 2400 });
     else if (type === 'NewPing') Object.assign(o, { trig: a[0], echo: a[1], most: a[2] ?? 500 });
     else if (['Ultrasonic', 'HCSR04', 'UltraSonicDistanceSensor'].includes(type)) Object.assign(o, { trig: a[0], echo: a[1] ?? a[0], most: 400 });
     else if (type === 'AF_DCMotor') Object.assign(o, { port: a[0], speed: 0, way: 0 });
@@ -55,7 +55,10 @@ export function libraries(rt, { val, cast, text }) {
   function* call(o, name, args, line) {
     const a = args.map((x) => x.v);
     const type = o.lib;
-    if (type === 'Servo') { if (['attached', 'writeMicroseconds'].includes(name)) { if (name === 'attached') return val(+(o.pin !== undefined)); return yield* rt.builtin('Servo.write', [val(a[0] > 200 ? ((a[0] - 544) * 180) / (2400 - 544) : a[0])], line, o); } return yield* rt.builtin(`Servo.${name}`, args, line, o); }
+    if (type === 'Servo') {
+      if (name === 'attached') return val(+(o.pin !== undefined));
+      return yield* rt.builtin('Servo.' + name, args, line, o);
+    }
     if (['NewPing', 'Ultrasonic', 'HCSR04', 'UltraSonicDistanceSensor'].includes(type)) {
       if (name === 'convert_cm') return uint(Math.floor(a[0] / 57));
       if (name === 'convert_in') return uint(Math.floor(a[0] / 146));
@@ -125,7 +128,7 @@ export function libraries(rt, { val, cast, text }) {
       }
       if (/^(set|emitters|reset)/.test(name)) return val(0);
     }
-    if (o.lib === '?') { rt.note(`${o.type}.${name}() does nothing here: this lab does not have that library.`, line); return val(0); }
+    if (o.lib === '?') { rt.note(`${o.type}.${name}() was skipped because the library is missing.`, line); return val(0); }
     return fail(line, `${type} has no method named ${name} in this lab.`);
   }
   return { make, call };

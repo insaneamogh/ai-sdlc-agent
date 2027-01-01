@@ -69,3 +69,45 @@ describe('the C++ people write for real boards', () => {
     expect(() => s.advance(1e5)).toThrow(/ended/);
   });
 });
+
+it('rejects unsupported wide integers before shifting or wrapping', () => {
+  expect(() => run('Serial.println(uint64_t(1) << 40);')).toThrow(/64-bit.*not supported/);
+  expect(() => run('uint64_t x=0; --x; Serial.println(x<1);')).toThrow(/64-bit.*not supported/);
+});
+
+it('respects buffer byte counts, pointer width and unsigned delays', () => {
+  expect(run(`char buf[8]; Serial.println(snprintf(buf,4,"abcdef")); Serial.println(buf);
+    byte a[]={7,8,9}; memset(a,0,1); Serial.println(a[2]); Serial.println(sizeof(void*));
+    delay(-1); Serial.println(1);`, '', { board: 'esp32' })).toBe('6|abc|9|4');
+  expect(run('delay(-1); Serial.println(1);')).toBe('');
+});
+
+it('reads flash tables by address and copies edited Strings with a terminator', () => {
+  expect(run(`Serial.println(pgm_read_byte(&wave[1])); Serial.println(pgm_read_word(words+1));
+    Serial.println(pgm_read_float_near(values)); Serial.println(pgm_read_dword(big));
+    String s=F("hello"); s[0]='H'; char buf[4]; s.toCharArray(buf,4); Serial.println(buf);`,
+  `const byte wave[] PROGMEM={1,23}; const word words[] PROGMEM={0,4567};
+   const float values[] PROGMEM={1.25}; const uint32_t big[] PROGMEM={70000};`)).toBe('23|4567|1.25|70000|Hel');
+});
+
+it('shares EEPROM bytes across numbers, updates and struct copies', () => {
+  expect(run(`Data d={513,1.25}; EEPROM.put(7,d); d.x=0; d.y=0;
+    Serial.println(EEPROM.read(8)); EEPROM.update(7,9); EEPROM.write(8,3); EEPROM.get(7,d);
+    Serial.println(d.x); Serial.println(d.y); float f; EEPROM.get(9,f); Serial.println(f);
+    EEPROM.put(0,1234); Serial.println(EEPROM.read(0));`,
+  '#include <EEPROM.h>\nstruct Data { int x; float y; };')).toBe('2|777|1.25|1.25|210');
+});
+
+it('keeps missing headers from masking unrelated mistakes in Run', () => {
+  for (const body of ['sonar.read();', 'Serail.println(42);', 'digitalWriet(3,HIGH);', 'Serial.println(mispelt);', 'BadType obj;']) {
+    expect(() => run(body, '#include <Wire.h>', { loose: true })).toThrow(/Line 2. Unknown/);
+  }
+  expect(() => run('Serial.println(1/0);', '', { loose: true })).toThrow(/Line 2.*divide by zero/);
+  const s = createSketch({ loose: true, code: '#include <Wire.h>\nvoid setup(){\nWire.begin();\n} void loop(){}' }).advance(10000);
+  expect([...s.notes]).toEqual([[expect.stringContaining('Wire.begin'), 3]]);
+});
+
+it('reads a number back from an ESP32 EEPROM block', () => {
+  expect(run('EEPROM.begin(1024); uint32_t n=70000; EEPROM.put(20,n); EEPROM.commit(); n=0; EEPROM.get(20,n); Serial.println(n);',
+    '#include <EEPROM.h>', { board: 'esp32' })).toBe('70000');
+});

@@ -1,5 +1,8 @@
 import { beforeAll, describe, expect, it } from 'vitest';
 import load from '@mujoco/mujoco';
+import React from 'react';
+import { renderToString } from 'react-dom/server';
+import { Loose, Notices, Source } from './Run';
 import { guesses, Session, settle } from './session';
 import { jointsOf, START } from './wired';
 
@@ -50,6 +53,43 @@ describe('a program from outside on the simulated robot', () => {
     expect(s.progress().gone).toBeGreaterThan(1.5);
     s.free();
   });
+  it('shows the verdict only for the program and wiring actually tested', async () => {
+    const program = { code: follow, files: {}, machine: line };
+    const wiring = { ...START, dark: 0 };
+    const found = { ...await settle(mj, program, none, { wiring }), code: follow };
+    const render = props => renderToString(React.createElement(Loose, { machine: line, wiring, found, code: follow, ...props }));
+    expect(render({})).toContain('passed the course test');
+    expect(render({ code: DRIVE })).toContain('Test this wiring');
+    expect(render({ wiring: START })).toContain('Test this wiring');
+    const s = new Session(mj, program, none, { wiring, paused: true });
+    s.advance(.1);
+    expect(s.status).toBe('paused');
+    expect(s.time).toBe(0);
+    s.free();
+  });
+  it('opens the editor at executable code after the header', () => {
+    const program = { main: 'r.ino', code: '// intro\nint x;\nvoid setup(){}\nvoid loop(){}', texts: { 'wheel.h': '// header\nint speed;' } };
+    const render = jump => renderToString(React.createElement(Source, { program, code: program.code, status: 'ready', jump, changeCode: () => {} }));
+    expect(render()).toMatch(/data-line="3"[^>]*bg-brand/);
+    expect(render({ file: 'r.ino', line: 4 })).toMatch(/data-line="4"[^>]*bg-brand/);
+    const header = render({ file: 'wheel.h', line: 2 });
+    expect(header).toContain('wheel.h');
+    expect(header).toMatch(/data-line="2"[^>]*bg-brand/);
+  });
+  it('withdraws a good line score if the sketch crashes before the trial ends', async () => {
+    const code = follow.replace('bool l', 'if(millis()>8000){int a[1]; a[2]=1;} bool l');
+    const wiring = { ...START, dark: 0 };
+    const result = await settle(mj, { code, files: {}, machine: line }, none, { wiring });
+    expect(result.tried).toBe(1);
+    expect(result.works).toBe(false);
+  });
+  it('shows the physical sensor strip and the applied wheel duties after swaps', () => {
+    const wiring = { ...START, mirror: true, cross: true };
+    const s = play({ code: DRIVE + 'void loop(){wheels(255,0);}', machine: line }, { wiring }, .1);
+    expect(s.wires.strip().map(e => [e.name, e.pin])).toEqual([['rightSensor', 12], ['middleSensor', 9], ['leftSensor', 8]]);
+    expect(s.machine.duty).toEqual([0, 1]);
+    s.free();
+  });
   it('does not claim a wiring when the program itself is wrong', async () => {
     const best = await settle(mj, { code: `${DRIVE}void loop() { if (digitalRead(8) || digitalRead(12)) wheels(90, 90); else wheels(110, 110); }`, files: {}, machine: line }, none);
     expect(best.works).toBe(false);
@@ -92,6 +132,9 @@ describe('a program from outside on the simulated robot', () => {
   it('pauses and goes on line by line', () => {
     const s = play({ code: `${DRIVE}int n = 0;\nvoid loop() {\n  n++;\n  delay(200);\n}`, machine: { ...base, parts: BOTH } }, { place: 'empty' }, 0.5);
     s.status = 'paused';
+    const before = s.sketch.us;
+    s.step('void loop(){}');
+    expect(s.sketch.us).toBe(before);
     const lines = new Set();
     for (let i = 0; i < 6; i += 1) { s.step(); lines.add(s.sketch.line); }
     expect([...lines]).toEqual(expect.arrayContaining([5, 6]));
@@ -107,4 +150,59 @@ it('knows which servo is which joint', () => {
 });
 it('tries only what the code leaves open', () => {
   expect(guesses({ ...base, follows: 'line', parts: [...BOTH, eye('left', 8), eye('right', 9)] })).toEqual([{ ...START, dark: 1 }, { ...START, dark: 0 }, { ...START, dark: 1, close: true }, { ...START, dark: 0, close: true }]);
+});
+
+it('keeps a continuous servo still at 1500 microseconds', () => {
+  const wheel = { ...BOTH[0], how: 'servo', pins: { signal: 9 } };
+  const s = play({ machine: { ...base, parts: [wheel] }, code: 'Servo l; void setup(){l.attach(9); l.write(1500);} void loop(){}' }, {}, .1);
+  expect(s.machine.duty[0]).toBe(0);
+  s.free();
+});
+
+it('uses the declared chip for macros, bus pins and output limits', () => {
+  const machine = { ...base, parts: [motor('left', 'left', 2, 3, 34)] };
+  const code = `void setup(){
+#ifdef ARDUINO_AVR_MEGA2560
+  Serial.println(SDA); Serial.println(SCL); Serial.println(MOSI); Serial.println(MISO); Serial.println(SCK);
+#endif
+  pinMode(34,OUTPUT); analogWrite(34,255);
+} void loop(){}`;
+  const s = play({ machine, code, chip: 'atmega2560' }, {}, .1);
+  expect(s.sketch.serial).toBe('20\n21\n51\n50\n52\n');
+  s.free();
+  for (const chip of ['esp32', 'atmega328p']) {
+    const t = play({ machine, code, chip }, {}, .1);
+    expect(t.wires.pins[34]).toBeUndefined();
+    expect([...t.wires.told].join()).toMatch(chip === 'esp32' ? /Input only/ : /unavailable/);
+    t.free();
+  }
+});
+
+it('keeps one masked button edge and drops pending edges on detach', () => {
+  const machine = { form: 'board', parts: [{ kind: 'button', pins: { signal: 2 } }] };
+  const code = `int hits=0; void hit(){hits++;}
+    void setup(){pinMode(2,INPUT_PULLUP); attachInterrupt(digitalPinToInterrupt(2),hit,FALLING);
+      noInterrupts(); delay(100); interrupts(); delay(100); noInterrupts(); delay(100);
+      detachInterrupt(digitalPinToInterrupt(2)); interrupts();}
+    void loop(){delay(100);}`;
+  const s = play({ machine, code }, {}, .01);
+  const press = value => { s.wires.levels.set(2, value); s.sketch.advance(10000); };
+  press(1); press(0); press(1);
+  expect(s.sketch.get('hits')).toBe(0);
+  s.sketch.advance(180000);
+  expect(s.sketch.get('hits')).toBe(1);
+  press(0); press(1); s.sketch.advance(100000);
+  press(0); press(1);
+  expect(s.sketch.get('hits')).toBe(1);
+  s.free();
+});
+
+it('lists the skipped library and command with their lines on Run', () => {
+  const s = play({ machine: { form: 'board', parts: [] }, code: '#include <Wire.h>\nvoid setup(){\nWire.begin();\n} void loop(){}' }, {}, .01);
+  const { program, notes } = s.sketch;
+  const html = renderToString(React.createElement(Notices, { notes: [], skipped: [...program.missing, ...notes], files: program.titles }));
+  expect(html).toContain('Incomplete simulation');
+  expect(html).toContain('Line 1. Wire');
+  expect(html).toContain('Line 3. Wire.begin()');
+  s.free();
 });

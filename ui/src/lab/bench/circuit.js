@@ -36,8 +36,11 @@ function eliminate(rows) {
 // MNA branch convention: current from a to b, V(a)-V(b) = E + R I.
 function solve(edges, size) {
   const n = size + edges.filter(e => e.source).length;
-  let x;
-  for (let iter = 0; iter < 24; iter++) {
+  const seen = new Set();
+  for (let iter = 0; iter < 4 * n + 24; iter++) {
+    const state = edges.map(e => e.diode ? +e.on : e.clamp).join(',');
+    if (seen.has(state)) return;
+    seen.add(state);
     const m = Array.from({ length: n }, () => new Float64Array(n + 1));
     for (let i = 0; i < size; i++) m[i][i] = 1e-12;
     let k = size;
@@ -63,20 +66,26 @@ function solve(edges, size) {
       }
     }
     m[0].fill(0); m[0][0] = 1;
-    x = eliminate(m);
-    let changed = false;
+    const x = eliminate(m);
+    if (!x.every(Number.isFinite)) return;
+    // Switch only the branch furthest outside its valid voltage range.
+    let change, worst = 1e-10;
     for (const e of edges) {
       const drop = x[e.a] - x[e.b] - e.v;
       e.i = e.source ? x[e.index] : e.diode && !e.on ? 0 : drop / e.r;
-      if (e.diode && e.on !== (drop > 1e-10)) { e.on = !e.on; changed = true; }
-      if (e.limit) {
-        const clamp = Math.abs(drop / e.r) > e.limit + 1e-10 ? Math.sign(drop) : 0;
-        if (clamp !== e.clamp) { changed = true; e.clamp = clamp; }
+      if (!Number.isFinite(e.i)) return;
+      if (e.diode) {
+        const error = e.on ? -drop : drop;
+        if (error > worst) { worst = error; change = () => { e.on = !e.on; }; }
+      } else if (e.limit) {
+        const knee = e.limit * e.r;
+        const error = e.clamp ? knee - e.clamp * drop : Math.abs(drop) - knee;
+        if (error > worst) { worst = error; change = () => { e.clamp = e.clamp ? 0 : Math.sign(drop); }; }
       }
     }
-    if (!changed) break;
+    if (!change) return x;
+    change();
   }
-  return x;
 }
 
 export function createCircuit({ board = 'uno', parts = [], wires = [], burnt = [] } = {}) {
@@ -107,6 +116,8 @@ export function createCircuit({ board = 'uno', parts = [], wires = [], burnt = [
   const rail = net('board.V');
   const connected = (a, b) => find(a) === find(b);
   const pins = {};
+  const history = new Map();
+  let elapsed = 0;
   const warnings = new Set();
   const warn = message => warnings.add(message);
   const cpu = {
@@ -126,16 +137,29 @@ export function createCircuit({ board = 'uno', parts = [], wires = [], burnt = [
       if (!pwm && pins[n]?.mode !== 'output') return cpu.mode(n, value ? 'pullup' : 'input');
       pins[n] = { mode: 'output', value: Math.min(1, Math.max(0, value)) };
     },
-    read(n, analog = false) {
-      if (analog && model.avr && n < 6) n += 14;
+    read(n, analog = false, bits = model.adc) {
+      if (analog && model.avr && n < model.analog.length) n += model.analog[0];
       const issue = pinIssue(model, n, analog ? 'adc' : 'input');
       if (issue) { warn('Pin ' + n + '. ' + issue); return 0; }
       if (!pins[n]) cpu.mode(n, 'input');
       const ratio = cpu.voltage['board.' + n] / model.volts || 0;
-      return analog ? Math.round(Math.max(0, Math.min(1, ratio)) * (2 ** model.adc - 1)) : +(ratio >= .5);
+      return analog ? Math.round(Math.max(0, Math.min(1, ratio)) * (2 ** bits - 1)) : +(ratio >= .5);
     },
     step(dt = 0) {
       const faults = new Set(warnings);
+      elapsed += dt * 1e6;
+      const active = new Set();
+      function record(key, message, value, unit) {
+        active.add(key);
+        if (!history.has(key) || value > history.get(key).value)
+          history.set(key, { message, value, unit, time: cpu.clock?.() ?? elapsed });
+      }
+      function report() {
+        for (const [key, f] of history) {
+          faults.add((active.has(key) ? '' : 'Past fault. ') + f.message + ' Peak ' + +f.value.toFixed(3) + ' ' + f.unit + ' at ' + Math.round(f.time) + ' µs.');
+        }
+        return [...faults];
+      }
       let failed = false;
       const duties = [...new Set(Object.values(pins).map(p => p.value).filter(x => x > 0 && x < 1)), 1].sort((a, b) => a - b);
       const readings = {}, voltage = {}, current = {}, flows = wires.map(() => 0);
@@ -184,7 +208,12 @@ export function createCircuit({ board = 'uno', parts = [], wires = [], burnt = [
             faults.add(id + ' has no common ground. Connect ' + last + ' to board GND.');
         }
         points.forEach(net);
+        function unsolved() {
+          faults.add('No consistent circuit solution. Check the wiring.');
+          return Object.assign(cpu, { solved: false, readings: {}, voltage: {}, current: {}, flows: [], faults: report() });
+        }
         let x = solve(edges, nets.size);
+        if (!x) return unsolved();
         const V = key => x[net(key)];
         const count = edges.length;
         for (const p of parts) {
@@ -196,14 +225,15 @@ export function createCircuit({ board = 'uno', parts = [], wires = [], burnt = [
             add(k + 'echo', memory[p.id].echo ? k + 'V' : g, 50);
         }
         if (edges.length !== count) x = solve(edges, nets.size);
+        if (!x) return unsolved();
         const balance = {};
         const driven = new Set([ground, rail]);
         for (const e of edges) {
           balance[e.from] = (balance[e.from] || 0) + e.i;
           balance[e.to] = (balance[e.to] || 0) - e.i;
-          if (e.source && !e.pin && (e.a === e.b || Math.abs(e.i) > 2)) faults.add('Short circuit or heavy load at ' + e.from + '. Disconnect power and check the return wire.');
+          if (e.source && !e.pin && (e.a === e.b || Math.abs(e.i) > 2)) record(e.from, 'Short circuit or heavy load at ' + e.from + '. Disconnect power and check the return wire.', Math.abs(e.i), 'A');
           if (e.pin && Math.abs(e.i) > model.recommended) {
-            faults.add('Pin ' + e.pin + (e.clamp ? ' reached its current limit.' : ' exceeds 20 mA.') + ' Add resistance or use a driver.');
+            record('current' + e.pin, 'Pin ' + e.pin + (e.clamp ? ' reached its current limit.' : ' exceeds 20 mA.') + ' Add resistance or use a driver.', Math.abs(e.i) * 1000, 'mA');
             if (e.a === ground || e.a === rail || edges.some(o => o.pin && o.a === e.a && o.v !== e.v))
               faults.add('Short circuit at pin ' + e.pin + '. Separate the outputs and supply wires.');
           }
@@ -217,7 +247,7 @@ export function createCircuit({ board = 'uno', parts = [], wires = [], burnt = [
           }
           if (before === driven.size) break;
         }
-        if (x[rail] > model.volts + .3) faults.add('Supply exceeds ' + model.volts + ' V. Disconnect the external source.');
+        if (x[rail] > model.volts + .3) record('rail', 'Supply exceeds ' + model.volts + ' V. Disconnect the external source.', x[rail], 'V');
         for (const key of points) {
           voltage[key] = (voltage[key] || 0) + V(key) * weight;
           current[key] = (current[key] || 0) + (balance[key] || 0) * weight;
@@ -225,7 +255,7 @@ export function createCircuit({ board = 'uno', parts = [], wires = [], burnt = [
           const n = +key.slice(6);
           if (model.strap.includes(n)) faults.add('Pin ' + n + ' sets the boot mode. Check its level at reset.');
           if (model.flash.includes(n)) faults.add('Pin ' + n + ' connects to flash memory. Move this wire.');
-          if (V(key) > model.volts + .3) faults.add('Pin ' + n + ' exceeds ' + model.volts + ' V. Use a voltage divider.');
+          if (V(key) > model.volts + .3) record('voltage' + n, 'Pin ' + n + ' exceeds ' + model.volts + ' V. Use a voltage divider.', V(key), 'V');
           if (pins[n]?.mode === 'input' && !driven.has(net(key))) faults.add('Floating input on pin ' + n + '. Give it a path to ground or use INPUT_PULLUP.');
           if (pins[n]?.mode === 'output' && parts.some(p => p.type === 'motor' && ['+', '-'].some(t => connected(key, p.id + '.' + t))))
             faults.add('A motor is wired straight to pin ' + n + '. Use an H-bridge and a separate supply.');
@@ -257,6 +287,7 @@ export function createCircuit({ board = 'uno', parts = [], wires = [], burnt = [
       }
       // Re-solve the open circuit immediately, keeping the cause of the failure.
       if (failed) {
+        elapsed -= dt * 1e6;
         cpu.step(dt);
         cpu.faults = [...new Set([...faults, ...cpu.faults])];
         return cpu;
@@ -282,7 +313,7 @@ export function createCircuit({ board = 'uno', parts = [], wires = [], burnt = [
         }
         Object.assign(r, s);
       }
-      Object.assign(cpu, { readings, voltage, current, flows, faults: [...faults] });
+      Object.assign(cpu, { solved: true, readings, voltage, current, flows, faults: report() });
       return cpu;
     },
   };
