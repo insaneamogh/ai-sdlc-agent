@@ -7,6 +7,7 @@ from typing import Dict, Iterator, List, Set, Tuple
 from app.hardware import boards as sheets
 from app.hardware.code import Call, Code, Value, match_end, unwrap
 from app.hardware.firmware import IN, OUT, SERVO, Interrupt, Program, Use
+from app.hardware.machine import Machine
 from app.hardware.rules import Found
 
 UNO = "The board is not written down. On an Uno, Nano or Mega "
@@ -264,9 +265,16 @@ def _protected(text: str, at: int) -> bool:
     for block in re.finditer(r"\bATOMIC_BLOCK\s*\([^()]*\)\s*\{", text[:at]):
         if match_end(text, block.end() - 1) > at:
             return True
-    for pair in re.finditer(r"(?:^|[;{}])\s*(?:noInterrupts|cli)\s*\(\s*\)\s*;(?P<body>.*?)\b(?:interrupts|sei)\s*\(", text, re.S):
-        if pair.start("body") <= at < pair.end("body"):
-            return True
+    pairs = (
+        (r"(?:noInterrupts|cli)\s*\(\s*\)", r"(?:interrupts|sei)\s*\("),
+        (r"__disable_irq\s*\(\s*\)", r"__enable_irq\s*\("),
+        (r"portENTER_CRITICAL\s*\(\s*(?P<lock>[^();]*?)\s*\)", r"portEXIT_CRITICAL\s*\(\s*(?P=lock)\s*\)"),
+        (r"(?:\w+\s+)*(?P<saved>\w+)\s*=\s*SREG\s*;\s*cli\s*\(\s*\)", r"SREG\s*=\s*(?P=saved)\b"),
+    )
+    for start, end in pairs:
+        for pair in re.finditer(rf"(?:^|[;{{}}])\s*{start}\s*;(?P<body>.*?)\b{end}", text, re.S):
+            if pair.start("body") <= at < pair.end("body") and not re.search(r"\b(?:SREG\s*=|(?:interrupts|sei)\s*\()", text[pair.start("body") : at]):
+                return True
     return False
 
 
@@ -505,6 +513,58 @@ def _statement(code: Code, call: Call):
     return node
 
 
+def _timeout_pins(program: Program) -> Set[Value]:
+    """Follow unconditional calls from loop, keeping the writes for each timeout together."""
+    off = {(u.file, u.call.at): u.pin for u in program.uses if u.call and u.role in _DRIVES and u.pin is not None and _off(u.call)}
+    clock = r"\b(?:millis|micros|esp_timer_get_time|xTaskGetTickCount)\s*\(\s*\)"
+    pending = [("loop", None)]
+    seen, stops = set(), defaultdict(set)
+    while pending:
+        name, timeout = pending.pop()
+        functions = program.functions.get(name, ())
+        if (name, timeout) in seen or len(functions) != 1:
+            continue
+        seen.add((name, timeout))
+        code, part = functions[0]
+        for call in code.calls:
+            if not part.at < call.at < part.until or call.owner:
+                continue
+            if (code.path, call.at) not in off and call.name not in program.functions:
+                continue
+            before = code.bare[part.at : call.at]
+            if re.search(r"\b(?:return|goto)\b", before):
+                continue
+            node = _statement(code, call)
+            if not node or not node.named_children or node.named_children[0].type != "call_expression":
+                continue
+            block = node.parent
+            if block.type == "compound_statement":
+                block = block.parent
+            key = timeout
+            if block.type == "if_statement" and block.parent.parent.type == "function_definition" and not timeout:
+                condition = code.source.of(block.child_by_field_name("condition"))
+                times = re.findall(rf"\b(\w+)\s*=\s*{clock}\s*;", before)
+                sources = "|".join([clock, *(rf"\b{x}\b" for x in times)])
+                if not re.search(rf"(?:{sources})\s*\)?\s*-\s*\w+\s*\)?\s*>", condition) or re.search(_HEARS, condition):
+                    continue
+                key = (code.path, block.start_byte)
+            elif block.type != "function_definition":
+                continue
+            if key and (code.path, call.at) in off:
+                stops[key].add(off[code.path, call.at])
+            elif call.name in program.functions:
+                pending.append((call.name, key))
+    pins = set().union(*stops.values())
+    if pins:
+        for motor in Machine(program).motors:
+            if motor.how not in ("bridge", "direction"):
+                continue
+            pair = {motor.pins.get("a"), motor.pins.get("b")}
+            if motor.throttle in pins or any(pair <= group for group in stops.values()):
+                pins.update(motor.pins.values())
+    return pins
+
+
 def _stops(program: Program, drive: Use) -> bool:
     if drive.pin is None or drive.role == "mode":
         return False
@@ -527,22 +587,13 @@ def _stops(program: Program, drive: Use) -> bool:
             if call.owner or len(helpers) != 1:
                 continue
             helper, body = helpers[0]
-            if not any(body.at <= x.at < body.until and (helper.path, x.at) in stops and not helper.bare[body.at + 1 : x.at].strip() for x in helper.calls):
+            if not any(body.at <= x.at < body.until and (helper.path, x.at) in stops and (stmt := _statement(helper, x)) and stmt.parent.parent.type == "function_definition" for x in helper.calls):
                 continue
         end = _statement(code, call)
         if not end or re.search(r"\b(return|break|continue|goto)\b", code.bare[drive.call.end : call.at]):
             continue
         if end.parent in blocks:
             return True
-        branch = end.parent.parent if end.parent.type == "compound_statement" else end.parent
-        if branch.type == "if_statement" and branch.parent in blocks and branch.parent.parent.type == "function_definition" and part.name == "loop":
-            condition = code.source.of(branch.child_by_field_name("condition"))
-            clock = r"\b(?:millis|micros|esp_timer_get_time|xTaskGetTickCount)\s*\(\s*\)"
-            before = code.bare[part.at : call.at]
-            times = re.findall(rf"\b(\w+)\s*=\s*{clock}\s*;", before)
-            sources = "|".join([clock, *(rf"\b{x}\b" for x in times)])
-            if re.search(rf"(?:{sources})\s*\)?\s*(?:-\s*\w+\s*\)?\s*)?>", condition) and not re.search(r"&&|\|\|", condition):
-                return True
     return False
 
 
@@ -558,7 +609,8 @@ def moving(program: Program) -> Iterator[Found]:
         kinds = {n for n, k in program.made.items() if k in ("AF_DCMotor", "AccelStepper", "Adafruit_DCMotor", "L298N", "DRV8833", "ESP32MotorControl")}
         drives = [Use(None, (), "pwm", "", c.path, x.line, (), x) for c in program.own for x in c.calls if x.owner in kinds and x.name in ("run", "setSpeed", "forward", "runSpeed") and not _off(x)]
     hears = next(((c, m) for c in program.own for m in re.finditer(_HEARS, c.bare)), None)
-    drive = next((u for u in drives if not _stops(program, u)), None) if hears else None
+    stopped = _timeout_pins(program) if hears and drives else set()
+    drive = next((u for u in drives if u.pin not in stopped and not _stops(program, u)), None) if hears else None
     if drive:
         code, m = hears
         yield Found("motor-no-stop", drive.file, drive.line, f"Commands come in at {code.path.rsplit('/', 1)[-1]}:{code.line(m.start())}. Check that this motor stops if they stop arriving.", "motor", "opinion", also=(f"{code.path}:{code.line(m.start())}",))

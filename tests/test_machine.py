@@ -139,8 +139,8 @@ def test_a_turn_that_drives_straight(tmp_path):
 
 @pytest.mark.parametrize("measure, test, found", [
     (SONAR, "long d = distance(); if (d < 20) halt(); else moveForward();", True),
-    (SONAR, "long d = distance(); if (d > 0 && d < 20) halt(); else moveForward();", True),
-    (SONAR.replace("return t", "if (t == 0) return 400; return t"), "if (distance() < 20) halt(); else moveForward();", True),
+    (SONAR, "long d = distance(); if (d > 0 && d < 20) halt(); else moveForward();", False),
+    (SONAR.replace("return t", "if (t == 0) return 400; return t"), "if (distance() < 20) halt(); else moveForward();", False),
     (SONAR.replace(", 30000", ""), "if (distance() < 20) halt(); else moveForward();", True),
     ("#include <NewPing.h>\nNewPing eye(10, 11, 200);\nint look() { return eye.ping_cm(); }\n", "if (look() < 30) halt(); else moveForward();", True),
 ])  # fmt: skip
@@ -149,10 +149,10 @@ def test_no_echo_is_not_a_wall(tmp_path, measure, test, found):
     assert ("echo-zero" in rules(project)) is found
 
 
-def test_zero_must_not_allow_motion(tmp_path):
+def test_explicit_nonzero_guard(tmp_path):
     for i, test in enumerate(("d && d < 20", "d < 20 && d")):
         _, project = machine(tmp_path / str(i), BRIDGE + SETUP + SONAR + f"void loop() {{ long d = distance(); if ({test}) halt(); else moveForward(); }}")
-        assert "echo-zero" in rules(project)
+        assert "echo-zero" not in rules(project)
 
 
 BOARD = "#include <AFMotor.h>\nAF_DCMotor leftMotor(1);\nAF_DCMotor rightMotor(2);\nvoid forward() { leftMotor.run(FORWARD); rightMotor.run(FORWARD); }\nvoid turnLeft() { leftMotor.setSpeed(%s); rightMotor.setSpeed(180); leftMotor.run(FORWARD); rightMotor.run(FORWARD); }\nvoid setup() {}\nvoid loop() { forward(); turnLeft(); }"
@@ -194,6 +194,82 @@ def test_short_echo_window_even_with_a_zero_check(tmp_path):
         assert "echo-zero" not in rules(project)
 
 
-def test_no_echo_must_stop_before_return(tmp_path):
+def test_return_on_no_echo(tmp_path):
     _, project = machine(tmp_path, BRIDGE + SETUP + SONAR + "void loop() { long d = distance(); if (!d) return; if (d < 30) halt(); else moveForward(); }")
-    assert "echo-zero" in rules(project)
+    assert "echo-zero" not in rules(project)
+
+
+@pytest.mark.parametrize("body, warn", [
+    ("if(d<30) halt(); else moveForward();", True),
+    ("if(d>0 && d<30) halt(); else moveForward();", False),
+    ("if(d>=0 && d<30) halt(); else moveForward();", True),
+    ("if(d==0 || d<30) halt(); else moveForward();", False),
+    ("if(d==0) d=400; if(d<30) halt(); else moveForward();", False),
+    ("if(d==0) return; if(d<30) halt(); else moveForward();", False),
+    ("if(d==0) d=distance(); if(d==0){ halt(); return; } if(d<30) halt(); else moveForward();", False),
+    ("if(!d) d=distance(); if(d<30) halt();", False),
+    ("d=constrain(d,1,400); if(d<30) halt();", False),
+    ("if(d>30) halt(); else moveForward();", True),
+    ("if(d>30) moveForward(); else halt();", False),
+    ("if(d>30) halt(); else { digitalWrite(IN1,HIGH); }", True),
+    ("if(d==0) return; d=distance(); if(d<30) halt();", True),
+])
+def test_echo_comparisons(tmp_path, body, warn):
+    _, project = machine(tmp_path, BRIDGE + SETUP + SONAR + f"void loop() {{ long d=distance(); {body} }}")
+    assert ("echo-zero" in rules(project)) is warn
+
+
+def test_repeated_distance_checks(tmp_path):
+    code = BRIDGE + SETUP + SONAR + "void loop(){ long d=distance();\n"
+    line = code.count("\n") + 1
+    _, project = machine(tmp_path, code + "if(d<30) halt(); else moveForward();\nif(d<10) halt();\nif(d<5) halt(); }")
+    marks = [f for f in hardware.look(project)[1] if f["rule"] == "echo-zero"]
+    assert [(f["line"], f["also"]) for f in marks] == [(line, [f"robot.ino:{line+1}", f"robot.ino:{line+2}"])]
+
+
+def test_echo_with_divider_and_zero_check(tmp_path):
+    code = "// echo goes through a voltage divider\n#include <WiFi.h>\n// L298N\n" + BRIDGE + SETUP + SONAR
+    _, project = machine(tmp_path, code + "void loop(){ long d=distance(); if(d==0||d<30) halt(); else moveForward(); }")
+    assert not {"echo-zero", "echo-voltage"}.intersection(rules(project))
+
+
+@pytest.mark.parametrize("pin, warn", [
+    ("motor", True), ("MOTOR_PWM", True), ("motorEnable", False), ("MOTOR_EN", False),
+    ("leftMotorDirection", False), ("motorDir", False), ("motorIN1", False), ("motor_IN2", False),
+    ("motorServo", False), ("motorESC", False), ("motorBridgePWM", False),
+])
+def test_motor_driver_pin_names(tmp_path, pin, warn):
+    _, project = machine(tmp_path, f"const int {pin}=5; void setup(){{ pinMode({pin},OUTPUT); }}\nvoid loop(){{ analogWrite({pin},100); delay(1000); }}")
+    assert ("motor-driver" in rules(project)) is warn
+
+
+@pytest.mark.parametrize("enable", ["Enable", "PWM"])
+def test_bridge_outputs(tmp_path, enable):
+    code = """const int leftMotor1=2, leftMotor2=3, leftMotorEnable=5;
+const int rightMotor1=7, rightMotor2=8, rightMotorEnable=6;
+void setup(){}
+void loop(){
+    digitalWrite(leftMotor1,HIGH); digitalWrite(leftMotor2,LOW);
+    digitalWrite(rightMotor1,HIGH); digitalWrite(rightMotor2,LOW);
+    analogWrite(leftMotorEnable,180); analogWrite(rightMotorEnable,180);
+}"""
+    _, project = machine(tmp_path, code.replace("Enable", enable))
+    assert "motor-driver" not in rules(project)
+
+
+@pytest.mark.parametrize("kind", ["Servo", "ESC"])
+def test_servo_motor_output(tmp_path, kind):
+    _, project = machine(tmp_path, "#include <Servo.h>\n" + kind + " esc; const int motor=5;\nvoid setup(){ esc.attach(motor); }\nvoid loop(){ digitalWrite(motor,LOW); }")
+    assert "motor-driver" not in rules(project)
+
+
+def test_bridge_with_variable_levels(tmp_path):
+    code = """const int leftMotor1=2, leftMotor2=3, leftMotorPWM=5, rightMotor=6;
+void setup(){}
+void drive(bool a, bool b, int speed){
+    digitalWrite(leftMotor1,a); digitalWrite(leftMotor2,b); analogWrite(leftMotorPWM,speed);
+    analogWrite(rightMotor,100);
+}
+void loop(){ drive(true,false,100); }"""
+    _, project = machine(tmp_path, code)
+    assert [f["line"] for f in hardware.look(project)[1] if f["rule"] == "motor-driver"] == [5]

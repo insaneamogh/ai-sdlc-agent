@@ -418,6 +418,11 @@ def test_interrupt_width(tmp_path, kind, torn):
 
 @pytest.mark.parametrize("body, torn", [
     ("cli(); long n = count; sei();", False),
+    ("noInterrupts(); long n = count; interrupts(); Serial.println(n); delay(5);", False),
+    ("portENTER_CRITICAL(&mux); long n = count; portEXIT_CRITICAL(&mux);", False),
+    ("portENTER_CRITICAL(&mux); portEXIT_CRITICAL(&mux); long n = count;", True),
+    ("__disable_irq(); long n = count; __enable_irq();", False),
+    ("__disable_irq(); __enable_irq(); long n = count;", True),
     ("ATOMIC_BLOCK(ATOMIC_RESTORESTATE) { long n = count; }", False),
     ("noInterrupts(); digitalWrite(5, HIGH); interrupts(); long n = count;", True),
     ("cli(); long n = count; sei(); n = count;", True),
@@ -505,3 +510,45 @@ GroupAction([PushRosNamespace('fleet'), Node(package='kit', executable='talker',
 """
     view, _ = hardware.look(build(tmp_path, files))
     assert {t["name"] for t in view["ros"]["topics"]} == {"/fleet/left/words", "/words"}
+
+
+CAR = """// L298N
+const int motorA1=2, motorA2=3, motorEn=5;
+unsigned long last;
+const int T=500;
+bool moving;
+void forward(){ digitalWrite(motorA1,HIGH); digitalWrite(motorA2,LOW); analogWrite(motorEn,200); }
+void stopAll(){ digitalWrite(motorA1,LOW); digitalWrite(motorA2,LOW); analogWrite(motorEn,0); }
+"""
+COMMAND = "if(Serial.available()){ char c=Serial.read(); last=millis(); if(c=='F'){ forward(); moving=true; } if(c=='S') stopAll(); }"
+
+
+@pytest.mark.parametrize("loop, warn", [
+    (COMMAND, True),
+    (COMMAND + "if(millis()-last>500) stopAll();", False),
+    ("if(millis()-last>500){ stopAll(); }" + COMMAND, False),
+    (COMMAND + "checkTimeout();", False),
+    (COMMAND + "if(Serial.available()) checkTimeout();", True),
+    ("if(!Serial.available()) return;" + COMMAND + "checkTimeout();", True),
+    (COMMAND + "if(moving && millis()-last>500){ stopAll(); moving=false; }", False),
+    ("unsigned long now=millis();" + COMMAND.replace("last=millis()", "last=now") + "if(now-last>=T) stopAll();", False),
+    (COMMAND + "if(millis()-last>500) analogWrite(motorEn,0);", False),
+    (COMMAND + "if(millis()-last>500){ digitalWrite(motorA1,LOW); digitalWrite(motorA2,LOW); }", False),
+    (COMMAND + "if(millis()-last>500) digitalWrite(13,LOW);", True),
+])
+def test_car_timeout(tmp_path, loop, warn):
+    top = CAR + "void checkTimeout(){ if(millis()-last>500) stopAll(); }"
+    files = sketch("Serial.begin(9600); pinMode(motorA1,OUTPUT); pinMode(motorA2,OUTPUT); pinMode(motorEn,OUTPUT);", loop, top, UNO)
+    assert ("motor-no-stop" in {f["rule"] for f in hardware.look(build(tmp_path, files))[1]}) is warn
+
+
+@pytest.mark.parametrize("body, torn", [
+    ("uint8_t s=SREG; cli(); long c=count; SREG=s; return c;", False),
+    ("uint8_t s=SREG; cli(); SREG=s; return count;", True),
+    ("uint8_t s=SREG; cli(); SREG=s; long c=count; cli(); sei(); return c;", True),
+    ("uint8_t s=SREG; cli(); long c=count; SREG=other; return c;", True),
+])
+def test_saved_interrupt_state(tmp_path, body, torn):
+    top = "volatile long count; void tick(){ count++; } long get(){ " + body + " }"
+    files = sketch(ATTACH, "Serial.println(get()); delay(5);", top, UNO)
+    assert ("isr-torn-read" in {f["rule"] for f in hardware.look(build(tmp_path, files))[1]}) is torn

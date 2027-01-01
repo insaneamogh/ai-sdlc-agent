@@ -1,6 +1,7 @@
 """What goes wrong in a machine that moves, once it is known which pins are its wheels and its eyes."""
 
 import re
+from collections import defaultdict
 from typing import Iterator, List, Set
 
 from app.hardware.boards import VOLTS
@@ -23,8 +24,38 @@ def _echoes(machine: Machine) -> List:
     return [(c, x) for c in machine.program.own if not c.python for x in c.calls if x.name in ("pulseIn", "pulseInLong") and not x.owner or x.owner in named and x.name in ("ping", "ping_cm", "ping_in", "ping_median")]
 
 
+def _handles_zero(name: str, before: str, test: str = "", handled=frozenset()) -> bool:
+    value = rf"\b{re.escape(name)}\b"
+    zero = rf"(?:!\s*{value}|{value}\s*(?:[!=]=|>|<=)\s*(?:0|NO_ECHO)\b|(?:0|NO_ECHO)\s*[!=]=\s*{value})"
+    if re.search(zero, test) or re.search(rf"(?:^|&&)\s*{value}\s*(?:&&|$)", test):
+        return True
+    # A new reading needs its own check, unless it is itself a retry on zero.
+    guard = rf"\b(?:if|while)\s*\(\s*{zero}\s*\)"
+    last = next((m for m in reversed(list(_ASSIGNED.finditer(before))) if m[1] == name), None)
+    if last:
+        if re.search(r"\bconstrain\s*\(", last[2]) or handled.intersection(re.findall(r"\b(\w+)\s*\(", last[2])):
+            return True
+        if re.search(guard + r"\s*\{?\s*$", before[:last.start(1)]):
+            return True
+        before = before[last.end():]
+    return bool(re.search(guard, before))
+
+
+def _else_drives(machine: Machine, code: Code, at: int) -> bool:
+    pos = len(code.source.text[:at].encode())
+    node = code.source.root.descendant_for_byte_range(pos, pos).parent
+    branch = node.child_by_field_name("alternative") if node else None
+    if not branch:
+        return False
+    pins = {p for motor in machine.motors for p in motor.pins.values()}
+    writes = {(u.file, u.call.at) for u in machine.program.uses if u.pin in pins and u.role in ("write", "pwm") and u.call and unwrap(u.call.args[-1]) not in ("LOW", "0", "false")}
+    helpers = {part.name for c, call in machine.program.calls if (c.path, call.at) in writes and (part := c.inside(call.at))}
+    return any(branch.start_byte <= len(code.source.text[:call.at].encode()) < branch.end_byte and
+               ((code.path, call.at) in writes or call.name in helpers) for call in code.calls if call.at > at)
+
+
 def echo_zero(machine: Machine) -> Iterator[Found]:
-    """Follows a measured time into the variables made from it, through one function that returns it, and looks for `< limit`."""
+    """Follow echo readings through assignments and helpers into distance comparisons."""
     program = machine.program
     own = [c for c in program.own if not c.python]
     calls = _echoes(machine)
@@ -62,6 +93,17 @@ def echo_zero(machine: Machine) -> Iterator[Found]:
         source, pulse = calls[0]
         if not pulse.owner and len(pulse.args) == 3:
             timeout = program.scope.resolve(pulse.args[2], source.inside(pulse.at), source)[0]
+    handled = set()
+    for code in own:
+        for part in code.parts:
+            if part.name not in measured:
+                continue
+            body = code.bare[part.at : part.until]
+            for result in re.finditer(r"\breturn\s+([^;]+);", body):
+                expr = result[1]
+                if re.search(r"\bconstrain\s*\(", expr) or any(_handles_zero(n, body[:result.start()]) for n in names.intersection(re.findall(r"\w+", expr))):
+                    handled.add(part.name)
+    findings = {}
     for code in own:
         for m in re.finditer(r"\b(?:if|while)\s*\(", code.bare):
             end = match_end(code.bare, m.end() - 1)
@@ -79,14 +121,17 @@ def echo_zero(machine: Machine) -> Iterator[Found]:
                 yield Found("echo-timeout", code.path, line, f"At {limit:g} cm the echo needs about {58 * limit:g} µs. The wait is {timeout:g} µs.", what, level="likely")
             if not machine.motors or limit <= 3:
                 continue
-            zero = rf"(?:!\s*{what}\b|\b{what}\s*==\s*(?:0|NO_ECHO)\b)"
             before = code.bare[part.at : m.start()] if part else ""
-            if near[1].startswith(">"):
-                if not re.search(zero + r"\s*\|\|", test):
-                    continue
-            elif re.search(zero + r"\s*\|\|", test) or re.search(r"\|\|\s*" + zero, test) or re.search(rf"if\s*\(\s*{zero}\s*\)\s*\{{?\s*(?:halt|stop|brake)\s*\(\s*\)\s*;\s*(?:return\s*;|\}}?\s*else\b)", before):
+            if what in handled or _handles_zero(what, before, test, handled):
                 continue
-            yield Found("echo-zero", code.path, line, f"Check what happens when no echo comes back before comparing `{what}` with {limit:g}.", f"{what} < {limit:g}", level="likely")
+            if near[1].startswith(">") and not _else_drives(machine, code, m.start()):
+                continue
+            if what in findings:
+                first = findings[what]
+                findings[what] = first._replace(also=(*first.also, f"{code.path}:{line}"))
+            else:
+                findings[what] = Found("echo-zero", code.path, line, f"Check what happens when no echo comes back before comparing `{what}` with {limit:g}.", f"{what} {near[1]} {limit:g}", level="likely")
+    yield from findings.values()
 
 
 def _number(machine: Machine, text: str, part: Part, code: Code):
@@ -110,6 +155,25 @@ def wiring(machine: Machine) -> Iterator[Found]:
     driver = r"(?i)motor[ _-]*(driver|shield)|h[ _-]*bridge|L29[38]|TB6612|DRV88|MOSFET|transistor|BTS7960|ULN2003|AFMotor"
     if not re.search(driver, text):
         driven = {p for m in machine.motors if m.how != "speed" for p in m.pins.values()}
+        driven.update(u.pin for u in program.uses if u.detail == "servo motor")
+        for code, call in program.calls:
+            if call.name == "attach" and call.args and program.made.get(call.owner) == "ESC":
+                driven.update(pin for pin, _ in program._pins(call.args[0], code, call.at))
+        controls = {"enable", "en", "ena", "enb", "direction", "dir", "in1", "in2", "bridge", "servo", "esc"}
+        groups = defaultdict(set)
+        for u in program.uses:
+            if u.pin is None or u.role not in ("write", "pwm"):
+                continue
+            for name in u.names:
+                parts = words(name)
+                if parts & controls:
+                    driven.add(u.pin)
+                if "motor" in parts:
+                    stem = re.sub(r"(?i)_?(?:[12]|pwm|enable|en|dir|direction|in[12]|forward|backward)$", "", name)
+                    groups[stem.lower()].add(u.pin)
+        for pins in groups.values():
+            if len(pins) > 1:
+                driven.update(pins)
         for u in program.uses:
             if u.pin is None or u.pin in driven or u.role not in ("write", "pwm") or not u.call or u.call.name not in ("analogWrite", "digitalWrite", "ledcWrite"):
                 continue
