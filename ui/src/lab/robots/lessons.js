@@ -48,7 +48,8 @@ function along(c) {
 const upTo = (c, name, x, y, r) => { const p = c.world.body(name); return Math.hypot(-p[1] - x, p[0] - y) < r; };
 
 const wallProgram = (distance) => lines(`
-# Drive to the wall and stop 20 to 30 cm in front of it.
+# Drive to the wall.
+# Stop 20 to 30 cm in front of it.
 while time() < 8:
     d = robot.distance()
     if d is None:
@@ -68,7 +69,8 @@ export const LESSONS = [
     id: 'first-drive', camera: { eye: [1, 2.9, 2.7], target: [1, 0, 0] }, robot: 'rover', place: 'room', level: 1, minutes: 5, title: 'Your first drive', how: ['dc'],
     idea: { new: 'A program is a list of instructions. The robot does them one after another, from top to bottom. robot.forward(1) drives one metre. robot.turn(90) turns left by a quarter turn. robot.turn(-90) turns right.', experienced: 'robot.forward(1) uses a trapezoidal speed profile on encoder distance with heading hold from the gyro. The wheel speed loop below it is PI with feed-forward, at 100 Hz. Watch the voltages while it accelerates.' },
     code: lines(`
-# Bring the rover onto the green disc. A box is in the way.
+# Bring the rover onto the green disc.
+# A box is in the way.
 robot.forward(0.6)
 robot.turn(-90)
 `),
@@ -88,7 +90,8 @@ robot.forward(0.5)
     id: 'loop', robot: 'rover', place: 'empty', level: 1, minutes: 5, title: 'Repeat with a loop', how: ['encoder'],
     idea: { new: 'Writing the same lines four times is boring and easy to get wrong. A loop repeats them for you: everything indented below "for i in range(4):" happens four times.', experienced: 'A square is the classic odometry test (UMBmark): small errors in wheel size and track width show up as a gap between start and end. Drive it left and right to separate the two.' },
     code: lines(`
-# One side of a square. Repeat it so that the rover ends where it began.
+# One side of a square.
+# Repeat it so that the rover ends where it began.
 robot.forward(0.4)
 robot.turn(90)
 `),
@@ -112,7 +115,8 @@ for i in range(4):
     id: 'maze', robot: 'rover', place: 'maze', level: 2, minutes: 15, title: 'Out of the maze', how: ['lidar'],
     idea: { new: 'Nobody tells the rover the way. It has to look left and right and decide itself. "if" does something only when a condition is true, "else" is for the other case.', experienced: 'A reactive planner: no map, only local free space. It solves this corridor but would loop forever in a maze with islands, which is why real robots keep a map (SLAM) and plan on it (A*, Nav2).' },
     code: lines(`
-# Drive until a wall comes near. Then turn to the side with more room.
+# Drive until a wall comes near.
+# Then turn to the side with more room.
 def room(side):
     d = robot.distance(side)
     return 4 if d is None else d
@@ -185,7 +189,8 @@ robot.stop()
     idea: { new: 'Going faster makes the rover swing from side to side. Looking at how quickly the error changes helps: when it is already coming back, steer less. This is the D in PID.', experienced: 'Add the derivative of the error to buy phase margin, and trade speed against curvature: v = v_max - k·|e|. One lap is about 4 m. A noisy sensor makes raw differences ugly, so filter them.' },
     code: lines(`
 gain = 0.12
-damping = 0.0    # reacts to how fast the error changes
+# React to how fast the error changes.
+damping = 0.0
 speed = 0.38
 last = 0
 while time() < 16:
@@ -267,7 +272,8 @@ robot.open()
     id: 'pick', robot: 'arm', place: 'table', level: 2, minutes: 12, title: 'Pick up a cube', how: ['arm'],
     idea: { new: 'Thinking in angles is hard. robot.move_to(0.2, 0, 0.15) lets you say where the fingertips should go: x forward, y left, z up, in metres. The arm works out the angles. To pick something up: open, go above it, go down, close, lift.', experienced: 'move_to() solves inverse kinematics with damped least squares on the Jacobian and prefers a vertical hand. The grasp is friction only: normal force times μ has to carry the cube, so watch the gripper torque.' },
     code: lines(`
-x, y, z = robot.see("red")     # where the red cube is
+# Find the red cube.
+x, y, z = robot.see("red")
 print("The cube is at", x, y, z)
 robot.open()
 robot.move_to(x, y, 0.09)      # above it
@@ -421,7 +427,8 @@ robot.land()
     id: 'hoops', robot: 'drone', place: 'hoops', level: 2, minutes: 12, title: 'Through the hoops', how: ['imu'],
     idea: { new: 'A list holds many values. Here it holds the points to fly to, and a loop goes through them one by one. Add the points so that the drone flies through every hoop.', experienced: 'Waypoints with straight segments at constant speed. The controller stops at each one. Planners for fast flight minimise snap, the fourth derivative of position, because body torque depends on it: the path gets smooth enough for the motors to follow without stopping.' },
     code: lines(`
-# The hoops stand at (0.8, 0, 0.6), (1.5, 0.5, 0.9) and (0.8, 1.1, 0.7).
+# The hoops stand at (0.8, 0, 0.6),
+# (1.5, 0.5, 0.9) and (0.8, 1.1, 0.7).
 points = [
     (0.8, 0, 0.6),
 ]

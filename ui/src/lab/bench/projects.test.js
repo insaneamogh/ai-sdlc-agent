@@ -1,6 +1,6 @@
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import Bench from './Bench';
+import Bench, { Inspector } from './Bench';
 import { it, expect, vi } from 'vitest';
 import { projects, loadProject, checkTasks, openProject, saveProject, changeBoard } from './projects';
 import { createSketch } from './sketch';
@@ -81,5 +81,15 @@ it('names the removed wires before switching boards and lets the user cancel', (
 
 it('puts motor readings beside the sketch with jumps in both directions', () => {
   const html = renderToStaticMarkup(createElement(Bench, { start: 'motor' }));
-  expect(html).toMatch(/id="lab-scene".*Edit code.*Run.*Shaft speed.*Inspect part.*id="lab-code".*View robot.*Arduino sketch/s);
+  expect(html).toMatch(/id="lab-scene"[^>]*focus:outline-none.*>Run<.*>Reset<.*Edit code.*Shaft speed.*Inspect part.*id="lab-code"[^>]*focus:outline-none.*View circuit.*Arduino sketch/s);
+});
+
+it('rounds motor readings to three significant digits and keeps zero plain', () => {
+  const config = loadProject(projects.find(p => p.id === 'motor'));
+  const sketch = createSketch(config);
+  const readings = () => renderToStaticMarkup(createElement(Inspector, { config, circuit: sketch.circuit }))
+    .split('</dl>')[0].replace(/<[^>]+>/g, '');
+  expect(readings()).toContain('Shaft speed0rpm');
+  sketch.advance(800000);
+  expect(readings()).toBe('Voltage4.65VCurrent159mAShaft speed1,460rpm');
 });

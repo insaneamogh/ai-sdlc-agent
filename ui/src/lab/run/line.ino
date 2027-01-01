@@ -1,4 +1,5 @@
-// Follow the black line. Swap pins 2 and 3 to reverse the left motor.
+// Follow the black line.
+// Swap pins 2 and 3 to reverse the left motor.
 const int IN1 = 2, IN2 = 3, IN3 = 4, IN4 = 7;
 const int ENA = 5, ENB = 6;
 const int leftSensor = 8, middleSensor = 9, rightSensor = 12;

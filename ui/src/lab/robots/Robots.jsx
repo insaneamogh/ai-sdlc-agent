@@ -18,8 +18,8 @@ import { fetchRobot, Runner } from './runner';
 import { draw } from './view';
 import { COMMON, ROBOTS } from './words';
 
-const FREE = {
-  rover: '# Your own program. All commands are in the list below.\nwhile time() < 20:\n    d = robot.distance()\n    if d is not None and d < 0.3:\n        robot.stop()\n        robot.turn(100)\n    robot.drive(0.3, 0.3)\n    wait(0.05)\nrobot.stop()\n',
+export const FREE = {
+  rover: '# Your own program.\n# All commands are in the list below.\nwhile time() < 20:\n    d = robot.distance()\n    if d is not None and d < 0.3:\n        robot.stop()\n        robot.turn(100)\n    robot.drive(0.3, 0.3)\n    wait(0.05)\nrobot.stop()\n',
   arm: 'robot.open()\nfor angle in [-40, 40, 0]:\n    robot.move(base=angle)\nrobot.move_to(0.2, 0, 0.15)\nprint(robot.position())\n',
   balancer: LESSONS.find((l) => l.id === 'balance').solution, drone: 'import math\nrobot.take_off(0.6)\nfor i in range(13):\n    a = i / 12 * 2 * math.pi\n    robot.go_to(0.5 - 0.5 * math.cos(a), 0.5 * math.sin(a), 0.6 + i * 0.03)\nrobot.land()\n',
   dog: 'for i in range(4):\n    robot.forward(0.6)\n    robot.turn(90)\nrobot.sit()\n',
@@ -208,7 +208,7 @@ function Lab({ id, lesson, test, design }) {
               {help === 'solution' && !complete && <div className="mt-1"><p className="text-sm text-soft">One of many ways. Your program is replaced.</p><Button className="mt-2" onClick={() => { setCode(lesson.solution); setHelp(''); }}>Put it into the editor</Button></div>}
             </Panel>)}
           {test && <Diagnosis observed={Boolean(now?.said.length && runner.used.size)} test={test} done={done[`case:${test.id}`]} />}
-          <div id="lab-code" tabIndex={-1} className="min-w-0 scroll-mt-16">
+          <div id="lab-code" tabIndex={-1} className="min-w-0 scroll-mt-16 focus:outline-none">
             <Jump />
             <div className="mb-2 flex items-center justify-between gap-2"><h2 className="text-sm font-medium">Program</h2>{code !== first && <button type="button" className="text-xs text-faint hover:text-ink" onClick={() => setCode(first)}>Back to the first version</button>}</div>
             <Editor value={code} onChange={setCode} line={line} error={programError?.line} className="max-h-72 xl:max-h-[34rem]" />

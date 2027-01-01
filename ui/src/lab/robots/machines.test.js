@@ -81,6 +81,16 @@ describe('the robots', () => {
     expect(r.log).toEqual([]);
     expect(r.state.x).toBeCloseTo(0.8, 1);
   });
+  it('points to Start over when the dog falls during a run', () => {
+    const bot = open('dog', 'empty');
+    bot.start('wait(2)');
+    bot.world.place('trunk', [0, 0, 0.3], [0, 1, 0, 0]);
+    bot.world.forward();
+    bot.tick();
+    expect(bot.machine.log.map(l => l.text)).toContain('The dog fell over. Press Start over and try a lower speed.');
+    bot.free();
+  });
+
   it('dog walks and turns', () => {
     const r = play(open('dog', 'empty'), 'wait(0.5)\nprint(robot.position(), robot.tilt())\nrobot.forward(1)\nprint(robot.position(), robot.tilt(), robot.heading())\nrobot.turn(90)\nprint(robot.position(), robot.heading())\nrobot.sit()\nprint(robot.position(), robot.tilt())\nrobot.stand()\nprint(robot.position())');
     expect(r.state.fell).toBe(false);
@@ -299,6 +309,8 @@ it('counts repeated warnings and stops timing balance at the fall', () => {
   const bot = open('balancer', 'empty');
   bot.tasks = lesson.tasks;
   play(bot, lesson.code);
+  expect(bot.status).toBe('done');
+  expect(bot.machine.log.map(l => l.text)).toContain('It fell over. Press Run to try again.');
   expect(result(lesson, bot)).toContain('2.07');
   bot.free();
   const limited = open('balancer', 'empty');

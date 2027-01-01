@@ -67,8 +67,9 @@ function Bring() {
       <section aria-label="Example programs"><h2 className="text-lg font-semibold">Try a program</h2>
         <ul className="mt-4 grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
           <li className="flex"><button type="button" disabled={!!busy} onClick={example} className="panel flex w-full flex-col p-4 text-left hover:border-zinc-600 disabled:opacity-60">
-            <span className="font-medium">Line follower · Offline</span>
-            <span className="mt-1.5 text-sm leading-relaxed text-soft">Follow the black line. Swap motor pins 2 and 3 in the code and watch the left wheel.</span>
+            <span className="font-medium">Simple line follower</span>
+            <span className="mt-1.5 flex-1 text-sm leading-relaxed text-soft">Follow the black line. Swap motor pins 2 and 3 in the code and watch the left wheel.</span>
+            <span className="mt-3 text-xs text-faint">Works without internet</span>
           </button></li>
           {TRIED.map(([repo, title, about]) => (
           <li key={repo} className="flex"><button type="button" disabled={!!busy} onClick={() => start({ type: 'git', url: repo }, repo)} className="panel flex w-full flex-col p-4 text-left hover:border-zinc-600 disabled:opacity-60"><span className="flex items-center gap-2 font-medium">{title}{busy === repo && <Loader2 size={14} className="animate-spin" aria-hidden />}</span><span className="mt-1.5 flex-1 text-sm leading-relaxed text-soft">{about}</span><span className="mt-3 break-all text-xs text-faint">{repo}</span></button></li>))}</ul></section>
@@ -308,11 +309,7 @@ function Drive({ id, name, all, program }) {
               </Stage>
               <fieldset disabled={!ready} className="absolute left-3 top-3 flex flex-wrap gap-1.5">{[['follow', 'Follow'], ['trail', 'Trail'], ['senses', 'Sensor beam']].filter(([k]) => machine.form === 'rover' ? k !== 'senses' || machine.parts.some((p) => p.kind === 'sonar') : k === 'trail').map(([k, t]) => <button key={k} type="button" aria-pressed={show[k]} onClick={() => setShow((s) => ({ ...s, [k]: !s[k] }))} className={cx('rounded-md px-2 py-1 text-xs', show[k] ? 'bg-zinc-700 text-ink' : 'bg-card/80 text-soft hover:text-ink')}>{t}</button>)}</fieldset>
             </div>)}
-          {stage && now && <Readings values={[
-            ['Time', now.time.toFixed(2), 's'],
-            ...now.motors.slice(0, 2).map((v, i) => [i ? 'Right motor' : 'Left motor', pct(v)]),
-            ...now.servos.slice(0, 3).map((v, i) => [partName(session.wires.servos[i]), v == null ? '—' : Math.round(v), '°']),
-          ].slice(0, 4)} />}
+          {stage && now && <LiveReadings now={now} servos={session.wires.servos} />}
           {machine.listens && words.length > 0 && <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="Commands found in the code"><span className="mr-1 text-sm text-soft">Send</span>{words.map((w) => <button key={w} type="button" disabled={status !== 'running'} onClick={() => send(w)} className="min-w-[2.25rem] rounded-md border border-line px-2.5 py-1 font-mono text-sm hover:border-zinc-500 hover:bg-sunk disabled:opacity-50">{w}</button>)}</div>}
           {still && <p className="rounded-lg border border-line bg-sunk px-3 py-2 text-sm text-soft">{machine.listens ? 'The motors are off. It waits for a command: send it one.' : machine.parts.some((p) => p.kind === 'button') ? 'The motors are off. It may wait for its button: press it below.' : 'The motors are off. "What it does" on the right shows the condition it waits for.'}</p>}
           <Panel title="On the wires" note={isNew ? 'What the program switches, and what it feels. You can press and turn things here.' : undefined}>
@@ -325,7 +322,7 @@ function Drive({ id, name, all, program }) {
                   {e.name}<br />Pin {e.pin}
                 </span>)}</span>
               </Row>}
-              {session?.wires.servos.map((x, i) => <Row key={x.name + x.pin} name={partName(x)} value={now?.servos[i] === undefined ? 'no signal' : `${Math.round(now.servos[i])}°`} />)}
+              {session?.wires.servos.map((x, i) => <Row key={x.name + x.pin} name={x.name} value={now?.servos[i] === undefined ? 'no signal' : `${Math.round(now.servos[i])}°`} />)}
               {others.map((p) => { const pin = session?.wires.number(p.pins.signal); const v = now?.pins[pin]; return p.kind === 'library' ? <Row key={p.file + p.line + p.what} name={p.what} value={/display/i.test(p.what) ? '' : 'not simulated'} /> : <Row key={String(pin)} name={partName(p)} value={<span className="inline-flex items-center gap-2"><span className="h-2.5 w-2.5 rounded-full" style={{ background: v?.value > 0 ? `rgba(251,146,60,${0.35 + 0.65 * v.value})` : '#3f3f46' }} aria-hidden />{v?.value > 0 ? (v.tone ? `${v.tone} Hz` : v.value < 1 ? pct(v.value) : 'on') : 'off'}</span>} />; })}
               {session?.wires.controls.map((c) => <Control key={String(c.pin)} c={c} value={now?.levels.get(c.pin)} onSet={(v) => set(c.pin, v)} />)}
             </dl>
@@ -337,7 +334,7 @@ function Drive({ id, name, all, program }) {
             <pre className="mt-3 max-h-40 min-h-[3rem] overflow-auto rounded-lg bg-sunk p-3 font-mono text-xs leading-5" aria-label="What the program prints" ref={(el) => { if (el && el.scrollHeight - el.scrollTop - el.clientHeight < 90) el.scrollTop = el.scrollHeight; }}>{now?.serial || <span className="text-faint">What it prints appears here.</span>}</pre>
           </Panel>
         </div>
-        <div id="lab-code" tabIndex={-1} className="flex min-w-0 scroll-mt-16 flex-col gap-4">
+        <div id="lab-code" tabIndex={-1} className="flex min-w-0 scroll-mt-16 focus:outline-none flex-col gap-4">
           <Jump />
           <Source program={program} code={code} changeCode={changeCode} jump={jump} back={() => setJump(null)}
             at={at} status={status} stale={stale} error={now?.error?.line} />
@@ -353,6 +350,14 @@ function Drive({ id, name, all, program }) {
 const Row = ({ name, value, children }) => <div className="min-w-0"><div className="flex items-baseline justify-between gap-3 text-sm"><dt className="min-w-0 truncate text-soft">{name}</dt><dd className="shrink-0 tabular-nums">{value}</dd></div>{children}</div>;
 const Bar = ({ name, value }) => (
   <Row name={name} value={Math.abs(value) < 0.005 ? 'off' : `${value < 0 ? 'back' : 'forward'}, ${pct(Math.abs(value))}`}><span className="relative mt-1.5 block h-1.5 rounded-full bg-zinc-800" aria-hidden><span className="absolute inset-y-0 rounded-full bg-orange-500" style={value < 0 ? { right: '50%', width: `${-value * 50}%` } : { left: '50%', width: `${value * 50}%` }} /><span className="absolute left-1/2 top-1/2 h-3 w-px -translate-y-1/2 bg-zinc-500" /></span></Row>);
+export function LiveReadings({ now, servos }) {
+  return <Readings values={[
+    ['Time', now.time.toFixed(2), 's'],
+    ...now.motors.slice(0, 2).map((v, i) => [i ? 'Right motor' : 'Left motor', pct(v)]),
+    ...now.servos.slice(0, 3).map((v, i) => [servos[i].name, v == null ? '—' : Math.round(v), '°']),
+  ].slice(0, 4)} />;
+}
+
 function Control({ c, value, onSet }) {
   if (c.kind === 'button') return <Row name={partName(c)} value={<button type="button" aria-pressed={!!value} onClick={() => onSet(value ? null : 1)} className={cx('rounded-md border px-2.5 py-0.5 text-sm', value ? 'border-orange-500 bg-orange-500/15' : 'border-line hover:bg-sunk')}>{value ? 'Pressed' : 'Press'}</button>} />;
   if (['input', 'motion', 'flame', 'gas', 'water'].includes(c.kind) && !/^A/.test(String(c.pins.signal))) return <Row name={partName(c)} value={<button type="button" aria-pressed={!!value} onClick={() => onSet(value ? 0 : 1)} className={cx('rounded-md border px-2.5 py-0.5 font-mono text-sm', value ? 'border-orange-500 bg-orange-500/15' : 'border-line hover:bg-sunk')}>{value ? 'HIGH' : 'LOW'}</button>} />;

@@ -4,7 +4,7 @@ import React from 'react';
 import { renderToString } from 'react-dom/server';
 import lineCode from './line.ino?raw';
 import { Controls } from '../Stage';
-import Run, { Loose, Notices, Source } from './Run';
+import Run, { LiveReadings, Loose, Notices, Source } from './Run';
 import { guesses, Session, settle } from './session';
 import { jointsOf, START } from './wired';
 
@@ -288,5 +288,12 @@ it('locks scene controls until WebGL is ready', () => {
 
 it('offers the local sketch before any download', () => {
   const page = renderToString(React.createElement(Run));
-  expect(page).toMatch(/Line follower · Offline.*Swap motor pins 2 and 3.*Obstacle avoider/s);
+  expect(page).toMatch(/Simple line follower.*Swap motor pins 2 and 3.*Works without internet.*Obstacle avoider/s);
+});
+
+it('labels a live servo angle with its program name alone', () => {
+  const now = { time: 1, motors: [], servos: [90] };
+  const servos = [{ kind: 'servo', name: 'servo1' }];
+  const page = renderToString(React.createElement(LiveReadings, { now, servos }));
+  expect(page).toMatch(/>servo1<\/dt>.*>90</);
 });

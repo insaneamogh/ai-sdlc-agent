@@ -494,7 +494,7 @@ export class Dog extends Machine {
       w.control(`${leg}_thigh`, b);
       w.control(`${leg}_calf`, weak ? c * 0.86 : c);
     });
-    if (Math.abs(roll) > 1 || Math.abs(pitch) > 1) { if (!this.fell) this.note('The dog fell over. Reset it, and try smaller speeds.', 'bad'); this.fell = true; this.want = [0, 0, 0]; }
+    if (Math.abs(roll) > 1 || Math.abs(pitch) > 1) { if (!this.fell) this.note('The dog fell over. Press Start over and try a lower speed.', 'bad'); this.fell = true; this.want = [0, 0, 0]; }
   }
 
   halt() { this.want = [0, 0, 0]; }
@@ -550,7 +550,7 @@ export class Balancer extends Machine {
       this.fellAt = this.w.time;
       this.fell = true;
       this.torque = 0;
-      if (!ended) this.note('It fell over. Reset it and try again.', 'bad');
+      if (!ended) this.note('It fell over. Press Run to try again.', 'bad');
     }
     ['left', 'right'].forEach((n) => this.w.control(n, this.fell ? 0 : this.torque * weak));
   }

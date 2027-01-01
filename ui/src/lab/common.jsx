@@ -28,5 +28,5 @@ export function Jump({ code, bench }) {
     const el = document.getElementById(target);
     el.focus({ preventScroll: true });
     el.scrollIntoView();
-  }}>{code ? 'Edit code' : 'View robot'}</button>;
+  }}>{code ? 'Edit code' : bench ? 'View circuit' : 'View robot'}</button>;
 }

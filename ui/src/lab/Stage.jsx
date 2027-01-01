@@ -21,7 +21,7 @@ function free(root) {
 }
 
 export function Controls({ ready, children }) {
-  return <fieldset id="lab-scene" tabIndex={-1} disabled={!ready} className="flex min-w-0 scroll-mt-16 flex-wrap items-center gap-2 disabled:opacity-60">{children}</fieldset>;
+  return <fieldset id="lab-scene" tabIndex={-1} disabled={!ready} className="flex min-w-0 scroll-mt-16 focus:outline-none flex-wrap items-center gap-2 disabled:opacity-60">{children}</fieldset>;
 }
 
 /**

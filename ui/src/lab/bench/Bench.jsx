@@ -19,7 +19,7 @@ const units = {
   led: () => '20 mA max', motor: () => '10 Ω', servo: () => '180°',
 };
 const name = p => catalog[p.type][0] + (p.id === p.type ? '' : ' · ' + p.id);
-const fmt = n => !Number.isFinite(n) ? '—' : Number(n.toFixed(3)).toLocaleString('en', { maximumFractionDigits: 3 });
+const fmt = n => !Number.isFinite(n) ? '—' : (n || 0).toLocaleString('en', { maximumSignificantDigits: 3 });
 const small = 'text-xs leading-5 text-soft';
 const hints = {
   led: ['Current enters the anode and leaves the cathode. Put a resistor in the same path.', 'Piecewise model with a 1.9 V knee, 5 Ω slope and a 20 mA peak limit.'],
@@ -39,7 +39,7 @@ const hints = {
 
 function Sketch({ code, change, line, id }) {
   return (
-    <div id="lab-code" tabIndex={-1} className="panel min-w-0 scroll-mt-16 self-start overflow-hidden">
+    <div id="lab-code" tabIndex={-1} className="panel min-w-0 scroll-mt-16 focus:outline-none self-start overflow-hidden">
       <div className="flex flex-wrap items-center justify-between gap-1 px-4 py-2">
         <h2 className="font-mono text-sm">{id}.ino</h2>
         <Jump bench />
@@ -82,7 +82,7 @@ function Buzzer({ hz }) {
   return <Button aria-pressed={enabled} disabled={typeof AudioContext === 'undefined'} onClick={toggle}>{enabled ? 'Mute buzzer' : 'Enable sound'}</Button>;
 }
 
-function Inspector({ config, circuit, select, update, remove, replace, deep, pick, from }) {
+export function Inspector({ config, circuit, select, update, remove, replace, deep, pick, from }) {
   const p = config.parts.find(x => x.id === config.focus);
   if (!p) return <p className="p-4 text-sm text-soft">Add a part below to inspect it.</p>;
   const r = circuit.readings[p.id] || {};
@@ -344,7 +344,6 @@ export default function Bench({ start: wanted }) {
         {issues.map(issue => <li key={issue} className="flex gap-2"><AlertTriangle size={15} className="mt-0.5 shrink-0 text-warn" aria-hidden />{issue}</li>)}
       </ul>}</div>
       <Controls ready>
-        <Jump code bench />
         <Button kind="primary" icon={running ? Pause : Play} disabled={!!error} onClick={() => running ? setRunning(false) : start(false)}>{running ? 'Pause' : 'Run'}</Button>
         <Button icon={SkipForward} disabled={running || !!error} onClick={() => start(true)}>Step</Button>
         <Button icon={RotateCcw} onClick={() => reset()}>Reset</Button>
@@ -352,6 +351,7 @@ export default function Bench({ start: wanted }) {
           {[.1, .5, 1, 2, 5].map(n => <option key={n} value={n}>{n}×</option>)}
         </Select>
         {config.parts.some(p => p.type === 'buzzer') && <Buzzer hz={running && circuit.solved ? Math.max(...Object.values(circuit.readings).map(r => r.hz || 0)) : 0} />}
+        <Jump code bench />
         <span className="ml-auto font-mono text-xs tabular-nums text-soft">{running ? 'Running' : runtime ? 'Paused' : 'Ready'} · {((runtime?.us || 0) / 1e6).toFixed(3)} s</span>
       </Controls>
       <div className="grid min-w-0 grid-cols-1 gap-4 lg:grid-cols-[minmax(0,1.35fr)_minmax(0,1fr)]">
