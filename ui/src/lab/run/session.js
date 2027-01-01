@@ -106,6 +106,8 @@ export function guesses(machine) {
   return out;
 }
 
+const breathe = () => new Promise((resolve) => setTimeout(resolve, 0));
+
 /** Tries the possible wirings for a few seconds each, without drawing, and keeps the one that does the job. */
 export async function settle(mj, program, source, { onTry, gone = () => false, seconds = program.machine.follows === 'edge' ? 4 : 9, wiring: selected } = {}) {
   const { machine } = program;
@@ -118,16 +120,25 @@ export async function settle(mj, program, source, { onTry, gone = () => false, s
     if (gone()) break;
     tried += 1;
     onTry?.(tried, all.length);
-    await new Promise((r) => { setTimeout(r, 0); });
+    await breathe();
+    if (gone()) return;
     const s = new Session(mj, program, source, { wiring, cost: 40 });
     let score = 0, complete = false, travelled = false;
     try {
       s.start();
-      const until = performance.now() + 2500;
+      // Guard against stalled sketches without charging time spent waiting for the browser.
+      let remaining = 25000, start = performance.now();
       let from = null;
       while (s.status === 'running' && s.time < 18) {
-        if (performance.now() >= until) { timedOut = true; break; }
-        s.tick();
+        const elapsed = performance.now() - start;
+        if (elapsed >= remaining) { timedOut = true; break; }
+        if (elapsed >= 50) {
+          remaining -= elapsed;
+          await breathe();
+          if (gone()) return;
+          start = performance.now();
+        }
+        if (!s.tick(start + 50)) continue;
         from ??= s.sketch.rounds ? s.time : null;
         const ran = from === null ? 0 : s.time - from;
         const distance = Math.hypot(...s.machine.under(0, 0));

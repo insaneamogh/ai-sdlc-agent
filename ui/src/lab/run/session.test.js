@@ -112,6 +112,34 @@ describe('a program from outside on the simulated robot', () => {
     expect(best.score).toBeGreaterThan(3.84);
     expect(best.works).toBe(true);
   });
+  it('finds the same working wiring on a slow computer', async () => {
+    const program = { code: follow, machine: line };
+    const normal = await settle(mj, program, none);
+    const tick = vi.spyOn(Session.prototype, 'tick');
+    const clock = vi.spyOn(performance, 'now').mockImplementation(() => tick.mock.calls.length * 3);
+    try {
+      const slow = await settle(mj, program, none);
+      expect(slow.works).toBe(true);
+      expect(slow).toEqual(normal);
+      expect(tick.mock.contexts[0].time).toBeLessThan(3); // The first wiring loses the line early.
+    } finally { clock.mockRestore(); tick.mockRestore(); }
+  });
+  it('stops and frees a wiring when cancelled during the run', async () => {
+    let cancelled = false;
+    const original = Session.prototype.tick;
+    const tick = vi.spyOn(Session.prototype, 'tick').mockImplementationOnce(function (until) {
+      setTimeout(() => { cancelled = true; }, 0);
+      return original.call(this, until);
+    });
+    const free = vi.spyOn(Session.prototype, 'free');
+    const clock = vi.spyOn(performance, 'now').mockImplementation(() => tick.mock.calls.length * 3);
+    try {
+      await settle(mj, { code: follow, machine: line }, none, { wiring: { ...START, dark: 0 }, gone: () => cancelled });
+      expect(cancelled).toBe(true);
+      expect(tick.mock.calls.length).toBeLessThan(20);
+      expect(free).toHaveBeenCalledOnce();
+    } finally { clock.mockRestore(); free.mockRestore(); tick.mockRestore(); }
+  });
   it('reports an unfinished timed trial as unknown', async () => {
     let now = 0;
     const clock = vi.spyOn(performance, 'now').mockImplementation(() => now += 3000);
