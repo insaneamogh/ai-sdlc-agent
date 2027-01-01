@@ -296,7 +296,7 @@ function Drive({ id, name, all, program }) {
             {status === 'running' ? <Button kind="primary" icon={Pause} onClick={() => { if (session.status === 'running') session.status = 'paused'; look(session); }}>Pause</Button> : status === 'paused' && !stale ? <Button kind="primary" icon={Play} onClick={() => { setJump(null); session.start(); look(session); }}>Go on</Button> : <Button kind="primary" icon={Play} disabled={!session} onClick={() => { setJump(null); start(); }}>{stale ? 'Run edited program' : 'Run'}</Button>}
             {status === 'paused' && !stale && <Button icon={SkipForward} onClick={() => { setJump(null); session.step(code); look(session); }}>Next line</Button>}
             <Button icon={RotateCcw} disabled={!session} onClick={() => { setJump(null); queued.current = false; setRound((r) => r + 1); }}>Start over</Button>
-            <div className="ml-auto flex items-center gap-2">
+            <div className="ml-auto flex flex-wrap items-center gap-2">
               {places.length > 1 && <Select aria-label="Place" className="!w-auto !py-1.5" value={place} onChange={(e) => { queued.current = status === 'running'; setPlace(e.target.value); }}>{places.map((p) => <option key={p} value={p}>{PLACES[p].title}</option>)}</Select>}
               <Select aria-label="Speed" className="!w-auto !py-1.5" value={speed} onChange={(e) => setSpeed(Number(e.target.value))}>{[[0.1, 'Slow motion'], [0.5, 'Half speed'], [1, 'Real time'], [3, '3 x faster']].map(([v, t]) => <option key={v} value={v}>{t}</option>)}</Select>
             </div>
