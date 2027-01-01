@@ -109,7 +109,7 @@ function Lab({ id, lesson, test, design }) {
         view.update(live.current.show);
         stage.light(live.current.part || null);
         since += dt;
-        if (since > 0.12) { since = 0; setSnap({ runner, moving: runner.machine.on || runner.world.data.qvel.some((v) => Math.abs(v) > 0.05), state: runner.machine.state(), status: runner.status, line: runner.line, vars: runner.vars, error: runner.error, said: [...runner.said], curves: new Map(runner.curves), met: new Set(runner.met), log: [...runner.machine.log], time: runner.time - (runner.started || 0), force: runner.machine.parts?.map((p) => ({ name: p.name, from: p.from, to: p.to, now: runner.machine.angle(p), goal: runner.machine.goal[p.name], load: runner.world.force(p.joint) })) }); }
+        if (since > 0.12) { since = 0; setSnap({ runner, canStop: runner.canStop, state: runner.machine.state(), status: runner.status, line: runner.line, vars: runner.vars, error: runner.error, said: [...runner.said], curves: new Map(runner.curves), met: new Set(runner.met), log: [...runner.machine.log], time: runner.time - (runner.started || 0), force: runner.machine.parts?.map((p) => ({ name: p.name, from: p.from, to: p.to, now: runner.machine.angle(p), goal: runner.machine.goal[p.name], load: runner.world.force(p.joint) })) }); }
       },
     };
   }, [runner, spec, words]);
@@ -154,7 +154,7 @@ function Lab({ id, lesson, test, design }) {
           <div className="flex flex-wrap items-center gap-2">
             {status === 'running' ? <Button kind="primary" icon={Pause} onClick={() => { runner.status = 'paused'; }}>Pause</Button> : status === 'paused' ? <Button kind="primary" icon={Play} onClick={() => { runner.status = 'running'; }}>Go on</Button> : <Button kind="primary" icon={Play} disabled={!runner} onClick={start}>Run</Button>}
             {status === 'paused' && <Button icon={SkipForward} onClick={() => runner.step()}>Next line</Button>}
-            {runner && (['running', 'paused'].includes(now?.status) || now?.moving) && <Button icon={Square} onClick={() => runner.stop()}>Stop</Button>}
+            {now?.canStop && <Button icon={Square} onClick={() => runner.stop()}>Stop</Button>}
             <Button icon={RotateCcw} disabled={!runner} onClick={reset}>Start over</Button>
             <div className="ml-auto flex items-center gap-2">
               {!lesson && !test && spec.places.length > 1 && <Select aria-label="Place" className="!w-auto !py-1.5" value={place} onChange={(e) => setPlace(e.target.value)}>{spec.places.map((p) => <option key={p} value={p}>{PLACES[p].title}</option>)}</Select>}
@@ -186,6 +186,7 @@ function Lab({ id, lesson, test, design }) {
           </div>
           {edited && <p className="text-sm text-warn">Edited since this run</p>}
           {programError && <div role="alert" className="rounded-lg border border-bad/40 bg-bad/10 px-3 py-2 text-sm"><span className="font-medium">Line {programError.line}: </span>{programError.message}</div>}
+          {id === 'balancer' && now?.status === 'done' && !runner.now?.fell && <p className="text-sm text-soft">The program has ended, so nothing holds the robot up now.</p>}
           {now?.log.length > 0 && <ul className="space-y-1.5 text-sm">{now.log.slice(-3).map((l) => <li key={`${l.time}${l.text}`} className="flex items-start gap-2 text-warn"><AlertTriangle size={15} className="mt-0.5 shrink-0" aria-hidden /><span>{l.text}</span></li>)}</ul>}
           {now?.said.length > 0 && <div><h2 className="mb-1.5 text-sm font-medium">What it printed</h2><pre className="max-h-44 overflow-auto rounded-lg bg-sunk p-3 font-mono text-xs leading-5" ref={(el) => { if (el && el.scrollHeight - el.scrollTop - el.clientHeight < 80) el.scrollTop = el.scrollHeight; }}>{now.said.map((s) => s.text).join('\n')}</pre></div>}
           {now?.curves.size > 0 && <Plot curves={now.curves} />}
@@ -228,7 +229,7 @@ export function Diagnosis({ test, done, observed }) {
       <div className="space-y-1.5">{Object.entries(test.choices).map(([key, text]) => <button key={key} type="button" aria-pressed={guess === key} disabled={!observed || right} onClick={() => setGuess(key)} className={cx('flex w-full items-center gap-2.5 rounded-lg border px-3 py-2 text-left text-sm', guess !== key ? 'border-line hover:bg-sunk' : right ? 'border-emerald-500/50 bg-emerald-500/10' : 'border-bad/40 bg-bad/10')}>{text}</button>)}</div>
       <div aria-live="polite" className="text-sm leading-relaxed">
         {guess && !right && <p className="mt-3 text-soft">The numbers do not fit that. {level === 'new' ? 'Compare what two different sensors say about the same movement.' : 'What would that fault do to the redundant signals: encoder against gyro, command against effort?'}</p>}
-        {right && <div className="mt-4 space-y-3 border-t border-line pt-4"><p><span className="font-medium text-good">Right. </span>{test.answer}</p><p className="text-soft"><span className="font-medium text-ink">In the workshop: </span>{test.real}</p>{next && <a className="link inline-block" href={next.to}>Next · {next.title}</a>}</div>}
+        {right && <div className="mt-4 space-y-3 border-t border-line pt-4"><p><span className="font-medium text-good">Right. </span>{test.answer}</p><p className="text-soft"><span className="font-medium text-ink">In the workshop: </span>{test.real}</p>{next && <a className="link inline-block" href={next.to}>Next: {next.title}</a>}</div>}
       </div>
     </Panel>);
 }

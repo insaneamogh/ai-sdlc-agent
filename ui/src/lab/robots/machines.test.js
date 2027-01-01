@@ -61,6 +61,21 @@ describe('the robots', () => {
     expect(pd.said).toContain('False');
     expect(pd.said).not.toContain('True');
   });
+  it('lets the balancer fall after the run without changing the result or marks', () => {
+    const bot = open('balancer', 'empty');
+    const lesson = LESSONS.find((l) => l.id === 'balance');
+    bot.tasks = lesson.tasks;
+    play(bot, lesson.solution.replace('6.2', '5.8'));
+    expect(bot.now.fell).toBe(false);
+    for (let i = 0; i < 5000; i += 1) bot.tick();
+    expect(bot.machine.state().fell).toBe(true);
+    expect(bot.now.fell).toBe(false);
+    expect(bot.met).toEqual(new Set([0]));
+    expect(bot.status).toBe('done');
+    expect(bot.machine.log).toEqual([]);
+    expect(bot.canStop).toBe(false);
+    bot.free();
+  });
   it('drone flies to a place and lands', () => {
     const r = play(open('drone', 'empty'), 'robot.take_off(0.5)\nprint(robot.position())\nrobot.go_to(0.8, 0.3, 0.7)\nprint(robot.position(), robot.tilt())\nrobot.turn(90)\nrobot.land()\nprint(robot.height())');
     expect(r.log).toEqual([]);
@@ -93,7 +108,7 @@ describe('the lessons', () => {
       right.tasks = l.tasks;
       const r = play(right, l.solution, 80);
       if (l.robot === 'balancer') {
-        expect(r.state.fell).toBe(false);
+        expect(right.now.fell).toBe(false);
         const samples = [...right.curves.values()][0];
         expect(samples[100][0] - samples[0][0]).toBeCloseTo(0.4, 5);
       }
@@ -253,4 +268,16 @@ it.each([[1440, 621, 544], [390, 340, 390]])('frames the rover and disc at %i px
       expect(Math.max(Math.abs(p.x), Math.abs(p.y))).toBeLessThan(1);
     }
   }
+});
+
+it.each(Object.keys(MACHINES))('%s hides Stop once it settles', (id) => {
+  const bot = open(id);
+  bot.start('wait(0.1)');
+  expect(bot.canStop).toBe(true);
+  for (let i = 0; i < 5 / bot.world.dt; i += 1) bot.tick();
+  for (let i = 0; i < 500; i += 1) {
+    bot.tick();
+    expect(bot.canStop).toBe(false);
+  }
+  bot.free();
 });

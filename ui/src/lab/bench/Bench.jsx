@@ -352,7 +352,7 @@ export default function Bench({ start: wanted }) {
             return <li className="flex items-start gap-2" key={i}><Icon size={15} className={cx('mt-0.5 shrink-0', done[i] ? 'text-good' : 'text-faint')} aria-label={done[i] ? 'Done' : 'To do'} />{task.text}</li>;
           })}
         </ul>
-        {complete && next && <a className="link" href={next.to}>Next · {next.title}</a>}
+        {complete && next && <a className="link" href={next.to}>Next: {next.title}</a>}
         {!saved && <p className="text-xs text-warn">Browser storage is unavailable. Save your sketch before leaving.</p>}
       </div>
       <div className="flex flex-wrap items-center gap-2">

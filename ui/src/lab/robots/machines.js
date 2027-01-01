@@ -535,9 +535,13 @@ export class Balancer extends Machine {
 
   lean() { const R = this.w.turned('robot'); return Math.atan2(R[2], R[8]) * DEG; }
 
-  tick() {
+  tick(ended) {
     const weak = this.fault?.kind === 'motor' ? 0.4 : 1;
-    if (Math.abs(this.lean()) > 60 && !this.fell) { this.fell = true; this.torque = 0; this.note('It fell over. Reset it and try again.', 'bad'); }
+    if (Math.abs(this.lean()) > 60 && !this.fell) {
+      this.fell = true;
+      this.torque = 0;
+      if (!ended) this.note('It fell over. Reset it and try again.', 'bad');
+    }
     ['left', 'right'].forEach((n) => this.w.control(n, this.fell ? 0 : this.torque * weak));
   }
 

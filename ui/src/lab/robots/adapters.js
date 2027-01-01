@@ -371,7 +371,8 @@ export function lacking(id, code) {
       if (id === 'arm' && ['angles', 'home', 'open', 'close'].includes(name) && (node.args.length || node.named.length)) found.add(`${name}() takes no values`);
       if (id === 'rover' && name === 'distance') {
         const side = node.args[0] || node.named[0]?.[1];
-        if (side && side.value !== 'front') found.add('distance() to the sides');
+        if (side && side.is !== 'value') found.add('The real robot only has a front sensor.');
+        else if (side && side.value !== 'front') found.add('Use distance() to look straight ahead.');
       }
       if (id === 'arm' && name === 'move') {
         const joints = Object.keys(limits);
@@ -379,7 +380,7 @@ export function lacking(id, code) {
         const seen = new Set();
         for (const [joint, arg] of pairs) {
           if (!Object.hasOwn(limits, joint) || seen.has(joint)) found.add(`move(${joint}=…)`);
-          else {
+          else if (arg.is === 'value' || (arg.is === 'minus' && arg.value.is === 'value')) {
             const [low, high] = limits[joint];
             const value = arg.is === 'minus' ? -arg.value.value : arg.value;
             if (value !== null && !(typeof value === 'number' && value >= low && value <= high)) found.add(`${joint} must be between ${low} and ${high} degrees`);

@@ -49,24 +49,18 @@ const upTo = (c, name, x, y, r) => { const p = c.world.body(name); return Math.h
 
 const wallProgram = (distance) => lines(`
 # Drive to the wall and stop 20 to 30 cm in front of it.
-d = None
 while time() < 8:
     d = robot.distance()
     if d is None:
         robot.stop()
+        print("No echo. Stopping.")
         wait(0.1)
-        continue
-    if d <= ${distance}:
+    elif d <= ${distance}:
         break
-    robot.drive(0.3, 0.3)
-    wait(0.02)
+    else:
+        robot.drive(0.3, 0.3)
+        wait(0.02)
 robot.stop()
-if d is None:
-    print("No echo. Check the sensor.")
-elif time() >= 8:
-    print("Time limit reached. Check the path.")
-else:
-    print("Distance:", d)
 `);
 
 export const LESSONS = [
@@ -108,7 +102,7 @@ for i in range(4):
   },
   {
     id: 'stop-in-time', robot: 'rover', place: 'wall', level: 1, minutes: 8, title: 'See the wall and stop', how: ['ultrasonic'],
-    idea: { new: 'robot.distance() gives the distance in metres. None means no echo. Stop and try again. The while loop gives up after eight seconds.', experienced: 'Sense, decide, act at 50 Hz. Stopping distance is v·t_latency + v²/2a: raise the speed and see how the threshold has to grow. The HC-SR04 model has a 20° cone, 2 mm noise and a range of 2 cm to 4 m.' },
+    idea: { new: 'A while loop repeats the lines below it as long as its test is true. Here the rover has eight seconds. Drive a little, look, decide, then do it again. robot.distance() gives the distance in metres. None means no echo, so stop and try again. When the wall is close, break leaves the loop and the rover stops.', experienced: 'Sense, decide, act at 50 Hz. Stopping distance is v·t_latency + v²/2a: raise the speed and see how the threshold has to grow. The HC-SR04 model has a 20° cone, 2 mm noise and a range of 2 cm to 4 m.' },
     code: wallProgram('1.0'),
     tasks: [{ text: 'Use the distance sensor', check: (c) => c.used.has('distance') }, { text: 'Stop 20 to 30 cm before the wall', check: (c) => c.over && Math.abs(c.s.left) < 0.02 && 1.28 - (c.s.x + 0.1) > 0.19 && 1.28 - (c.s.x + 0.1) < 0.31 }],
     hint: 'The number 1.0 is the distance at which the rover stops. The rover needs a few centimetres to come to rest.',

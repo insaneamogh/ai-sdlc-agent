@@ -47,6 +47,10 @@ export class Runner {
 
   get time() { return this.world.time; }
 
+  get canStop() {
+    return this.status === 'running' || this.status === 'paused' || this.machine.on || this.world.data.qvel.some((v) => Math.abs(v) > 0.05);
+  }
+
   start(code) {
     const { world, machine } = this;
     const members = Object.fromEntries(Object.entries(machine.members()).map(([name, f]) => [name, (...a) => { this.used.add(name); return f(...a); }]));
@@ -106,11 +110,11 @@ export class Runner {
 
   tick() {
     try { if (this.program && this.status === 'running') this.proceed(120); } catch (e) { this.fail(e); }
-    if (this.id === 'balancer' && this.status === 'done') return;
-    this.machine.tick();
+    const ended = this.id === 'balancer' && this.status === 'done';
+    this.machine.tick(ended);
     this.world.step();
     this.steps = (this.steps || 0) + 1;
-    if (this.steps % 25 === 0) this.look();
+    if (!ended && this.steps % 25 === 0) this.look();
   }
 
   look() {
