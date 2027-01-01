@@ -1,5 +1,7 @@
 """What the machine is and does, worked out from programs as people write them."""
 
+from pathlib import Path
+
 import pytest
 
 from app import hardware
@@ -69,6 +71,18 @@ def test_pins_that_go_through_a_helper(tmp_path):
 def test_servos_as_wheels(tmp_path):
     m, _ = machine(tmp_path, "#include <Servo.h>\nServo leftWheel;\nServo rightWheel;\nServo arm;\nvoid setup() { leftWheel.attach(12); rightWheel.attach(13); arm.attach(9); }\nvoid loop() { leftWheel.write(180); rightWheel.write(0); arm.write(20); }")
     assert [(p["kind"], p["name"]) for p in m.view()["parts"]] == [("motor", "leftWheel"), ("motor", "rightWheel"), ("servo", "arm")]
+
+
+def test_bundled_line_follower(tmp_path):
+    sketch = Path(__file__).parents[1] / "ui/src/lab/run/line.ino"
+    project = build(tmp_path, {sketch.name: sketch.read_text()})
+    program = hardware.look(project)[0]["programs"][0]
+    view = program["machine"]
+    assert program["main"] == "line.ino" and view["form"] == "rover" and view["follows"] == "line"
+    assert [p["pins"] for p in view["parts"] if p["kind"] == "motor"] == [
+        {"a": 2, "b": 3, "speed": 5}, {"a": 4, "b": 7, "speed": 6}
+    ]
+    assert [p["pins"]["signal"] for p in view["parts"] if p["kind"] == "eye"] == [8, 9, 12]
 
 
 def test_floor_sensors_are_sorted_from_left_to_right(tmp_path):

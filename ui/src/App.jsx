@@ -6,7 +6,7 @@ import Auth from './components/Auth';
 import Home from './components/Home';
 import Run from './components/Run';
 import Settings, { Welcome } from './components/Settings';
-import Sidebar, { isLab, LAB, Logo, SOFTWARE } from './components/Sidebar';
+import Sidebar, { isLab, Logo, PageMenu } from './components/Sidebar';
 import { Alert } from './components/ui';
 import Session from './coding/Session';
 import Start from './coding/Start';
@@ -84,12 +84,7 @@ export default function App() {
       <header className="sticky top-0 z-10 border-b border-zinc-800/80 bg-zinc-950/80 backdrop-blur lg:hidden">
         <div className="px-4 sm:px-6 h-14 flex items-center gap-2 sm:gap-6">
           <Logo path={path} compact />
-          <nav aria-label="Main" className="mr-auto flex gap-1 overflow-x-auto text-sm">
-            {(isLab(path) ? LAB : SOFTWARE).filter(([, , , short]) => short).map(([to, , , label, is]) => {
-              const on = is ? is(path) : (tab || path) === to;
-              return <a key={to} href={`#${to}`} aria-current={on ? 'page' : undefined} className={`whitespace-nowrap rounded-lg px-2 py-1.5 sm:px-3 ${on ? 'bg-zinc-800 text-zinc-100' : 'text-zinc-400 hover:text-zinc-100'}`}>{label}</a>;
-            })}
-          </nav>
+          <PageMenu key={path} path={path} tab={tab} />
           <nav aria-label="Account" className="flex items-center gap-1 text-zinc-400">
             <a href="#/settings" aria-label="Settings" title="Settings" className="p-2 rounded-lg hover:bg-zinc-800 hover:text-zinc-100"><SettingsIcon size={17} /></a>
             <button type="button" onClick={leave} aria-label="Sign out" title="Sign out" className="p-2 rounded-lg hover:bg-zinc-800 hover:text-zinc-100"><LogOut size={17} /></button>

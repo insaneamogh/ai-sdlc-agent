@@ -1,12 +1,13 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AlertTriangle, CheckCircle2, FolderUp, Loader2, Pause, Play, RotateCcw, SkipForward } from 'lucide-react';
+import lineCode from './line.ino?raw';
 import Upload from '../../coding/Upload';
 import { Button, cx, ErrorNote, Input, Select } from '../../coding/ui';
 import { labProjects } from '../../components/Sidebar';
 import api from '../../understand/api';
 import { canRun, FEELS, linesIn, partName, Rounds } from '../../understand/Machine';
 import { Code, Panel } from '../../understand/parts';
-import { useLevel } from '../common';
+import { Jump, Readings, useLevel } from '../common';
 import { where } from '../bench/cpp';
 import Editor from '../Editor';
 import { keep } from '../progress';
@@ -14,7 +15,7 @@ import { loadEngine } from '../robots/engine';
 import { PLACES } from '../robots/models';
 import { fetchRobot } from '../robots/runner';
 import { draw } from '../robots/view';
-import Stage from '../Stage';
+import Stage, { Controls } from '../Stage';
 import { entryLine, placesOf, Session, settle } from './session';
 
 
@@ -32,16 +33,25 @@ export default function Run({ id, query = {} }) {
   return id ? <Loaded key={`${id}${query.program || ''}`} id={id} root={query.program || ''} /> : <Bring />;
 }
 
+const exampleSource = { type: 'snippet', name: 'line.ino', code: lineCode };
+
+async function openProgram(source) {
+  const { id } = await api.start(source);
+  keep('lab.projects', JSON.stringify([id, ...labProjects()].slice(0, 50)));
+  window.location.hash = `/lab/run/${id}`;
+}
+
 function Bring() {
   const level = useLevel();
   const [text, setText] = useState('');
   const [upload, setUpload] = useState(false);
   const [busy, setBusy] = useState('');
   const [error, setError] = useState('');
+  const example = () => start(exampleSource, 'line');
   const start = async (source, name) => {
     setBusy(name);
     setError('');
-    try { const { id } = await api.start(source); keep('lab.projects', JSON.stringify([id, ...labProjects()].slice(0, 50))); window.location.hash = `/lab/run/${id}`; } catch (e) { setError(e.message); setBusy(''); }
+    try { await openProgram(source); } catch (e) { setError(e.message); setBusy(''); }
   };
   return (
     <div className="space-y-8">
@@ -52,10 +62,15 @@ function Bring() {
           <div className="flex flex-wrap items-center gap-2"><Button type="submit" kind="primary" icon={Play} busy={busy === 'main'} disabled={!text.trim() || !!busy}>Open it</Button><Button kind="quiet" icon={FolderUp} aria-expanded={upload} onClick={() => setUpload(!upload)}>Upload a folder</Button></div>
         </form>
         {upload && <div className="mt-3"><Upload value={null} onChange={(u) => u && start({ type: 'upload', id: u.id, name: u.name }, 'upload')} /></div>}
-        <div className="mt-3"><ErrorNote>{error}</ErrorNote></div>
+        <div className="mt-3"><ErrorNote>{error}</ErrorNote>{error && <Button onClick={example}>Open the offline line follower</Button>}</div>
       </Panel>
-      <section aria-label="Programs from GitHub"><h2 className="text-lg font-semibold">Try one from GitHub</h2><p className="mt-1 text-sm text-soft">Written by other people for their real robots, and fetched as they are.</p>
-        <ul className="mt-4 grid gap-4 sm:grid-cols-2 xl:grid-cols-3">{TRIED.map(([repo, title, about]) => (
+      <section aria-label="Example programs"><h2 className="text-lg font-semibold">Try a program</h2>
+        <ul className="mt-4 grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
+          <li className="flex"><button type="button" disabled={!!busy} onClick={example} className="panel flex w-full flex-col p-4 text-left hover:border-zinc-600 disabled:opacity-60">
+            <span className="font-medium">Line follower · Offline</span>
+            <span className="mt-1.5 text-sm leading-relaxed text-soft">Follow the black line. Swap motor pins 2 and 3 in the code and watch the left wheel.</span>
+          </button></li>
+          {TRIED.map(([repo, title, about]) => (
           <li key={repo} className="flex"><button type="button" disabled={!!busy} onClick={() => start({ type: 'git', url: repo }, repo)} className="panel flex w-full flex-col p-4 text-left hover:border-zinc-600 disabled:opacity-60"><span className="flex items-center gap-2 font-medium">{title}{busy === repo && <Loader2 size={14} className="animate-spin" aria-hidden />}</span><span className="mt-1.5 flex-1 text-sm leading-relaxed text-soft">{about}</span><span className="mt-3 break-all text-xs text-faint">{repo}</span></button></li>))}</ul></section>
     </div>);
 }
@@ -85,7 +100,11 @@ function Loaded({ id, root }) {
     load();
     return () => { gone = true; clearTimeout(timer); };
   }, [id, root]);
-  if (state.error) return <div className="mx-auto max-w-xl pt-16"><ErrorNote>{state.error}</ErrorNote><p className="mt-4 flex gap-4 text-sm"><a className="link" href="#/lab/run">Run another program</a><a className="link" href={`#/explain/${id}/hardware`}>See what was found</a></p></div>;
+  const example = async () => {
+    setState({ step: 'Opening' });
+    try { await openProgram(exampleSource); } catch (e) { setState({ error: e.message }); }
+  };
+  if (state.error) return <div className="mx-auto max-w-xl pt-16"><ErrorNote>{state.error}</ErrorNote><Button onClick={example}>Open the offline line follower</Button><p className="mt-4 flex gap-4 text-sm"><a className="link" href="#/lab/run">Run another program</a><a className="link" href={`#/explain/${id}/hardware`}>See what was found</a></p></div>;
   if (!state.program) return <div className="py-24 text-center"><Loader2 size={26} className="mx-auto animate-spin text-brand-ink" aria-hidden /><p className="mt-3 text-sm text-soft" aria-live="polite">{state.name && <span className="block font-medium text-ink">{state.name}</span>}{state.step}</p></div>;
   return <Drive key={state.program.root} id={id} {...state} />;
 }
@@ -136,14 +155,15 @@ export function Source({ program, code, changeCode, jump, back, at, status, stal
         {jump && <Button onClick={back}>Back to program</Button>}
         {edited && <button type="button" className="shrink-0 text-xs text-faint hover:text-ink" onClick={() => changeCode(program.code)}>Back to the first version</button>}
       </div>
-      {other ? <Code text={program.texts[jump.file]} path={jump.file} focus={jump.line} className="h-80 xl:h-[27rem]" /> :
+      {other ? <Code text={program.texts[jump.file]} path={jump.file} focus={jump.line} className="max-h-80 xl:max-h-[27rem]" /> :
         <Editor value={code} onChange={changeCode} file="robot.ino" line={jump?.line || at || (status === 'ready' && !stale ? entry : 0)}
-          follow={!!jump || status === 'paused' || status === 'ready'} error={!stale && !jump && error} className="h-80 xl:h-[27rem]" />}
+          follow={!!jump || status === 'paused' || status === 'ready'} error={!stale && !jump && error} className="max-h-80 xl:max-h-[27rem]" />}
       {stale && status !== 'ready' && <p className="mt-2 text-xs text-soft">Press {status === 'running' ? 'Pause, then Run edited program' : 'Run edited program'} to start the changed program.</p>}
     </div>);
 }
 
 function Drive({ id, name, all, program }) {
+  const [ready, setReady] = useState(false);
   const level = useLevel();
   const isNew = level === 'new';
   const { machine } = program;
@@ -271,14 +291,7 @@ function Drive({ id, name, all, program }) {
       <ErrorNote>{error}</ErrorNote>
       <div className="grid gap-5 xl:grid-cols-[minmax(0,1.25fr)_minmax(24rem,1fr)]">
         <div className="min-w-0 space-y-4">
-          {stage && (
-            <div className="relative">
-              <Stage key={session ? 'on' : 'off'} build={build} again={session} eye={spec.eye} target={spec.target} label="The robot in 3D" className="h-[42vh] min-h-[19rem] xl:h-[30rem]">
-                {!session && !error && <p className="absolute inset-0 grid place-items-center text-sm text-soft"><span className="inline-flex items-center gap-2"><Loader2 size={16} className="animate-spin" aria-hidden />{trying || 'Loading the robot and its physics'}</span></p>}
-              </Stage>
-              <div className="absolute left-3 top-3 flex flex-wrap gap-1.5">{[['follow', 'Follow'], ['trail', 'Trail'], ['senses', 'Sensor beam']].filter(([k]) => machine.form === 'rover' ? k !== 'senses' || machine.parts.some((p) => p.kind === 'sonar') : k === 'trail').map(([k, t]) => <button key={k} type="button" aria-pressed={show[k]} onClick={() => setShow((s) => ({ ...s, [k]: !s[k] }))} className={cx('rounded-md px-2 py-1 text-xs', show[k] ? 'bg-zinc-700 text-ink' : 'bg-card/80 text-soft hover:text-ink')}>{t}</button>)}</div>
-            </div>)}
-          <div className="flex flex-wrap items-center gap-2">
+          <Controls ready={!stage || ready}>
             {status === 'running' ? <Button kind="primary" icon={Pause} onClick={() => { if (session.status === 'running') session.status = 'paused'; look(session); }}>Pause</Button> : status === 'paused' && !stale ? <Button kind="primary" icon={Play} onClick={() => { setJump(null); session.start(); look(session); }}>Go on</Button> : <Button kind="primary" icon={Play} disabled={!session} onClick={() => { setJump(null); start(); }}>{stale ? 'Run edited program' : 'Run'}</Button>}
             {status === 'paused' && !stale && <Button icon={SkipForward} onClick={() => { setJump(null); session.step(code); look(session); }}>Next line</Button>}
             <Button icon={RotateCcw} disabled={!session} onClick={() => { setJump(null); queued.current = false; setRound((r) => r + 1); }}>Start over</Button>
@@ -286,7 +299,20 @@ function Drive({ id, name, all, program }) {
               {places.length > 1 && <Select aria-label="Place" className="!w-auto !py-1.5" value={place} onChange={(e) => { queued.current = status === 'running'; setPlace(e.target.value); }}>{places.map((p) => <option key={p} value={p}>{PLACES[p].title}</option>)}</Select>}
               <Select aria-label="Speed" className="!w-auto !py-1.5" value={speed} onChange={(e) => setSpeed(Number(e.target.value))}>{[[0.1, 'Slow motion'], [0.5, 'Half speed'], [1, 'Real time'], [3, '3 x faster']].map(([v, t]) => <option key={v} value={v}>{t}</option>)}</Select>
             </div>
-          </div>
+          </Controls>
+          <Jump code />
+          {stage && (
+            <div className="relative">
+              <Stage onReady={setReady} key={session ? 'on' : 'off'} build={build} again={session} eye={spec.eye} target={spec.target} label="The robot in 3D" className="h-[44vh] min-h-[16rem] max-h-[30rem]">
+                {!session && !error && <p className="absolute inset-0 grid place-items-center text-sm text-soft"><span className="inline-flex items-center gap-2"><Loader2 size={16} className="animate-spin" aria-hidden />{trying || 'Loading the robot and its physics'}</span></p>}
+              </Stage>
+              <fieldset disabled={!ready} className="absolute left-3 top-3 flex flex-wrap gap-1.5">{[['follow', 'Follow'], ['trail', 'Trail'], ['senses', 'Sensor beam']].filter(([k]) => machine.form === 'rover' ? k !== 'senses' || machine.parts.some((p) => p.kind === 'sonar') : k === 'trail').map(([k, t]) => <button key={k} type="button" aria-pressed={show[k]} onClick={() => setShow((s) => ({ ...s, [k]: !s[k] }))} className={cx('rounded-md px-2 py-1 text-xs', show[k] ? 'bg-zinc-700 text-ink' : 'bg-card/80 text-soft hover:text-ink')}>{t}</button>)}</fieldset>
+            </div>)}
+          {stage && now && <Readings values={[
+            ['Time', now.time.toFixed(2), 's'],
+            ...now.motors.slice(0, 2).map((v, i) => [i ? 'Right motor' : 'Left motor', pct(v)]),
+            ...now.servos.slice(0, 3).map((v, i) => [partName(session.wires.servos[i]), v == null ? '—' : Math.round(v), '°']),
+          ].slice(0, 4)} />}
           {machine.listens && words.length > 0 && <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="Commands found in the code"><span className="mr-1 text-sm text-soft">Send</span>{words.map((w) => <button key={w} type="button" disabled={status !== 'running'} onClick={() => send(w)} className="min-w-[2.25rem] rounded-md border border-line px-2.5 py-1 font-mono text-sm hover:border-zinc-500 hover:bg-sunk disabled:opacity-50">{w}</button>)}</div>}
           {still && <p className="rounded-lg border border-line bg-sunk px-3 py-2 text-sm text-soft">{machine.listens ? 'The motors are off. It waits for a command: send it one.' : machine.parts.some((p) => p.kind === 'button') ? 'The motors are off. It may wait for its button: press it below.' : 'The motors are off. "What it does" on the right shows the condition it waits for.'}</p>}
           <Panel title="On the wires" note={isNew ? 'What the program switches, and what it feels. You can press and turn things here.' : undefined}>
@@ -311,11 +337,12 @@ function Drive({ id, name, all, program }) {
             <pre className="mt-3 max-h-40 min-h-[3rem] overflow-auto rounded-lg bg-sunk p-3 font-mono text-xs leading-5" aria-label="What the program prints" ref={(el) => { if (el && el.scrollHeight - el.scrollTop - el.clientHeight < 90) el.scrollTop = el.scrollHeight; }}>{now?.serial || <span className="text-faint">What it prints appears here.</span>}</pre>
           </Panel>
         </div>
-        <div className="flex min-w-0 flex-col gap-4">
-          {program.story.length > 0 && <Panel title="What it does" note={edited ? 'These steps describe the original program.' : at ? 'The highlighted step is running.' : undefined}><div ref={story} className="max-h-[21rem] overflow-y-auto pr-1"><Rounds steps={program.story} line={edited ? 0 : lit.current} onOpen={(file, line) => setJump({ file, line })} /></div></Panel>}
+        <div id="lab-code" tabIndex={-1} className="flex min-w-0 scroll-mt-16 flex-col gap-4">
+          <Jump />
           <Source program={program} code={code} changeCode={changeCode} jump={jump} back={() => setJump(null)}
             at={at} status={status} stale={stale} error={now?.error?.line} />
-          {!stale && now?.error && <div role="alert" className="rounded-lg border border-bad/40 bg-bad/10 px-3 py-2 text-sm">{now.error.message}</div>}
+          {program.story.length > 0 && <Panel title="What it does" note={edited ? 'These steps describe the original program.' : at ? 'The highlighted step is running.' : undefined}><div ref={story} className="max-h-[21rem] overflow-y-auto pr-1"><Rounds steps={program.story} line={edited ? 0 : lit.current} onOpen={(file, line) => setJump({ file, line })} /></div></Panel>}
+          <div aria-live="polite">{!stale && now?.error && <div className="rounded-lg border border-bad/40 bg-bad/10 px-3 py-2 text-sm">{now.error.message}</div>}</div>
           {now && <Notices notes={now.notes} skipped={now.skipped} files={session.sketch?.program.titles} />}
           {machine.form === 'rover' && wiring && <Loose machine={machine} wiring={wiring} found={found} code={code} testing={trying} test={() => setTrial({ code, wiring })} onChange={rewire} isNew={isNew} />}
         </div>
@@ -344,7 +371,7 @@ export function Loose({ machine, wiring, found: result, code, testing, test, onC
         {testing || 'This wiring has not been tested with this program.'}
         <Button disabled={!!testing} onClick={test}>Test this wiring</Button>
       </div>}
-      {found?.tried > 0 && <p className="mb-3 flex items-start gap-2 text-sm text-soft">{found.works ? <CheckCircle2 size={15} className="mt-0.5 shrink-0 text-good" aria-hidden /> : <AlertTriangle size={15} className="mt-0.5 shrink-0 text-warn" aria-hidden />}<span>{found.works === undefined ? 'The test ran out of time. We do not know whether this wiring works.' : found.still ? 'It did not move by itself, so nobody knows yet whether it is wired the right way.' : found.works ? (found.tried === 1 ? 'This wiring passed the course test.' : `Tried ${found.tried} ways to connect it. This one does the job.`) : `This wiring did not pass the full test. Check the program and the connections.`}{found.works === false && !found.still && machine.moves.filter((m) => m.odd).slice(0, 2).map((m) => <span key={m.name} className="mt-1 block"><span className="font-mono text-ink">{m.name}()</span>: {m.odd}</span>)}</span></p>}
+      <div aria-live="polite">{found?.tried > 0 && <p className="mb-3 flex items-start gap-2 text-sm text-soft">{found.works ? <CheckCircle2 size={15} className="mt-0.5 shrink-0 text-good" aria-hidden /> : <AlertTriangle size={15} className="mt-0.5 shrink-0 text-warn" aria-hidden />}<span>{found.works === undefined ? 'The test ran out of time. We do not know whether this wiring works.' : found.still ? 'It did not move by itself, so nobody knows yet whether it is wired the right way.' : found.works ? (found.tried === 1 ? 'This wiring passed the course test.' : `Tried ${found.tried} ways to connect it. This one does the job.`) : `This wiring did not pass the full test. Check the program and the connections.`}{found.works === false && !found.still && machine.moves.filter((m) => m.odd).slice(0, 2).map((m) => <span key={m.name} className="mt-1 block"><span className="font-mono text-ink">{m.name}()</span>: {m.odd}</span>)}</span></p>}</div>
       <div className="flex flex-wrap gap-1.5">
         {motors.map((m) => pick(`Swap the wires of the ${partName(m).toLowerCase()}${motors.filter((x) => x.side === m.side).length > 1 ? ` ${m.name}` : ''}`, !!wiring.flip[m.id], () => onChange({ flip: { ...wiring.flip, [m.id]: !wiring.flip[m.id] } }))).slice(0, 4)}
         {pick('Swap left and right motor', wiring.cross, () => onChange({ cross: !wiring.cross }))}

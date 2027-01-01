@@ -1,3 +1,6 @@
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import Bench from './Bench';
 import { it, expect, vi } from 'vitest';
 import { projects, loadProject, checkTasks, openProject, saveProject, changeBoard } from './projects';
 import { createSketch } from './sketch';
@@ -74,4 +77,9 @@ it('names the removed wires before switching boards and lets the user cancel', (
     expect(changeBoard(config, 'uno').wires).toEqual([config.wires[1]]);
     expect(config.wires).toHaveLength(2);
   } finally { vi.unstubAllGlobals(); }
+});
+
+it('puts motor readings beside the sketch with jumps in both directions', () => {
+  const html = renderToStaticMarkup(createElement(Bench, { start: 'motor' }));
+  expect(html).toMatch(/id="lab-scene".*Edit code.*Run.*Shaft speed.*Inspect part.*id="lab-code".*View robot.*Arduino sketch/s);
 });

@@ -2,7 +2,9 @@ import { beforeAll, describe, expect, it, vi } from 'vitest';
 import load from '@mujoco/mujoco';
 import React from 'react';
 import { renderToString } from 'react-dom/server';
-import { Loose, Notices, Source } from './Run';
+import lineCode from './line.ino?raw';
+import { Controls } from '../Stage';
+import Run, { Loose, Notices, Source } from './Run';
 import { guesses, Session, settle } from './session';
 import { jointsOf, START } from './wired';
 
@@ -44,6 +46,21 @@ describe('a program from outside on the simulated robot', () => {
   const line = { ...base, follows: 'line', parts: [...BOTH, eye('left', 8), eye('middle', 9), eye('right', 12)] };
   const follow = `${DRIVE}void loop() { bool l = digitalRead(8) == LOW, m = digitalRead(9) == LOW, r = digitalRead(12) == LOW;
     if (l && !r) wheels(20, 130); else if (r && !l) wheels(130, 20); else if (m) wheels(120, 120); else wheels(90, 90); }`;
+  it('drives the bundled line follower, plots corrections and loses the line with reversed pins', async () => {
+    const program = { code: lineCode, files: {}, machine: line };
+    const best = await settle(mj, program, none);
+    expect(best.works).toBe(true);
+    const s = play(program, { wiring: best.wiring, cost: 16 }, 30);
+    expect(s.progress().gone).toBeGreaterThan(s.progress().whole);
+    expect(s.progress().off).toBeLessThan(0.08);
+    expect(s.sketch.plot).toContain(0);
+    expect(s.sketch.plot.some(v => v !== 0)).toBe(true);
+    s.free();
+    const reversed = lineCode.replace('IN1 = 2, IN2 = 3', 'IN1 = 3, IN2 = 2');
+    const broken = play({ ...program, code: reversed }, { wiring: best.wiring }, 4);
+    expect(broken.progress().gone).toBeLessThan(0.3);
+    broken.free();
+  });
   it('finds the wiring that lets a line follower do its job', async () => {
     const program = { code: follow, files: {}, machine: line };
     const best = await settle(mj, program, none);
@@ -70,6 +87,7 @@ describe('a program from outside on the simulated robot', () => {
   it('opens the editor at executable code after the header', () => {
     const program = { main: 'r.ino', code: '// intro\nint x;\nvoid setup(){}\nvoid loop(){}', texts: { 'wheel.h': '// header\nint speed;' } };
     const render = jump => renderToString(React.createElement(Source, { program, code: program.code, status: 'ready', jump, changeCode: () => {} }));
+    expect(render()).toContain('Esc, then Tab leaves the editor');
     expect(render()).toMatch(/data-line="3"[^>]*bg-brand/);
     expect(render({ file: 'r.ino', line: 4 })).toMatch(/data-line="4"[^>]*bg-brand/);
     const header = render({ file: 'wheel.h', line: 2 });
@@ -260,4 +278,15 @@ it('uses the requested resolution unless the project names a classic AVR board',
     expect(s.error?.message).toMatch(/not supported/);
     s.free();
   }
+});
+
+it('locks scene controls until WebGL is ready', () => {
+  const show = ready => renderToString(React.createElement(Controls, { ready }, React.createElement('button', null, 'Run')));
+  expect(show(false)).toMatch(/<fieldset[^>]* disabled=""/);
+  expect(show(true)).not.toContain(' disabled=');
+});
+
+it('offers the local sketch before any download', () => {
+  const page = renderToString(React.createElement(Run));
+  expect(page).toMatch(/Line follower · Offline.*Swap motor pins 2 and 3.*Obstacle avoider/s);
 });

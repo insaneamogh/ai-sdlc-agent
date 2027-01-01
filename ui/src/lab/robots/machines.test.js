@@ -1,7 +1,7 @@
 import { PerspectiveCamera, Vector3 } from 'three';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { Diagnosis, programView, startProgram } from './Robots';
+import { Diagnosis, result, programView, startProgram } from './Robots';
 import { readFileSync, readdirSync } from 'node:fs';
 import { beforeAll, describe, expect, it } from 'vitest';
 import load from '@mujoco/mujoco';
@@ -280,4 +280,31 @@ it.each(Object.keys(MACHINES))('%s hides Stop once it settles', (id) => {
     expect(bot.canStop).toBe(false);
   }
   bot.free();
+});
+
+it('reports the measured end of the first drive, including stops and errors', () => {
+  const lesson = LESSONS.find(l => l.id === 'first-drive');
+  for (const [code, message] of [[lesson.code, /turned.*1\.42 m/], [lesson.solution, /on the disc/], ['robot.bad()', /failed/i], ['wait(10)', /stopped/i]]) {
+    const bot = open('rover', lesson.place);
+    bot.tasks = lesson.tasks;
+    play(bot, code, code === 'wait(10)' ? 1 : 60);
+    if (bot.status === 'running') bot.stop();
+    expect(result(lesson, bot)).toMatch(message);
+    bot.free();
+  }
+});
+
+it('counts repeated warnings and stops timing balance at the fall', () => {
+  const lesson = LESSONS.find(l => l.id === 'balance');
+  const bot = open('balancer', 'empty');
+  bot.tasks = lesson.tasks;
+  play(bot, lesson.code);
+  expect(result(lesson, bot)).toContain('2.07');
+  bot.free();
+  const limited = open('balancer', 'empty');
+  play(limited, 'robot.torque(1)\nrobot.torque(-1)');
+  const limits = limited.machine.log.filter(l => l.text.includes('torque'));
+  expect(limits).toHaveLength(1);
+  expect(limits[0].count).toBe(2);
+  limited.free();
 });

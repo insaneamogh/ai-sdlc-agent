@@ -1,10 +1,11 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { AlertTriangle, CheckCircle2, Circle, Download, Pause, Play, Plus, RotateCcw, SkipForward, Trash2, X } from 'lucide-react';
 import { nextStep } from '../path';
-import Stage from '../Stage';
-import { Reading, Slider, useLevel } from '../common';
+import Editor from '../Editor';
+import Stage, { Controls } from '../Stage';
+import { Jump, Readings, Slider, useLevel } from '../common';
 import { Button, CopyButton, Select, cx } from '../../coding/ui';
-import { Code, Panel } from '../../understand/parts';
+import { Panel } from '../../understand/parts';
 import { boards } from './boards';
 import { boardPins, catalog, createCircuit, endpoint, part, terminals } from './circuit';
 import { changeBoard, checkTasks, loadProject, openProject, projects, saveProject } from './projects';
@@ -36,20 +37,12 @@ const hints = {
   diode: ['Current flows from anode to cathode.', 'Forward knee at 0.65 V with 1 Ω dynamic resistance. Reverse breakdown is omitted.'],
 };
 
-function Editor({ code, change, line, id }) {
-  const box = useRef(null);
-  const [scroll, setScroll] = useState([0, 0]);
-  const width = String(code.split('\n').length).length;
-  useEffect(() => {
-    const input = box.current;
-    if (!line || input === document.activeElement || window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
-    const y = 8 + (line - 1) * 20;
-    if (y < input.scrollTop || y + 20 > input.scrollTop + input.clientHeight) input.scrollTop = Math.max(0, y - 60);
-  }, [line]);
+function Sketch({ code, change, line, id }) {
   return (
-    <div className="panel flex min-w-0 flex-col overflow-hidden">
+    <div id="lab-code" tabIndex={-1} className="panel min-w-0 scroll-mt-16 self-start overflow-hidden">
       <div className="flex flex-wrap items-center justify-between gap-1 px-4 py-2">
         <h2 className="font-mono text-sm">{id}.ino</h2>
+        <Jump bench />
         <div className="flex items-center">
           <CopyButton text={code} />
           <a download={id + '.ino'} href={'data:text/plain;charset=utf-8,' + encodeURIComponent(code)}
@@ -58,15 +51,7 @@ function Editor({ code, change, line, id }) {
           </a>
         </div>
       </div>
-      <div className="relative min-h-[19rem] flex-1 overflow-hidden bg-sunk focus-within:ring-1 focus-within:ring-inset focus-within:ring-brand-ink">
-        <div aria-hidden className="pointer-events-none absolute left-0 top-0 min-w-full" style={{ transform: 'translate(' + -scroll[0] + 'px,' + -scroll[1] + 'px)' }}>
-          <Code text={code} focus={line} className="!overflow-visible !rounded-none" />
-        </div>
-        <textarea ref={box} aria-label="Arduino sketch" autoCapitalize="off" autoCorrect="off" spellCheck={false} wrap="off" value={code}
-          className="absolute inset-0 h-full w-full resize-none bg-transparent py-2 pr-4 font-mono text-xs leading-5 text-transparent caret-white selection:bg-sky-400/30 focus-visible:outline-none"
-          style={{ paddingLeft: 'max(calc(' + width + 'ch + 33px), calc(' + (width + 3) + 'ch + 12px))' }}
-          onScroll={e => setScroll([e.target.scrollLeft, e.target.scrollTop])} onChange={e => change(e.target.value)} />
-      </div>
+      <Editor label="Arduino sketch" value={code} file={id + '.ino'} line={line} follow onChange={change} className="max-h-[31rem]" />
       <div className="flex justify-between gap-2 px-4 py-2 text-xs text-faint"><span>Editing resets the sketch.</span><span>{line ? 'Line ' + line : 'Ready'}</span></div>
     </div>
   );
@@ -109,6 +94,10 @@ function Inspector({ config, circuit, select, update, remove, replace, deep, pic
   }[p.type];
   return (
     <div className="space-y-3 p-4">
+      {circuit.readings[p.id] && <Readings values={[
+        ['Voltage', fmt(r.voltage), 'V'], ['Current', fmt(1000 * r.current), 'mA'],
+        ...(extra ? [[extra[0], fmt(extra[1]), extra[2]]] : []),
+      ]} />}
       <div className="flex flex-wrap items-center gap-2">
         <Select aria-label="Inspect part" className="min-w-0 flex-1" value={p.id} onChange={e => select(e.target.value)}>
           {config.parts.map(x => <option key={x.id} value={x.id}>{name(x)} {units[x.type]?.(x)}</option>)}
@@ -118,11 +107,6 @@ function Inspector({ config, circuit, select, update, remove, replace, deep, pic
         {p.type === 'button' && <Button aria-pressed={p.pressed} kind={p.pressed ? 'primary' : 'plain'} onClick={() => set({ pressed: !p.pressed })}>{p.pressed ? 'Release' : 'Press button'}</Button>}
         {p.type === 'motor' && <Button aria-pressed={p.locked} onClick={() => set({ locked: !p.locked })}>{p.locked ? 'Free shaft' : 'Lock shaft'}</Button>}
       </div>
-      {circuit.readings[p.id] && <dl className="grid grid-cols-3 gap-2">
-        <Reading label="Voltage" value={fmt(r.voltage)} unit="V" />
-        <Reading label="Current" value={fmt(1000 * r.current)} unit="mA" />
-        {extra && <Reading label={extra[0]} value={fmt(extra[1])} unit={extra[2]} />}
-      </dl>}
       {p.type === 'pot' && <Slider label="Knob position" unit="%" value={Math.round(p.position * 100)} min={0} max={100} onChange={v => set({ position: v / 100 })} />}
       {p.type === 'ldr' && <Slider label="Light level" unit="lux" value={p.lux} min={1} max={500} onChange={lux => set({ lux })} />}
       {p.type === 'sonar' && <Slider label="Obstacle distance" unit="cm" value={Math.round(p.distance * 100)} min={2} max={400} onChange={v => set({ distance: v / 100 })} />}
@@ -352,10 +336,15 @@ export default function Bench({ start: wanted }) {
             return <li className="flex items-start gap-2" key={i}><Icon size={15} className={cx('mt-0.5 shrink-0', done[i] ? 'text-good' : 'text-faint')} aria-label={done[i] ? 'Done' : 'To do'} />{task.text}</li>;
           })}
         </ul>
+        <span aria-live="polite" className="sr-only">{complete ? 'All tasks complete.' : ''}</span>
         {complete && next && <a className="link" href={next.to}>Next: {next.title}</a>}
         {!saved && <p className="text-xs text-warn">Browser storage is unavailable. Save your sketch before leaving.</p>}
       </div>
-      <div className="flex flex-wrap items-center gap-2">
+      <div aria-live="polite" className="empty:hidden">{issues.length > 0 && <ul className="space-y-1.5 rounded-xl border border-warn/30 bg-warn/5 p-3 text-sm">
+        {issues.map(issue => <li key={issue} className="flex gap-2"><AlertTriangle size={15} className="mt-0.5 shrink-0 text-warn" aria-hidden />{issue}</li>)}
+      </ul>}</div>
+      <Controls ready>
+        <Jump code bench />
         <Button kind="primary" icon={running ? Pause : Play} disabled={!!error} onClick={() => running ? setRunning(false) : start(false)}>{running ? 'Pause' : 'Run'}</Button>
         <Button icon={SkipForward} disabled={running || !!error} onClick={() => start(true)}>Step</Button>
         <Button icon={RotateCcw} onClick={() => reset()}>Reset</Button>
@@ -364,14 +353,11 @@ export default function Bench({ start: wanted }) {
         </Select>
         {config.parts.some(p => p.type === 'buzzer') && <Buzzer hz={running && circuit.solved ? Math.max(...Object.values(circuit.readings).map(r => r.hz || 0)) : 0} />}
         <span className="ml-auto font-mono text-xs tabular-nums text-soft">{running ? 'Running' : runtime ? 'Paused' : 'Ready'} · {((runtime?.us || 0) / 1e6).toFixed(3)} s</span>
-      </div>
-      {issues.length > 0 && <ul role="alert" className="space-y-1.5 rounded-xl border border-warn/30 bg-warn/5 p-3 text-sm">
-        {issues.map(issue => <li key={issue} className="flex gap-2"><AlertTriangle size={15} className="mt-0.5 shrink-0 text-warn" aria-hidden />{issue}</li>)}
-      </ul>}
+      </Controls>
       <div className="grid min-w-0 grid-cols-1 gap-4 lg:grid-cols-[minmax(0,1.35fr)_minmax(0,1fr)]">
         <section className="panel min-w-0 overflow-hidden">
           <Stage build={stage => buildBench(stage, live)} again={sceneKey} label="Electronics bench with selectable parts and jumper connections" eye={[1.15, 8.6, 6.8]} target={[0, .55, 0]} onPick={pick}
-            className="h-[clamp(16rem,32vw,31rem)] !rounded-none !border-0">
+            className="h-[clamp(16rem,40vh,31rem)] !rounded-none !border-0">
             <div role="group" aria-label="Camera view" className="absolute left-2 top-2 flex rounded-lg border border-line bg-card/90 p-0.5">
               {['All', 'Board', 'Parts'].map(v => <button key={v} aria-pressed={v === view} onClick={() => setView(v)}
                 className={cx('rounded-md px-2.5 py-1.5 text-xs', v === view ? 'bg-zinc-700 text-ink' : 'text-soft hover:text-ink')}>{v}</button>)}
@@ -384,7 +370,7 @@ export default function Bench({ start: wanted }) {
           <Inspector config={config} circuit={circuit} select={select} update={update} deep={deep} remove={remove} pick={pick} from={from}
             replace={id => reset({ ...config, burnt: config.burnt.filter(x => x !== id) })} />
         </section>
-        <Editor key={config.id} id={config.id} code={config.code} line={Number(error.match(/^Line (\d+)/)?.[1]) || runtime?.line} change={code => reset({ ...config, code })} />
+        <Sketch key={config.id} id={config.id} code={config.code} line={Number(error.match(/^Line (\d+)/)?.[1]) || runtime?.line} change={code => reset({ ...config, code })} />
         <Wiring {...{ config, circuit, add, from, to, setFrom, setTo, wire, highlight, connect }}
           cut={i => reset({ ...config, wires: config.wires.filter((_, j) => i !== j) })} />
         <Monitor runtime={runtime} refresh={refresh} />

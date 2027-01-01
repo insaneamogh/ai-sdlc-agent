@@ -66,6 +66,7 @@ export class Runner {
     this.waiting = null;
     this.held = false;
     this.started = from;
+    this.end = null;
     try {
       this.program = run(code, { robot, wait, time, print, plot }, { time: new Thing('time', { sleep: wait, time, monotonic: time }), robot: new Thing('robot', { robot, wait, time, plot }) });
       this.status = 'running';
@@ -78,11 +79,21 @@ export class Runner {
   fail(e) {
     this.program = null;
     this.status = 'failed';
+    this.recordEnd();
     this.error = { line: e instanceof CodeError ? e.line : this.line, message: e.message };
     this.machine.halt();
   }
 
-  stop() { this.program = null; this.waiting = null; if (this.status !== 'ready') this.status = 'done'; this.machine.halt(); }
+  recordEnd(stopped = false) {
+    this.end = { state: this.machine.state(), seconds: this.time - this.started, stopped };
+  }
+
+  stop() {
+    if (this.program) this.recordEnd(true);
+    this.program = null; this.waiting = null;
+    if (this.status !== 'ready' && !this.error) this.status = 'done';
+    this.machine.halt();
+  }
 
   /** Lets the program go on until it has to wait, at most `most` statements. True when it did something. */
   proceed(most) {
@@ -93,6 +104,7 @@ export class Runner {
         this.program = null;
         this.waiting = null;
         this.status = 'done';
+        this.recordEnd();
         if (this.id !== 'drone') this.machine.halt();
         this.look();
         return;

@@ -1,4 +1,5 @@
 import { expect, it, vi } from 'vitest';
+import { armReadings } from './Connect';
 import { Answers, askPosition, connect, readings, turnedBy } from './serial';
 
 it('reads numbers from what boards print', () => {
@@ -38,3 +39,14 @@ it('gives the port back, also when the device no longer listens', async () => {
   }
   vi.unstubAllGlobals();
 }, 5000);
+
+it('ages each servo independently and never substitutes the reference pose', () => {
+  const seen = { 1: { position: 1024, time: 100 }, 2: { position: 200, time: 900 } };
+  const zero = { 1: 0, 2: 200 };
+  expect(armReadings(seen, zero, {}, 950).base.angle).toBe(90);
+  const arm = armReadings(seen, zero, {}, 1200);
+  expect(arm.base).toMatchObject({ old: true, angle: null });
+  expect(arm.shoulder.angle).toBe(90);
+  expect(arm.elbow.angle).toBeNull();
+  expect(armReadings(seen, {}, {}, 950).base.angle).toBeNull();
+});

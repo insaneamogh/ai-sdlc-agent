@@ -83,3 +83,22 @@ it.each(COMPONENTS)('$id renders both levels and updates at control limits', ({ 
     }
   }
 });
+
+it('starts with overlapping gear faces and exposes the motor winding', () => {
+  const opening = id => {
+    const html = renderToStaticMarkup(React.createElement(How, { id }));
+    return Number(html.match(/Pull apart[\s\S]*?type="range"[^>]*value="(\d+)"/)?.[1]) / 100;
+  };
+  const root = new Group();
+  const update = models['./models/gears.js'](root, parent => {
+    const part = new Group();
+    parent.add(part);
+    return part;
+  }, 0);
+  const spec = experiments.gears;
+  update(spec.run(spec.inputs.map(i => i.value), 0), 0, opening('gears'));
+  const [small, large] = root.children.map(part => new Box3().setFromObject(part));
+  expect(small.min.z).toBeLessThan(large.max.z);
+  expect(opening('gears')).toBe(0);
+  expect(opening('dc')).toBeGreaterThan(0.75);
+});

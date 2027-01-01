@@ -26,11 +26,20 @@ class Machine {
     this.start = world.time;
   }
 
-  note(text, kind = 'warn') { const last = this.log[this.log.length - 1]; if (last?.text === text && this.w.time - last.time < 2) return; this.log.push({ time: this.w.time - this.start, text, kind }); if (this.log.length > 60) this.log.shift(); }
+  note(text, kind = 'warn') {
+    const index = this.log.findIndex(l => l.text === text);
+    const prior = index < 0 ? null : this.log.splice(index, 1)[0];
+    this.log.push({ time: this.w.time - this.start, text, kind, count: (prior?.count || 0) + 1 });
+    if (this.log.length > 60) this.log.shift();
+  }
 
   limit(value, from, to, name, unit = '') {
     const v = asNumber(value, name);
-    if (v < from || v > to) { this.note(`${name} ${round(v, 2)}${unit} is outside the safe range (${round(from, 2)} to ${round(to, 2)}${unit}), so it was limited.`); return clamp(v, from, to); }
+    if (v < from || v > to) {
+      this.note(name === 'torque' ? `The motors reached their torque limit (${to} Nm).`
+        : `${name} ${round(v, 2)}${unit} is outside the safe range (${round(from, 2)} to ${round(to, 2)}${unit}), so it was limited.`);
+      return clamp(v, from, to);
+    }
     return v;
   }
 
@@ -538,6 +547,7 @@ export class Balancer extends Machine {
   tick(ended) {
     const weak = this.fault?.kind === 'motor' ? 0.4 : 1;
     if (Math.abs(this.lean()) > 60 && !this.fell) {
+      this.fellAt = this.w.time;
       this.fell = true;
       this.torque = 0;
       if (!ended) this.note('It fell over. Reset it and try again.', 'bad');

@@ -2,11 +2,11 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { AlertTriangle, ArrowRight, Check, CheckCircle2, Circle, Eye, Lightbulb, Loader2, Pause, Play, RotateCcw, SkipForward, Square } from 'lucide-react';
 import { Button, cx, ErrorNote, Segmented, Select } from '../../coding/ui';
 import { Panel } from '../../understand/parts';
-import { Reading, useLevel } from '../common';
+import { Reading, Jump, Readings, useLevel } from '../common';
 import Editor from '../Editor';
 import Plot from '../Plot';
 import { finish, keep, kept, useDone } from '../progress';
-import Stage from '../Stage';
+import Stage, { Controls } from '../Stage';
 import { loadEngine } from './engine';
 import Export from './Export';
 import { nextStep, steps } from '../path';
@@ -28,7 +28,7 @@ const fmt = (v, d = 2) => (v === null || v === undefined ? 'none' : (Math.abs(v)
 
 /** The numbers worth watching, from the state of the machine. */
 function numbers(id, s, expert) {
-  if (id === 'rover') return [['Left wheel', fmt(s.left), 'm/s'], ['Right wheel', fmt(s.right), 'm/s'], ['Heading', fmt(s.heading, 0), '°'], ['Position', `${fmt(s.x)}, ${fmt(s.y)}`, 'm'], ...(expert ? [['Motor volts', s.volts.map((v) => fmt(v, 1)).join(' / '), 'V'], ['Torque', s.torque.map((v) => fmt(v * 1000, 0)).join(' / '), 'mNm']] : [])];
+  if (id === 'rover') return [['Left wheel', fmt(s.left), 'm/s'], ['Right wheel', fmt(s.right), 'm/s'], ['Motor volts', s.volts.map((v) => fmt(v, 1)).join(' / '), 'V'], ['Heading', fmt(s.heading, 0), '°'], ['Position', `${fmt(s.x)}, ${fmt(s.y)}`, 'm'], ...(expert ? [['Torque', s.torque.map((v) => fmt(v * 1000, 0)).join(' / '), 'mNm']] : [])];
   if (id === 'arm') return [['Fingertips', s.tip.map((v) => fmt(v)).join(', '), 'm'], ['Holding', s.holding || 'nothing', '']];
   if (id === 'balancer') return [['Tilt', fmt(s.tilt, 1), '°'], ['Motor push', fmt(s.torque * 1000, 0), 'mNm'], ['From the start', fmt(s.position), 'm'], ['State', s.fell ? 'fallen' : 'up', '']];
   if (id === 'drone') return [['Height', fmt(s.z), 'm'], ['Place', `${fmt(s.x)}, ${fmt(s.y)}`, 'm'], ['Leaning', fmt(s.tilt, 1), '°'], ['Motors', s.motors.map((v) => fmt(v, 0)).join(' '), '%'], ...(expert ? [['Off target', fmt(Math.hypot(s.aim[0] - s.x, s.aim[1] - s.y, s.aim[2] - s.z) * 100, 1), 'cm']] : [])];
@@ -54,7 +54,26 @@ export function programView(runner, code, snap) {
   return { edited, status, line: active ? snap.line : 0, error: edited ? null : snap?.error };
 }
 
+export function result(lesson, runner) {
+  if (!runner?.end) return '';
+  const { state, seconds, stopped } = runner.end;
+  if (runner.error) return runner.error.line ? `Run failed on line ${runner.error.line}.` : 'The program could not run.';
+  if (stopped) return `You stopped after ${seconds.toFixed(2)} s.`;
+  if (!lesson) return `Program ended after ${seconds.toFixed(2)} s.`;
+  if (lesson.id === 'first-drive') {
+    if (runner.met.has(1)) return runner.met.has(0) ? 'You turned and stopped on the disc.' : 'You stopped on the disc.';
+    const distance = Math.hypot(state.x - 2.05, state.y).toFixed(2);
+    return runner.met.has(0) ? `You turned and ended ${distance} m from the disc.` : `You ended ${distance} m from the disc.`;
+  }
+  if (lesson.robot === 'balancer') {
+    const up = state.fell ? runner.machine.fellAt - runner.started : seconds;
+    return `You stayed up for ${up.toFixed(2)} s.`;
+  }
+  return `You met ${runner.met.size} of ${lesson.tasks.length} goals in ${seconds.toFixed(2)} s.`;
+}
+
 function Lab({ id, lesson, test, design }) {
+  const [ready, setReady] = useState(false);
   const level = useLevel();
   const expert = level === 'experienced';
   const done = useDone();
@@ -126,6 +145,10 @@ function Lab({ id, lesson, test, design }) {
   const at = lesson && steps.findIndex((s) => s.id === `robot:${lesson.id}`);
   const next = lesson && nextStep(`robot:${lesson.id}`);
   const seen = useMemo(() => (now ? numbers(id, now.state, expert) : []), [now, id, expert]);
+  const warnings = now?.log.length > 0 && <ul className="space-y-1.5 text-sm">{now.log.slice(-3).map((l) => <li key={l.text} className="flex items-start gap-2 text-warn"><AlertTriangle size={15} className="mt-0.5 shrink-0" aria-hidden /><span>{l.text}{l.count > 1 && ` (×${l.count})`}</span></li>)}</ul>;
+  // Standing on a target needs 0.2 seconds of rest after the last command.
+  const settled = runner?.end && (runner.error || runner.end.stopped || now?.time - runner.end.seconds >= 0.3);
+  const outcome = settled ? result(lesson, runner) : '';
   const about = part && words.parts[part];
   const toggle = (key, text) => <button key={key} type="button" aria-pressed={show[key]} onClick={() => setShow((s) => ({ ...s, [key]: !s[key] }))} className={cx('rounded-md px-2 py-1 text-xs', show[key] ? 'bg-zinc-700 text-ink' : 'bg-card/80 text-soft hover:text-ink')}>{text}</button>;
 
@@ -142,16 +165,8 @@ function Lab({ id, lesson, test, design }) {
 
       <div className="grid gap-5 xl:grid-cols-[minmax(0,1.35fr)_minmax(22rem,1fr)]">
         <div className="min-w-0 space-y-4">
-          <div className="relative">
-            <Stage key={runner ? 'on' : 'off'} build={build} again={runner} onPick={setPart} eye={lesson?.camera?.eye || spec.eye} target={lesson?.camera?.target || spec.target} label={`${spec.title} in 3D`} className="h-[46vh] min-h-[20rem] xl:h-[34rem]">
-              {!runner && !error && <p className="absolute inset-0 grid place-items-center text-sm text-soft"><span className="inline-flex items-center gap-2"><Loader2 size={16} className="animate-spin" aria-hidden />Loading the robot and its physics</span></p>}
-            </Stage>
-            <div className="absolute left-3 top-3 flex flex-wrap gap-1.5 pr-3">{toggle('follow', 'Follow')}{toggle('trail', 'Trail')}{['rover', 'drone'].includes(id) && toggle('senses', id === 'rover' ? 'Sensor beam' : 'Target')}{toggle('forces', 'Contact forces')}{expert && toggle('inside', 'Physics shapes')}</div>
-            {about && (
-              <div className="panel arrive absolute inset-x-3 bottom-3 p-3 text-sm sm:left-3 sm:right-auto sm:max-w-sm"><div className="flex items-baseline justify-between gap-3"><h2 className="font-medium">{about[0]}</h2><button type="button" className="text-xs text-faint hover:text-ink" onClick={() => setPart(null)}>Close</button></div><p className="mt-1 leading-relaxed text-soft">{about[1]}</p><p className="mt-1.5"><a className="link text-xs" href={`#/lab/how/${about[2]}`}>See how it works inside</a></p></div>)}
-          </div>
           {error && <ErrorNote>{error}</ErrorNote>}
-          <div className="flex flex-wrap items-center gap-2">
+          <Controls ready={ready}>
             {status === 'running' ? <Button kind="primary" icon={Pause} onClick={() => { runner.status = 'paused'; }}>Pause</Button> : status === 'paused' ? <Button kind="primary" icon={Play} onClick={() => { runner.status = 'running'; }}>Go on</Button> : <Button kind="primary" icon={Play} disabled={!runner} onClick={start}>Run</Button>}
             {status === 'paused' && <Button icon={SkipForward} onClick={() => runner.step()}>Next line</Button>}
             {now?.canStop && <Button icon={Square} onClick={() => runner.stop()}>Stop</Button>}
@@ -160,11 +175,21 @@ function Lab({ id, lesson, test, design }) {
               {!lesson && !test && spec.places.length > 1 && <Select aria-label="Place" className="!w-auto !py-1.5" value={place} onChange={(e) => setPlace(e.target.value)}>{spec.places.map((p) => <option key={p} value={p}>{PLACES[p].title}</option>)}</Select>}
               <Select aria-label="Speed" className="!w-auto !py-1.5" value={speed} onChange={(e) => setSpeed(Number(e.target.value))}>{[[0.1, 'Slow motion'], [0.5, 'Half speed'], [1, 'Real time'], [3, '3 x faster']].map(([v, t]) => <option key={v} value={v}>{t}</option>)}</Select>
             </div>
+          </Controls>
+          <Jump code />
+          <div className="relative">
+            <Stage onReady={setReady} key={runner ? 'on' : 'off'} build={build} again={runner} onPick={setPart} eye={lesson?.camera?.eye || spec.eye} target={lesson?.camera?.target || spec.target} label={`${spec.title} in 3D`} className="h-[44vh] min-h-[16rem] max-h-[34rem]">
+              {!runner && !error && <p className="absolute inset-0 grid place-items-center text-sm text-soft"><span className="inline-flex items-center gap-2"><Loader2 size={16} className="animate-spin" aria-hidden />Loading the robot and its physics</span></p>}
+            </Stage>
+            <fieldset disabled={!ready} className="absolute left-3 top-3 flex flex-wrap gap-1.5 pr-3">{toggle('follow', 'Follow')}{toggle('trail', 'Trail')}{['rover', 'drone'].includes(id) && toggle('senses', id === 'rover' ? 'Sensor beam' : 'Target')}{toggle('forces', 'Contact forces')}{expert && toggle('inside', 'Physics shapes')}</fieldset>
+            {about && (
+              <div className="panel arrive absolute inset-x-3 bottom-3 p-3 text-sm sm:left-3 sm:right-auto sm:max-w-sm"><div className="flex items-baseline justify-between gap-3"><h2 className="font-medium">{about[0]}</h2><button type="button" className="text-xs text-faint hover:text-ink" onClick={() => setPart(null)}>Close</button></div><p className="mt-1 leading-relaxed text-soft">{about[1]}</p><p className="mt-1.5"><a className="link text-xs" href={`#/lab/how/${about[2]}`}>See how it works inside</a></p></div>)}
           </div>
+          {now && <Readings values={seen.slice(0, 3)} />}
           <Panel>
             <div className="mb-4 flex gap-1 overflow-x-auto border-b border-line text-sm" role="tablist">{[['hand', 'By hand'], ['numbers', 'Numbers'], ['parts', 'Commands'], ['real', 'On a real robot']].map(([k, t]) => <button key={k} type="button" role="tab" aria-selected={below === k} onClick={() => setBelow(k)} className={cx('-mb-px whitespace-nowrap border-b-2 px-3 pb-2.5', below === k ? 'border-brand-ink text-ink' : 'border-transparent text-soft hover:text-ink')}>{t}</button>)}</div>
-            {below === 'hand' && runner && (['running', 'paused'].includes(now?.status) ? <p className="text-sm text-soft">The program is driving. Stop it to take over.</p> : <Manual key={runner.serial} runner={runner} onNote={(text) => runner.machine.note(text)} />)}
-            {below === 'numbers' && <Numbers seen={seen} now={now} expert={expert} />}
+            {below === 'hand' && ready && runner && (['running', 'paused'].includes(now?.status) ? <p className="text-sm text-soft">The program is driving. Stop it to take over.</p> : <Manual key={runner.serial} runner={runner} onNote={(text) => runner.machine.note(text)} />)}
+            {below === 'numbers' && <Numbers seen={seen.slice(3)} now={now} expert={expert} />}
             {below === 'parts' && <dl className="grid gap-x-8 gap-y-2.5 text-sm md:grid-cols-2">{[...words.commands.map(([c, t]) => [c.split('  ').map((x) => `robot.${x}`).join('  '), t]), ...COMMON].map(([c, t]) => <div key={c}><dt className="font-mono text-[13px] text-orange-200">{c}</dt><dd className="text-soft">{t}</dd></div>)}</dl>}
             {below === 'real' && <Export id={id} code={code} />}
           </Panel>
@@ -174,20 +199,25 @@ function Lab({ id, lesson, test, design }) {
           {lesson && (
             <Panel title="Your task" aside={done[`robot:${lesson.id}`] && !complete && <span className="text-xs text-good">Done before</span>}>
               <ul className="space-y-2 text-sm">{lesson.tasks.map((t, i) => <li key={t.text} className="flex items-start gap-2.5">{met.has(i) ? <CheckCircle2 size={17} className="mt-0.5 shrink-0 text-good" aria-label="Done" /> : <Circle size={17} className="mt-0.5 shrink-0 text-faint" aria-label="Open" />}<span className={met.has(i) ? 'text-soft' : ''}>{t.text}</span></li>)}</ul>
+              <p aria-live="polite" className="text-sm [&:not(:empty)]:mt-3">{outcome}</p>
+              {warnings}
+              {outcome && !complete && <p className="mt-2 text-sm text-soft">Next: {runner.error ? 'Fix the highlighted line' : lesson.tasks.find((_, i) => !met.has(i)).text}</p>}
               {complete ? <div className="mt-4 flex flex-wrap items-center gap-3 border-t border-line pt-4"><p className="mr-auto inline-flex items-center gap-2 text-sm text-good"><Check size={16} aria-hidden />All done</p>{next && <a className="inline-flex items-center gap-2 rounded-lg bg-brand px-3 py-2 text-sm font-medium text-on-brand hover:opacity-90" href={next.to}>{next.title}<ArrowRight size={15} aria-hidden /></a>}</div>
                 : <div className="mt-3 flex flex-wrap gap-1"><Button kind="quiet" icon={Lightbulb} aria-expanded={help === 'hint'} onClick={() => setHelp(help === 'hint' ? '' : 'hint')}>Hint</Button><Button kind="quiet" icon={Eye} aria-expanded={help === 'solution'} onClick={() => setHelp(help === 'solution' ? '' : 'solution')}>Solution</Button></div>}
               {help === 'hint' && !complete && <p className="mt-1 text-sm leading-relaxed text-soft">{lesson.hint}</p>}
               {help === 'solution' && !complete && <div className="mt-1"><p className="text-sm text-soft">One of many ways. Your program is replaced.</p><Button className="mt-2" onClick={() => { setCode(lesson.solution); setHelp(''); }}>Put it into the editor</Button></div>}
             </Panel>)}
           {test && <Diagnosis observed={Boolean(now?.said.length && runner.used.size)} test={test} done={done[`case:${test.id}`]} />}
-          <div className="flex min-h-0 flex-1 flex-col">
+          <div id="lab-code" tabIndex={-1} className="min-w-0 scroll-mt-16">
+            <Jump />
             <div className="mb-2 flex items-center justify-between gap-2"><h2 className="text-sm font-medium">Program</h2>{code !== first && <button type="button" className="text-xs text-faint hover:text-ink" onClick={() => setCode(first)}>Back to the first version</button>}</div>
-            <Editor value={code} onChange={setCode} line={line} error={programError?.line} className="h-72 xl:h-auto xl:min-h-[18rem] xl:flex-1" />
+            <Editor value={code} onChange={setCode} line={line} error={programError?.line} className="max-h-72 xl:max-h-[34rem]" />
           </div>
           {edited && <p className="text-sm text-warn">Edited since this run</p>}
-          {programError && <div role="alert" className="rounded-lg border border-bad/40 bg-bad/10 px-3 py-2 text-sm"><span className="font-medium">Line {programError.line}: </span>{programError.message}</div>}
-          {id === 'balancer' && now?.status === 'done' && !runner.now?.fell && <p className="text-sm text-soft">The program has ended, so nothing holds the robot up now.</p>}
-          {now?.log.length > 0 && <ul className="space-y-1.5 text-sm">{now.log.slice(-3).map((l) => <li key={`${l.time}${l.text}`} className="flex items-start gap-2 text-warn"><AlertTriangle size={15} className="mt-0.5 shrink-0" aria-hidden /><span>{l.text}</span></li>)}</ul>}
+          {programError && <div className="rounded-lg border border-bad/40 bg-bad/10 px-3 py-2 text-sm"><span className="font-medium">Line {programError.line}: </span>{programError.message}</div>}
+          {!lesson && id === 'balancer' && now?.status === 'done' && !runner.now?.fell && <p className="text-sm text-soft">The program has ended, so nothing holds the robot up now.</p>}
+          {!lesson && <p className="sr-only" aria-live="polite">{outcome}</p>}
+          {!lesson && warnings}
           {now?.said.length > 0 && <div><h2 className="mb-1.5 text-sm font-medium">What it printed</h2><pre className="max-h-44 overflow-auto rounded-lg bg-sunk p-3 font-mono text-xs leading-5" ref={(el) => { if (el && el.scrollHeight - el.scrollTop - el.clientHeight < 80) el.scrollTop = el.scrollHeight; }}>{now.said.map((s) => s.text).join('\n')}</pre></div>}
           {now?.curves.size > 0 && <Plot curves={now.curves} />}
           {status === 'paused' && now?.vars instanceof Map && <Values vars={now.vars} />}

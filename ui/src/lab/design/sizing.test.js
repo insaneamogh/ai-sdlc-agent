@@ -1,4 +1,7 @@
 import { beforeAll, expect, it } from 'vitest';
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import Design from './Design';
 import load from '@mujoco/mujoco';
 import { Runner } from '../robots/runner';
 import { World } from '../robots/engine';
@@ -53,4 +56,11 @@ it('low grip prevents climbing in the calculation and on the ramp', () => {
     bot.free();
   }
   expect(sizeRover({ ...START, slope: 35 }).hill.speed).toBe(0);
+});
+
+it('shows the calculated climb limit and parts check before the controls on phones', () => {
+  const page = renderToStaticMarkup(createElement(Design));
+  const summary = page.split('>Parts<')[0];
+  expect(summary).toContain(`Climbs up to ${sizeRover(START).climbs.toFixed(0)}°`);
+  expect(summary).toContain(sizeRover(START).notes[0].title);
 });

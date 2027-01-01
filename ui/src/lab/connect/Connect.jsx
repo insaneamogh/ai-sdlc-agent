@@ -82,50 +82,84 @@ function Board() {
 const JOINTS = ['base', 'shoulder', 'elbow', 'wrist', 'roll', 'gripper'];
 const POSE = { base: 0, shoulder: 90, elbow: 90, wrist: 90, roll: 0, gripper: 20 };
 
+export function armReadings(seen, zero, flip, time) {
+  return Object.fromEntries(JOINTS.map((j, i) => {
+    const id = i + 1;
+    const reading = seen[id];
+    const old = !!reading && time - reading.time >= 1000;
+    const angle = !reading || old || zero?.[id] == null ? null
+      : POSE[j] + (flip[j] ? -1 : 1) * turnedBy(reading.position, zero[id]);
+    return [j, { ...reading, old, angle }];
+  }));
+}
+
 /** The real arm moves the one on the screen. */
 function Arm() {
   const { device, error, setError, open, close } = useDevice();
   const [runner, setRunner] = useState(null);
-  const [seen, setSeen] = useState({}); // servo id -> position
+  const [seen, setSeen] = useState({});
   const [zero, setZero] = useState(null);
   const [flip, setFlip] = useState({});
   const live = useRef({});
-  live.current = { seen, zero, flip };
+  const now = armReadings(seen, zero, flip, performance.now());
+  live.current = now;
   useEffect(() => {
     let mine = null;
     let gone = false;
     Promise.all([loadEngine(), fetchRobot('arm')]).then(([mj, source]) => { if (!gone) { mine = new Runner(mj, 'arm', source, { place: 'empty' }); setRunner(mine); } }).catch((e) => setError(e.message));
     return () => { gone = true; if (mine) { mine.gone = true; setTimeout(() => mine.free(), 0); } };
   }, [setError]);
-  const angles = () => { const { seen: s, zero: z, flip: f } = live.current; return z && Object.fromEntries(JOINTS.map((j, i) => [j, s[i + 1] === undefined || z[i + 1] === undefined ? POSE[j] : POSE[j] + (f[j] ? -1 : 1) * turnedBy(s[i + 1], z[i + 1])])); };
   const build = useCallback((stage) => {
     if (!runner) return {};
     const view = draw(stage, runner);
-    return { tick() { if (runner.gone) return; const a = angles(); if (a) { runner.machine.parts.forEach((p) => { runner.world.data.qpos[p.q] = runner.machine.inner(p, a[p.name]); }); runner.world.forward(); } view.update({}); } };
-  }, [runner]); // eslint-disable-line
+    return { tick() {
+      if (runner.gone) return;
+      runner.machine.parts.forEach((p) => {
+        runner.world.data.qpos[p.q] = runner.machine.inner(p, live.current[p.name].angle ?? POSE[p.name]);
+      });
+      runner.world.forward();
+      view.update({});
+    } };
+  }, [runner]);
   const start = async () => {
     const answers = new Answers();
     const found = {};
-    const d = await open(1000000, (data) => answers.add(data).forEach((a) => { found[a.id] = a.position; }));
-    if (!d) return;
-    let id = 0;
-    const timer = setInterval(() => { id = (id % 6) + 1; d.send(askPosition(id)).catch(() => clearInterval(timer)); if (id === 6) setSeen({ ...found }); }, 6);
-    d.timer = timer;
+    const d = await open(1000000, (data) => answers.add(data).forEach((a) => {
+      found[a.id] = { position: a.position, time: performance.now() };
+    }));
+    if (d) d.found = found;
   };
-  const stop = async () => { clearInterval(device?.timer); await close(); setZero(null); };
-  useEffect(() => () => clearInterval(device?.timer), [device]);
-  const count = JOINTS.filter((_, i) => seen[i + 1] !== undefined).length;
-  const now = angles();
+  useEffect(() => {
+    if (!device) { setSeen({}); setZero(null); setFlip({}); return; }
+    let id = 0;
+    const timer = setInterval(() => {
+      id = (id % 6) + 1;
+      device.send(askPosition(id)).catch(() => clearInterval(timer));
+    }, 6);
+    const refresh = setInterval(() => setSeen({ ...device.found }), 100);
+    return () => { clearInterval(timer); clearInterval(refresh); };
+  }, [device]);
+  const fresh = JOINTS.filter(j => now[j].position != null && !now[j].old);
+  const count = fresh.length;
+  const calibrate = () => setZero(Object.fromEntries(fresh.map(j => [JOINTS.indexOf(j) + 1, now[j].position])));
   return (
     <div className="grid gap-5 lg:grid-cols-[minmax(0,1.4fr)_minmax(18rem,1fr)]">
       <Stage build={build} again={runner} eye={[0.42, 0.36, 0.5]} target={[0, 0.1, 0.13]} label="Live view of the arm" className="h-[26rem]" />
-      <Panel title="See your arm live" aside={device ? <Button icon={Unplug} onClick={stop}>Disconnect</Button> : <Button kind="primary" icon={Plug} disabled={!canConnect()} onClick={start}>Connect</Button>}>
+      <Panel title="See your arm live" aside={device ? <Button icon={Unplug} onClick={close}>Disconnect</Button> : <Button kind="primary" icon={Plug} disabled={!canConnect()} onClick={start}>Connect</Button>}>
         <div className="space-y-4 text-sm">
           <ErrorNote>{error}</ErrorNote>
           <p className="leading-relaxed text-soft">Move the real arm by hand and the one on the screen follows. This page only reads the servos. It has no command to move them.</p>
-          {device && <p>{count ? `${count} of 6 servos answer.` : 'No servo answers yet. Is the power supply of the arm on?'}{count > 0 && count < 6 && ` Missing: ${JOINTS.filter((_, i) => seen[i + 1] === undefined).join(', ')}. Check the cable before that servo.`}</p>}
-          {count > 0 && !zero && <><p className="leading-relaxed">Bring your arm into the pose on the screen: upper arm up, forearm forward, hand down.</p><Button kind="primary" onClick={() => setZero({ ...seen })}>Both have the same pose now</Button></>}
-          {zero && now && <table className="w-full"><tbody>{JOINTS.map((j, i) => <tr key={j} className="border-t border-line"><td className="py-1.5">{j}</td><td className="py-1.5 text-right tabular-nums text-soft">{seen[i + 1] ?? 'silent'}</td><td className="py-1.5 text-right tabular-nums">{now[j].toFixed(1)}°</td><td className="py-1.5 text-right"><button type="button" aria-pressed={!!flip[j]} className="text-xs text-faint hover:text-ink" onClick={() => setFlip({ ...flip, [j]: !flip[j] })}>Wrong way? Flip</button></td></tr>)}</tbody></table>}
+          {device && <p>{count} of 6 servos answered in the last second. Unknown joints use the starting pose in the picture.</p>}
+          {device && count > 0 && !zero && <><p>Match the starting pose. Raise the upper arm, point the forearm forward and the hand down.</p><Button kind="primary" onClick={calibrate}>Set this pose</Button></>}
+          {device && <table className="w-full"><tbody>{JOINTS.map(j => {
+            const { position, old, angle } = now[j];
+            return <tr key={j} className="border-t border-line">
+              <td className="py-1.5">{j}</td>
+              <td className="text-right tabular-nums text-soft">{position ?? 'silent'}{old && ' (old)'}</td>
+              <td className="text-right tabular-nums">{angle == null ? 'unknown' : angle.toFixed(1) + '°'}</td>
+              <td className="text-right">{angle != null && <button type="button" aria-pressed={!!flip[j]} className="text-xs text-faint hover:text-ink" onClick={() => setFlip({ ...flip, [j]: !flip[j] })}>Wrong way? Flip</button>}</td>
+            </tr>;
+          })}</tbody></table>}
         </div>
       </Panel>
     </div>);
