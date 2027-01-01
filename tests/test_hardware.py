@@ -512,6 +512,38 @@ GroupAction([PushRosNamespace('fleet'), Node(package='kit', executable='talker',
     assert {t["name"] for t in view["ros"]["topics"]} == {"/fleet/left/words", "/words"}
 
 
+@pytest.mark.parametrize("timeout, warn", [
+    ("", True),
+    ("if (millis() - last > 500) digitalWrite(13, LOW);", True),
+    ("if (millis() - last > 500) wheel.stop();", False),
+])
+def test_motor_with_constructor_pins(tmp_path, timeout, warn):
+    top = """
+#include <SoftwareSerial.h>
+SoftwareSerial btport(5, 6);
+class Motor {
+    int MOTOR_IN1, MOTOR_IN2, MOTOR_REF;
+public:
+    Motor(int, int, int);
+    void forward(int);
+    void stop();
+};
+Motor::Motor(int in1, int in2, int ref) {
+    MOTOR_IN1 = in1; MOTOR_IN2 = in2; MOTOR_REF = ref;
+    pinMode(MOTOR_IN1, OUTPUT); pinMode(MOTOR_IN2, OUTPUT);
+}
+void Motor::forward(int s) { digitalWrite(MOTOR_IN1, HIGH); digitalWrite(MOTOR_IN2, LOW); analogWrite(MOTOR_REF, s); }
+void Motor::stop() { digitalWrite(MOTOR_IN1, LOW); digitalWrite(MOTOR_IN2, LOW); }
+Motor wheel(2, 3, 9);
+unsigned long last;
+"""
+    loop = "if (btport.available()) { char c = btport.read(); if (c == 'F') wheel.forward(150); if (c == 'S') wheel.stop(); }"
+    if timeout:
+        loop = loop.replace("char c", "last = millis(); char c")
+    files = sketch("btport.begin(9600);", loop + timeout, top, UNO)
+    assert ("motor-no-stop" in {f["rule"] for f in hardware.look(build(tmp_path, files))[1]}) is warn
+
+
 CAR = """// L298N
 const int motorA1=2, motorA2=3, motorEn=5;
 unsigned long last;

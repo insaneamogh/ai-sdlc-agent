@@ -202,6 +202,10 @@ def test_return_on_no_echo(tmp_path):
 @pytest.mark.parametrize("body, warn", [
     ("if(d<30) halt(); else moveForward();", True),
     ("if(d>0 && d<30) halt(); else moveForward();", False),
+    ("if(d<30 && d>3) halt(); else moveForward();", False),
+    ("if(d>=5 && d<30) halt(); else moveForward();", False),
+    ("if(d<30 && 3<d) halt(); else moveForward();", False),
+    ("if(d<30 || d>3) halt(); else moveForward();", True),
     ("if(d>=0 && d<30) halt(); else moveForward();", True),
     ("if(d==0 || d<30) halt(); else moveForward();", False),
     ("if(d==0) d=400; if(d<30) halt(); else moveForward();", False),
@@ -216,6 +220,39 @@ def test_return_on_no_echo(tmp_path):
 ])
 def test_echo_comparisons(tmp_path, body, warn):
     _, project = machine(tmp_path, BRIDGE + SETUP + SONAR + f"void loop() {{ long d=distance(); {body} }}")
+    assert ("echo-zero" in rules(project)) is warn
+
+
+@pytest.mark.parametrize("reading, local, warn", [
+    ("readPing()", "", False),
+    ("sonar.ping_cm()", "", True),
+    ("readPing()", "int distance = sonar.ping_cm();", False),
+    ("sonar.ping_cm()", "int distance = readPing();", True),
+])
+def test_distance_from_previous_loop(tmp_path, reading, local, warn):
+    code = BRIDGE + """
+#include <NewPing.h>
+NewPing sonar(10, 11, 200);
+int distance = 100;
+int readPing() { delay(70); int cm = sonar.ping_cm(); if (cm == 0) { cm = 250; } return cm; }
+""" + SETUP.replace("}", "distance = readPing(); }") + f"""
+void other() {{ {local} }}
+void loop() {{ if (distance <= 20) halt(); else moveForward(); distance = {reading}; }}
+"""
+    _, project = machine(tmp_path, code)
+    assert ("echo-zero" in rules(project)) is warn
+
+
+@pytest.mark.parametrize("guard, warn", [
+    ("look(a,b) > 3", False),
+    ("look(a, b) >= 1", False),
+    ("3 < look(a, b)", False),
+    ("look(b, a) > 3", True),
+    ("look(a, b) >= 0", True),
+])
+def test_echo_range_by_call(tmp_path, guard, warn):
+    code = BRIDGE + SETUP + SONAR.replace("distance()", "look(int a, int b)")
+    _, project = machine(tmp_path, code + f"void loop() {{ int a=10, b=11; if (look(a, b) < 15 && {guard}) halt(); else moveForward(); }}")
     assert ("echo-zero" in rules(project)) is warn
 
 

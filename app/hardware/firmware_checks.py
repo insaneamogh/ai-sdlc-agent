@@ -513,9 +513,18 @@ def _statement(code: Code, call: Call):
     return node
 
 
-def _timeout_pins(program: Program) -> Set[Value]:
+def _timeout_pins(program: Program, motor_pins=None) -> Set[Value]:
     """Follow unconditional calls from loop, keeping the writes for each timeout together."""
-    off = {(u.file, u.call.at): u.pin for u in program.uses if u.call and u.role in _DRIVES and u.pin is not None and _off(u.call)}
+    off = {}
+    for u in program.uses:
+        if not u.call or u.role not in _DRIVES or not _off(u.call):
+            continue
+        if motor_pins is None:
+            if u.pin is None:
+                continue
+        elif u.pin not in motor_pins and not any(_words(n) & _MOTOR for n in u.names):
+            continue
+        off[u.file, u.call.at] = u.pin
     clock = r"\b(?:millis|micros|esp_timer_get_time|xTaskGetTickCount)\s*\(\s*\)"
     pending = [("loop", None)]
     seen, stops = set(), defaultdict(set)
@@ -527,7 +536,7 @@ def _timeout_pins(program: Program) -> Set[Value]:
         seen.add((name, timeout))
         code, part = functions[0]
         for call in code.calls:
-            if not part.at < call.at < part.until or call.owner:
+            if not part.at < call.at < part.until or (call.owner and motor_pins is None):
                 continue
             if (code.path, call.at) not in off and call.name not in program.functions:
                 continue
@@ -555,7 +564,7 @@ def _timeout_pins(program: Program) -> Set[Value]:
             elif call.name in program.functions:
                 pending.append((call.name, key))
     pins = set().union(*stops.values())
-    if pins:
+    if pins and motor_pins is None:
         for motor in Machine(program).motors:
             if motor.how not in ("bridge", "direction"):
                 continue
@@ -611,6 +620,17 @@ def moving(program: Program) -> Iterator[Found]:
     hears = next(((c, m) for c in program.own for m in re.finditer(_HEARS, c.bare)), None)
     stopped = _timeout_pins(program) if hears and drives else set()
     drive = next((u for u in drives if u.pin not in stopped and not _stops(program, u)), None) if hears else None
+    if not drive:
+        # Constructor arguments can leave the motor pin names known but their numbers unknown.
+        unknown = next((u for u in program.uses if u.pin is None and u.file in own and u.role in _DRIVES
+                        and u.call and not _off(u.call) and any(_words(n) & _MOTOR for n in u.names)), None)
+        if unknown and not hears:
+            ports = [re.escape(n) for n, kind in program.made.items() if kind == "SoftwareSerial"]
+            if ports:
+                serial = rf"\b(?:{'|'.join(ports)})\s*\.\s*(?:read\w*|parse\w*|available)\s*\("
+                hears = next(((c, m) for c in program.own for m in re.finditer(serial, c.bare)), None)
+        if unknown and hears and not _timeout_pins(program, pins):
+            drive = unknown
     if drive:
         code, m = hears
         yield Found("motor-no-stop", drive.file, drive.line, f"Commands come in at {code.path.rsplit('/', 1)[-1]}:{code.line(m.start())}. Check that this motor stops if they stop arriving.", "motor", "opinion", also=(f"{code.path}:{code.line(m.start())}",))

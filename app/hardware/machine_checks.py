@@ -5,7 +5,7 @@ from collections import defaultdict
 from typing import Iterator, List, Set
 
 from app.hardware.boards import VOLTS
-from app.hardware.code import Code, Part, match_end, unwrap
+from app.hardware.code import NUMBER, Code, Part, match_end, unwrap
 from app.hardware.machine import Machine, words
 from app.hardware.rules import Found
 
@@ -39,6 +39,19 @@ def _handles_zero(name: str, before: str, test: str = "", handled=frozenset()) -
             return True
         before = before[last.end():]
     return bool(re.search(guard, before))
+
+
+def _positive_bound(machine, code, part, test, near):
+    start = test.rfind("||", 0, near.start())
+    group = test[start + 2 if start >= 0 else 0:].split("||", 1)[0]
+    if "&&" not in group:
+        return False
+    value = re.escape("".join(test[near.start():near.start(1)].split()))
+    for term in group.split("&&"):
+        bound = re.fullmatch(rf"{value}>=?([\w.]+)|([\w.]+)<{value}", "".join(unwrap(term).split()))
+        if bound and (_number(machine, bound[1] or bound[2], part, code) or 0) > 0:
+            return True
+    return False
 
 
 def _else_drives(machine: Machine, code: Code, at: int) -> bool:
@@ -103,6 +116,27 @@ def echo_zero(machine: Machine) -> Iterator[Found]:
                 expr = result[1]
                 if re.search(r"\bconstrain\s*\(", expr) or any(_handles_zero(n, body[:result.start()]) for n in names.intersection(re.findall(r"\w+", expr))):
                     handled.add(part.name)
+
+    def variable(name, code, part):
+        if part and program.scope.local(name, part, code):
+            return name, code.path, part.at
+        return name
+
+    readings = defaultdict(list)
+    if handled:
+        # The reading at the end of loop can be the first one tested next time.
+        for code in own:
+            for m in _ASSIGNED.finditer(code.bare):
+                if m[1] not in names:
+                    continue
+                expr = unwrap(m[2])
+                if NUMBER.match(expr) or re.fullmatch(r"\d*\.\d+[fF]?", expr):
+                    continue
+                key = variable(m[1], code, code.inside(m.start(1)))
+                call = re.fullmatch(r"(\w+)\s*\([^()]*\)", expr)
+                readings[key].append(bool(call and call[1] in handled))
+    safe = {key for key, checks in readings.items() if all(checks)}
+
     findings = {}
     for code in own:
         for m in re.finditer(r"\b(?:if|while)\s*\(", code.bare):
@@ -122,7 +156,9 @@ def echo_zero(machine: Machine) -> Iterator[Found]:
             if not machine.motors or limit <= 3:
                 continue
             before = code.bare[part.at : m.start()] if part else ""
-            if what in handled or _handles_zero(what, before, test, handled):
+            if what in handled or (safe and variable(what, code, part) in safe) or _handles_zero(what, before, test, handled):
+                continue
+            if _positive_bound(machine, code, part, test, near):
                 continue
             if near[1].startswith(">") and not _else_drives(machine, code, m.start()):
                 continue
